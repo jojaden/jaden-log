@@ -1,0 +1,742 @@
+---
+title: "Linux overlayfs and pivot_root — how eight image layers become a container's /"
+description: "The last two posts covered what a container sees and how much it can use. This one is about where its / comes from."
+pubDate: 2026-11-30T15:00:00+09:00
+category: "CS"
+subcategory: "기본기"
+tags: ["overlayfs", "pivot_root", "container image", "copy-up", "whiteout"]
+---
+
+<Lead>
+The last two posts covered what a container sees and how much it can use. This one is about where its `/` comes from. An nginx pod's `/` turned out to be one overlayfs mount stacking eight layer directories unpacked on the node, and runc turns the rootfs into `/` with `pivot_root` inside a new mount namespace (I checked with strace on a hand-made bundle). I unpacked and stacked an image by hand, compared chroot with pivot_root, and opened a Kubernetes pod's `/` from the node.
+</Lead>
+
+<Note title="Who this is for">
+For people who build images with a Dockerfile but have never looked at where a container's files live on the node. Mount namespaces are covered in the [namespace post](/en/35).
+</Note>
+
+<Quiz id="pre" pre variants={[
+  {
+    q: 'A Containerfile built on alpine has `RUN echo token=abc123 > /secret.txt` followed by `RUN rm /secret.txt`. Can someone who pulls this image read the contents of secret.txt?',
+    a: 'Yes, it is still in the second layer tar',
+    no: ['No, the third layer deleted the file', 'Yes, it can be read from / in a container', 'No, the build filters out deleted files'],
+    why: 'The second layer tar, made by the first RUN, contains secret.txt, and the third layer, made by the second RUN, only adds a marker named .wh.secret.txt. Inside a container the file is hidden, but the original came straight out of the layer tar.',
+    at: 'the lower layer tar still holds the original',
+  },
+]} />
+
+## An image is a stack of layer tars
+
+I built an image that adds two lines on top of alpine, exported it with `podman save`, and looked at each layer tar listed in `manifest.json`. The second line creates a secret file and the third deletes it.
+
+<Figure caption="The .wh. file in layer 3 is only a marker saying hide secret.txt in layer 2, and the original stays in layer 2">
+<svg width="640" height="406" style="height:406px" role="img" aria-label="The alpine base from FROM and the two RUN lines become three layer tars. Layer 3 holds app/config v2 and a .wh.secret.txt marker, layer 2 still holds app/secret.txt so tar xOf extracts token=abc123, and layer 1 is the 520 alpine files" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">One tar per RUN line; deletes leave a marker</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">The three layers of localhost/jd-l3:demo</text>
+<rect x="2%" y="60" width="96%" height="96" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700">layer 3</text>
+<text x="4%" y="100" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RUN rm secret.txt …</text>
+<rect x="4%" y="114" width="42%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="25.0%" y="133.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/config v2</text>
+<rect x="52%" y="114" width="44%" height="28" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="74.0%" y="133.0" text-anchor="middle" fill="#FFB340" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.wh.secret.txt</text>
+<rect x="2%" y="172" width="96%" height="112" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="192" fill="#F5F5F7" font-size="13.5" font-weight="700">layer 2</text>
+<text x="4%" y="212" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RUN mkdir /app …</text>
+<rect x="4%" y="226" width="42%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="25.0%" y="245.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/config v1</text>
+<rect x="52%" y="226" width="44%" height="28" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="74.0%" y="245.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/secret.txt</text>
+  <g class="fx-in" style="--d:0.90s"><text x="96%" y="276" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">extracts token=abc123</text></g>
+<rect x="2%" y="300" width="96%" height="94" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="320" fill="#F5F5F7" font-size="13.5" font-weight="700">layer 1</text>
+<text x="4%" y="340" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">FROM alpine:3.21.6</text>
+<rect x="4%" y="354" width="92%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="50.0%" y="373.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bin/ etc/ lib/ … 520 entries</text>
+  <g class="fx-in" style="--d:0.50s"><line x1="74%" y1="142" x2="74%" y2="220" stroke="#FFB340" stroke-width="1.4"/><svg x="74%" y="219" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg><text x="72%" y="205" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">hide this</text></g>
+</svg>
+</Figure>
+
+<Lab title="The deleted secret.txt came straight out of the second layer">
+<Shot src="/img/37/layers.webp" w={1720} h={1118} phone={{ src: '/img/37/layers-phone.webp', w: 1170, h: 2112 }} name="lab-node:/tmp/jd-l3" alt="The Containerfile is FROM localhost/alpine:3.21.6, RUN mkdir /app && echo v1 > /app/config && echo token=abc123 > /app/secret.txt, RUN rm /app/secret.txt && echo v2 > /app/config. Layers in manifest.json lists three tars. layer1.tar has 520 entries, layer2.tar has app/config (3 bytes) and app/secret.txt (13 bytes), and layer3.tar has app/config and an empty app/.wh.secret.txt. tar xOf layer2.tar app/secret.txt printed token=abc123" />
+
+Each layer is a tar holding only the files its line changed, and here the alpine base from FROM plus the two RUN lines made three tars. The third layer has an empty file named `.wh.secret.txt` instead of secret.txt, and the last command pulled the original out of the second layer.
+</Lab>
+
+A deleted file survives as a marker in the upper layer, and <mark>the lower layer tar still holds the original</mark>. That is why a Containerfile that adds a secret during the build and deletes it later is dangerous. Docker's documentation recommends passing such values with a build secret mount (`RUN --mount=type=secret`) instead[^secret].
+
+<Quiz id="layers" variants={[
+  {
+    q: 'In Figure 1, what does `.wh.secret.txt` in layer 3 do?',
+    a: 'It says to hide secret.txt from layer 2',
+    no: ['It erases secret.txt from layer 2', 'It stores secret.txt again, encrypted', 'It says to drop layer 2 from the image'],
+    why: 'A .wh. file is a marker that hides the file with the same name in the layers below, and the lower layer tar never changes. That is why the original came out of layer 2.',
+    at: 'The third layer has an empty file named',
+  },
+  {
+    q: 'In this post, the image adds two RUN lines on top of alpine, and those two RUN lines became two layer tars.',
+    ox: true,
+    why: 'The alpine layer from FROM plus one layer for each RUN line made three tars. Each layer holds only the files its line changed.',
+    at: 'holding only the files its line changed',
+  },
+]} />
+
+## overlayfs stacks several directories into one
+
+Unpacking each of the three layer tars into a directory gives l1, l2, and l3. overlayfs (a Linux filesystem that stacks directories so they look like one) adds an `upperdir` for writes and a `workdir` for scratch space, and attaches the result at `merged` as one mount.
+
+<Figure caption="An upperdir that takes writes sits on top of the read-only lowerdirs, and merged shows them as one">
+<svg width="640" height="334" style="height:334px" role="img" aria-label="lowerdir=l3:l2:l1 are read-only layers with l3 on top. upperdir=up is where writes go, and workdir=wk is scratch space for the kernel. lowerdir and upperdir stacked together appear as one mount, merged" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Four directories in one mount line</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">mount -t overlay overlay -o …</text>
+<rect x="2%" y="58" width="96%" height="84" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">lowerdir=l3:l2:l1</text>
+<text x="95%" y="80" text-anchor="end" fill="#86868B" font-size="13">read-only</text>
+<rect x="5%" y="98" width="27%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="18.5%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">l3 · top</text>
+<rect x="36%" y="98" width="27%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="49.5%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">l2</text>
+<rect x="67%" y="98" width="27%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="80.5%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">l1</text>
+<rect x="2%" y="164" width="46%" height="62" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.4)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="5%" y="186" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upperdir=up</text>
+<text x="5%" y="208" fill="#A1A1A6" font-size="13">writes go here</text>
+<rect x="52%" y="164" width="46%" height="62" rx="8" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="55%" y="186" fill="#86868B" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">workdir=wk</text>
+<text x="55%" y="208" fill="#86868B" font-size="13">kernel scratch</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="25%" y1="226" x2="25%" y2="264" stroke="#7D7AFF" stroke-width="2"/><svg x="25%" y="263" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg><text x="27%" y="254" fill="#7D7AFF" font-size="13" font-weight="700">stacked</text></g>
+  <g class="fx-in" style="--d:0.30s"><line x1="50%" y1="142" x2="50%" y2="264" stroke="#7D7AFF" stroke-width="2"/><svg x="50%" y="263" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg></g>
+<rect x="2%" y="274" width="96%" height="50" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="5%" y="304" fill="#7D7AFF" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>
+<text x="95%" y="304" text-anchor="end" fill="#7D7AFF" font-size="13">one mount, one view</text>
+</svg>
+</Figure>
+
+<Lab title="config v2 from l3, the leftmost lowerdir, won">
+<Shot src="/img/37/overlay.webp" w={1720} h={945} phone={{ src: '/img/37/overlay-phone.webp', w: 1170, h: 1692 }} name="lab-node:/tmp/jd-l3" alt="layer1 to layer3.tar were unpacked into l1, l2, and l3. l1 has alpine directories such as bin, dev, and etc, l2 has app and etc, and l3 has only app. After mount -t overlay overlay -o lowerdir=l3:l2:l1,upperdir=up,workdir=wk merged, ls -x merged shows app together with the alpine directories. cat l2/app/config l3/app/config merged/app/config prints v1, v2, v2" />
+
+merged shows the alpine directories from l1 together with app from l2, and app/config, which exists in both l2 and l3, came out as v2.
+</Lab>
+
+<Figure caption="Looking up a name in merged goes down from the leftmost lowerdir and stops at the first file it meets">
+<svg width="640" height="380" style="height:380px" role="img" aria-label="Looking for bin/ from merged passes l3 and l2 and stops at l1. Looking for app/config stops at config v2 in l3, the first layer, so config v1 in l2 is hidden" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Looking down, the first file you hit wins</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">lowerdir=l3:l2:l1 (leftmost is on top)</text>
+<rect x="2%" y="60" width="96%" height="66" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="4%" y="80" fill="#7D7AFF" font-size="13.5" font-weight="700">merged</text>
+<rect x="17%" y="88" width="28%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="31.0%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bin/</text>
+<rect x="55%" y="88" width="36%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="73.0%" y="107.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config v2</text>
+<rect x="2%" y="150" width="96%" height="62" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="170" fill="#F5F5F7" font-size="13.5" font-weight="700">l3 · first</text>
+<rect x="55%" y="176" width="36%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="73.0%" y="195.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config v2</text>
+<rect x="2%" y="228" width="96%" height="62" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="248" fill="#F5F5F7" font-size="13.5" font-weight="700">l2 · second</text>
+<rect x="55%" y="254" width="36%" height="28" rx="6" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="73.0%" y="273.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config v1</text>
+<text x="53%" y="273" text-anchor="end" fill="#86868B" font-size="13">hidden</text>
+<rect x="2%" y="306" width="96%" height="62" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="326" fill="#F5F5F7" font-size="13.5" font-weight="700">l1 · third</text>
+<rect x="15%" y="332" width="32%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="31.0%" y="351.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bin/ etc/ …</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="31%" y1="116" x2="31%" y2="326" stroke="#86868B" stroke-width="1.4"/><svg x="31%" y="325" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="73%" y1="116" x2="73%" y2="170" stroke="#7D7AFF" stroke-width="2"/><svg x="73%" y="169" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg></g>
+</svg>
+</Figure>
+
+The directories in `lowerdir` are separated by colons, with the leftmost on top. When an upper layer has the same name, the lower file is not deleted, only hidden. merged is a single mount with nothing copied to disk, so after `umount` it is an empty directory again.
+
+### A whiteout hides a deleted file
+
+But when I ran `ls -A` on merged/app, the deleted secret.txt was back.
+
+<Lab title="Untarring as is brought the deleted file back">
+<Shot src="/img/37/whiteout.webp" w={1720} h={836} phone={{ src: '/img/37/whiteout-phone.webp', w: 1170, h: 1482 }} name="lab-node:/tmp/jd-l3" alt="ls -A merged/app showed .wh.secret.txt, config, and secret.txt. After umount, l3/app/.wh.secret.txt was removed and mknod l3/app/secret.txt c 0 0 created a character device with device number 0, 0. After mounting again, ls -A merged/app showed only config, and cat l2/app/secret.txt still printed token=abc123" />
+
+overlayfs doesn't know the `.wh.` name. The deletion mark the kernel reads is a character device 0,0 with the same name (a whiteout)[^wo]. Once I removed `.wh.secret.txt` and created a char device in its place with mknod, secret.txt disappeared from merged, and the original in l2 stayed put.
+</Lab>
+
+<Figure caption="The lookup stops at l3 only when l3 has a char device 0,0 of the same name. A .wh. file is passed over">
+<svg width="640" height="470" style="height:470px" role="img" aria-label="With l3 untarred as is, .wh.secret.txt is a regular file, so looking for secret.txt from merged passes l3 and finds secret.txt (token=abc123) in l2. With a char device 0,0 of the same name in l3, the lookup stops at l3 and merged shows no secret.txt. The original in l2 stays either way" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">The kernel only honors its own delete mark</text>
+<text x="0%" y="44" fill="#F5F5F7" font-size="13.5" font-weight="700">l3 untarred as is: a .wh. file</text>
+<rect x="2%" y="56" width="96%" height="50" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="4%" y="76" fill="#7D7AFF" font-size="13.5" font-weight="700">merged</text>
+<rect x="24%" y="68" width="32%" height="28" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="40.0%" y="87.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt</text>
+<text x="59%" y="87" fill="#FF8A80" font-size="13" font-weight="700">is back</text>
+<rect x="2%" y="118" width="96%" height="50" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="138" fill="#F5F5F7" font-size="13.5" font-weight="700">l3</text>
+<rect x="60%" y="130" width="36%" height="28" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="78.0%" y="149.0" text-anchor="middle" fill="#FFB340" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.wh.secret.txt</text>
+<rect x="2%" y="180" width="96%" height="50" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="200" fill="#F5F5F7" font-size="13.5" font-weight="700">l2</text>
+<rect x="24%" y="192" width="32%" height="28" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="40.0%" y="211.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt</text>
+<text x="96%" y="211" text-anchor="end" fill="#FF8A80" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">token=abc123</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="40%" y1="96" x2="40%" y2="186" stroke="#FF8A80" stroke-width="2"/><svg x="40%" y="185" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg></g>
+<text x="0%" y="270" fill="#F5F5F7" font-size="13.5" font-weight="700">l3 after the swap: char device 0,0</text>
+<rect x="2%" y="282" width="96%" height="50" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="4%" y="302" fill="#7D7AFF" font-size="13.5" font-weight="700">merged</text>
+<text x="40%" y="313" text-anchor="middle" fill="#7D7AFF" font-size="13.5" font-weight="700">gone</text>
+<rect x="2%" y="344" width="96%" height="50" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="364" fill="#F5F5F7" font-size="13.5" font-weight="700">l3</text>
+<rect x="17%" y="356" width="46%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="40.0%" y="375.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt c 0,0</text>
+<rect x="2%" y="406" width="96%" height="50" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="426" fill="#F5F5F7" font-size="13.5" font-weight="700">l2</text>
+<rect x="24%" y="418" width="32%" height="28" rx="6" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="40.0%" y="437.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt</text>
+<text x="96%" y="437" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">token=abc123</text>
+  <g class="fx-in" style="--d:0.90s"><line x1="40%" y1="322" x2="40%" y2="350" stroke="#7D7AFF" stroke-width="2"/><svg x="40%" y="349" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg></g>
+</svg>
+</Figure>
+
+So who does this swap in a real runtime? I loaded the same image into a separate containerd namespace (`jd-l3`), kept apart from Kubernetes, and opened the newly created snapshot directories.
+
+<Lab title="The layers containerd unpacked had char devices">
+<Shot src="/img/37/unpack.webp" w={1720} h={583} phone={{ src: '/img/37/unpack-phone.webp', w: 1170, h: 1002 }} name="lab-node:/tmp/jd-l3" alt="After ctr -n jd-l3 images import img.tar, the newest snapshot directories are 2238, 2237, and 2236. fs/app in 2238, the newest, holds config and a character device secret.txt with device number 0, 0" />
+
+2238, where the top layer was unpacked, has no `.wh.secret.txt`. Instead it has a char device 0,0 named secret.txt.
+</Lab>
+
+<Figure caption="The .wh.secret.txt entry in the tar becomes a char device named secret.txt in the snapshot directory">
+<svg width="640" height="290" style="height:290px" role="img" aria-label="layer3.tar holds app/config and app/.wh.secret.txt. When containerd unpacks it into snapshot 2238, 2238/fs/app ends up with config and a char device 0,0 named secret.txt" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">containerd swaps the marker as it unpacks</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">layer 3 tar → snapshot 2238</text>
+<rect x="2%" y="58" width="96%" height="70" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">layer3.tar</text>
+<rect x="4%" y="88" width="34%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="21.0%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/config</text>
+<rect x="42%" y="88" width="55%" height="28" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="69.5%" y="107.0" text-anchor="middle" fill="#FFB340" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/.wh.secret.txt</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="69.5%" y1="116" x2="69.5%" y2="194" stroke="#7D7AFF" stroke-width="2"/><svg x="69.5%" y="193" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg><text x="67%" y="152" text-anchor="end" fill="#A1A1A6" font-size="13" font-weight="700">unpacks</text><text x="67%" y="172" text-anchor="end" fill="#7D7AFF" font-size="13" font-weight="700">as a device</text></g>
+<text x="72%" y="164" fill="#86868B" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text>
+<rect x="2%" y="206" width="96%" height="70" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="226" fill="#F5F5F7" font-size="13.5" font-weight="700">2238/fs/app</text>
+<rect x="4%" y="236" width="34%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="21.0%" y="255.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config</text>
+<rect x="42%" y="236" width="55%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="69.5%" y="255.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt c 0,0</text>
+</svg>
+</Figure>
+
+The OCI image spec records deletions with `.wh.` names[^oci], while overlayfs reads char devices. containerd bridges the two by writing `.wh.` entries as whiteouts while it unpacks each layer tar into a directory.
+
+<Quiz id="overlay" variants={[
+  {
+    q: 'You stack with `mount -t overlay overlay -o lowerdir=a:b:c,upperdir=u,workdir=w m`. If b and c both have a file f, which one do you get when you read m/f?',
+    a: 'The f in b',
+    no: ['The f in c', 'A new f in u', 'Whichever f is older'],
+    why: 'The leftmost lowerdir is on top, so b sits above c. Going down from the top, the f in b is met first, and the f in c is hidden.',
+    at: 'separated by colons, with the leftmost on top',
+  },
+  {
+    q: 'As in the top half of Figure 4, I untarred the layers as is and stacked them with lowerdir=l3:l2:l1, and the deleted secret.txt showed up again. Why?',
+    a: 'To overlayfs a .wh. file is a regular file',
+    no: ['upper was empty, so it showed the layers below', 'The lowerdir order was written backwards', 'secret.txt was also inside the l3 directory'],
+    why: 'The deletion mark overlayfs reads is a char device 0,0 with the same name. .wh.secret.txt is a regular file with a different name, so the lookup went past l3 and reached secret.txt in l2.',
+    at: 'The deletion mark the kernel reads',
+  },
+  {
+    q: 'This turns the deletion marker left in the tar into the form overlayfs understands. Fill in the blank.',
+    code: 'cd l3/app\nrm .wh.secret.txt\nmknod secret.txt [[c]] 0 0',
+    no: ['b', 'p'],
+    why: 'A whiteout is a character device (c) with device number 0,0. b is a block device and p is a named pipe, and overlayfs reads neither as a deletion mark.',
+    at: 'created a char device in its place with mknod',
+  },
+]} />
+
+## Writes from a container stay in upper
+
+Next I wrote to the stacked merged. I created a new file, appended a line to `/etc/motd` from the alpine layer, and deleted `/etc/issue`.
+
+<Lab title="All three kinds of write ended up in upper">
+<Shot src="/img/37/write.webp" w={1720} h={879} phone={{ src: '/img/37/write-phone.webp', w: 1170, h: 1302 }} name="lab-node:/tmp/jd-l3" alt="up starts empty. After creating merged/app/new.txt, appending a line to merged/etc/motd, and deleting merged/etc/issue, find up shows up/app, up/app/new.txt, up/etc, up/etc/issue, and up/etc/motd. up/etc/issue is a character device with device number 0, 0. wc -l counts 10 lines in l1/etc/motd and 11 in up/etc/motd" />
+
+motd in l1 still has 10 lines, and an 11-line motd appeared in upper. The deleted issue remains in upper as a char device 0,0.
+</Lab>
+
+<Figure caption="Modifying a lower file first copies it whole to upper (copy-up), then changes the copy">
+<svg width="640" height="360" style="height:360px" role="img" aria-label="Creating new.txt writes it to upper. Modifying motd copies the 10-line file from l1 to upper whole, then changes it to 11 lines. Deleting issue puts a char device 0,0 named issue in upper. l1 is untouched" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Every write lands in upper</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">Create, modify, delete through merged</text>
+<text x="21%" y="64" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">create</text>
+<text x="51%" y="64" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">modify</text>
+<text x="82%" y="64" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">delete</text>
+<rect x="2%" y="74" width="96%" height="52" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<rect x="8%" y="86" width="26%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="21.0%" y="105.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">new.txt</text>
+<rect x="37%" y="86" width="28%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="51.0%" y="105.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">motd 11</text>
+<text x="82%" y="105" text-anchor="middle" fill="#86868B" font-size="13">no issue</text>
+<rect x="2%" y="156" width="96%" height="64" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.4)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="4%" y="176" fill="#F5F5F7" font-size="13.5" font-weight="700">upper</text>
+<rect x="8%" y="184" width="26%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="21.0%" y="203.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">new.txt</text>
+<rect x="37%" y="184" width="28%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="51.0%" y="203.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">motd 11</text>
+<rect x="66.5%" y="184" width="31.0%" height="28" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="82.0%" y="203.0" text-anchor="middle" fill="#FFB340" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">issue c 0,0</text>
+<rect x="2%" y="284" width="96%" height="64" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="304" fill="#F5F5F7" font-size="13.5" font-weight="700">l1</text>
+<rect x="37%" y="312" width="28%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="51.0%" y="331.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">motd 10</text>
+<rect x="66.5%" y="312" width="31.0%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="82.0%" y="331.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">issue</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="21%" y1="126" x2="21%" y2="178" stroke="#86868B" stroke-width="1.4"/><svg x="21%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="23%" y="146" fill="#86868B" font-size="13">writes</text></g>
+  <g class="fx-in" style="--d:0.40s"><line x1="82%" y1="126" x2="82%" y2="178" stroke="#86868B" stroke-width="1.4"/><svg x="82%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="80%" y="146" text-anchor="end" fill="#86868B" font-size="13">marks</text></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="51%" y1="312" x2="51%" y2="218" stroke="#7D7AFF" stroke-width="2"/><svg x="51%" y="212" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#7D7AFF"/></svg><text x="53%" y="258" fill="#7D7AFF" font-size="13" font-weight="700">copies whole</text><text x="53%" y="276" fill="#7D7AFF" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">(copy-up)</text></g>
+</svg>
+</Figure>
+
+I added one line, and the whole file moved up to upper. This is called copy-up. So does writing one byte at the end of a big file cost that file's full size in disk?
+
+The first time I measured it, the append took 0.3 seconds, so I assumed 100 MiB was being copied, but after flushing the file to disk first it took 20 ms and disk usage didn't grow at all. The lab server's upper was XFS with reflink on (two files can point at the same blocks instead of copying them), so I measured it next to an ext4 filesystem without reflink on a loop device.
+
+<Lab title="XFS shared the blocks, ext4 wrote 100 MiB again">
+<Shot src="/img/37/copyup.webp" w={1720} h={643} phone={{ src: '/img/37/copyup-phone.webp', w: 1170, h: 1212 }} name="lab-node:/tmp/jd-l3" alt="xfs_info / shows reflink=1. copyup /tmp/jd-l3/cu on xfs reported upper 104857601 bytes, 20ms, disk +0MiB, and filefrag marked the file's extent as shared. After attaching a 400M ext4 image with a loop device, copyup on ext4 reported upper 104857601 bytes, 545ms, disk +100MiB, with no shared flag" />
+
+The file in upper is 104857601 bytes in both cases. On XFS, `shared` means the file points at the same blocks as the lower file (the `copyup` script is in the lab environment section at the end).
+</Lab>
+
+<Figure caption="Both put a 100 MiB file in upper, but XFS points at the same blocks while ext4 writes new ones">
+<svg width="640" height="386" style="height:386px" role="img" aria-label="Appending one byte to a 100 MiB lower file creates a 100 MiB plus one byte file in upper. On XFS with reflink both files point at the same disk blocks, taking 20 ms and 0 MiB of disk. On ext4 the 100 MiB of blocks are written again, taking 545 ms and 100 MiB" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">One byte changed, the whole file in upper</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">Whether blocks get copied is up to the filesystem</text>
+<text x="0%" y="72" fill="#F5F5F7" font-size="13.5" font-weight="700">XFS (reflink)</text>
+<text x="100%" y="72" text-anchor="end" fill="#7D7AFF" font-size="13" font-weight="700">20 ms · disk +0 MiB</text>
+<rect x="2%" y="86" width="45%" height="32" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.5%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">lower 100MiB</text>
+<rect x="53%" y="86" width="45%" height="32" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="75.5%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 100MiB+1</text>
+<rect x="14%" y="170" width="72%" height="30" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="50.0%" y="190.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700">disk blocks 100MiB · shared</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="24.5%" y1="118" x2="24.5%" y2="170" stroke="#7D7AFF" stroke-width="1.4"/>  <line x1="75.5%" y1="118" x2="75.5%" y2="170" stroke="#7D7AFF" stroke-width="1.4"/><text x="77.5%" y="150" fill="#7D7AFF" font-size="13">points</text></g>
+<text x="0%" y="244" fill="#F5F5F7" font-size="13.5" font-weight="700">ext4</text>
+<text x="100%" y="244" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">545 ms · disk +100 MiB</text>
+<rect x="2%" y="258" width="45%" height="32" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.5%" y="279.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">lower 100MiB</text>
+<rect x="53%" y="258" width="45%" height="32" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="75.5%" y="279.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 100MiB+1</text>
+<rect x="2%" y="342" width="45%" height="30" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.5%" y="362.0" text-anchor="middle" fill="#F5F5F7" font-size="13">blocks 100MiB</text>
+<rect x="53%" y="342" width="45%" height="30" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="75.5%" y="362.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">new 100MiB</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="24.5%" y1="290" x2="24.5%" y2="342" stroke="#86868B" stroke-width="1.4"/><line x1="75.5%" y1="290" x2="75.5%" y2="336" stroke="#FF8A80" stroke-width="1.4"/><svg x="75.5%" y="335" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg><text x="77.5%" y="322" fill="#FF8A80" font-size="13" font-weight="700">copies</text></g>
+</svg>
+</Figure>
+
+With default options copy-up happens for the whole file, but <mark>whether blocks really get copied is up to the upper filesystem</mark>. Modifying a big file that shipped in the image (a database file, say) inside a container can copy it whole each time, so that kind of data belongs on a volume.
+
+<Quiz id="copyup" variants={[
+  {
+    q: 'In Figure 6, the 10-line motd in l1 gets one more line appended through merged. What happens to l1/etc/motd afterward?',
+    a: 'It keeps its 10 lines',
+    no: ['It grows to 11 lines', 'It moves to upper and is gone', 'It turns into a char device 0,0'],
+    why: 'Before the change, motd is copied whole to upper and the copy is modified. lower is only read, so motd in l1 kept its 10 lines.',
+    at: 'motd in l1 still has 10 lines',
+  },
+  {
+    q: 'upper is on ext4 without reflink. If you append one line to a 2 GiB file that lives in lower, roughly how much does disk usage grow?',
+    a: 'About 2 GiB',
+    no: ['About one line', 'One 4 KiB block', 'It does not grow'],
+    why: 'With default options, the moment the file is modified, the whole file is copied to upper. On ext4, appending one byte to a 100 MiB file grew the disk by 100 MiB. It only stays flat when blocks can be shared, as with XFS reflink.',
+    at: 'whether blocks really get copied is up to the upper filesystem',
+  },
+]} />
+
+## chroot can be escaped, pivot_root can't
+
+There are two ways to make merged the `/`. chroot(2) changes the root directory a process uses as the starting point for path lookups, while pivot_root(2) changes the root mount of the mount namespace itself. To see the difference, I wrote the classic trick a root process uses to get out of a chroot in Go (`escape`) and put it in merged.
+
+<Figure caption="Chrooting again into a subdirectory leaves the working directory (cwd) outside the root, and from there .. climbs all the way to the node /">
+<svg width="640" height="474" style="height:474px" role="img" aria-label="Right after chroot merged, both the root and the working directory are merged. chroot into .x moves the root, but the working directory stays at merged, outside the root. Climbing .. 64 times from there reaches the node /, and chroot to that spot makes it the root, so it reads Rocky Linux" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">A chroot escape in three steps</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">The working directory left outside the root</text>
+  <g class="fx-in" style="--d:0.20s"><text x="0%" y="75" fill="#A1A1A6" font-size="13" font-weight="700">right after chroot merged</text><rect x="4%" y="100" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="16.0%" y="119" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>  <line x1="28%" y1="114" x2="38%" y2="114" stroke="#86868B" stroke-width="1.4"/><rect x="38%" y="100" width="24%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="50.0%" y="119" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>  <line x1="62%" y1="114" x2="72%" y2="114" stroke="#86868B" stroke-width="1.4"/><text x="50.0%" y="146" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">root · cwd</text><rect x="72%" y="100" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="84.0%" y="119" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text></g>
+  <g class="fx-in" style="--d:0.60s"><circle cx="4.5%" cy="170" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="174.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">1</text><text x="10%" y="175" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">chroot(&#34;/.x&#34;)</text><rect x="4%" y="200" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="16.0%" y="219" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>  <line x1="28%" y1="214" x2="38%" y2="214" stroke="#86868B" stroke-width="1.4"/><rect x="38%" y="200" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="50.0%" y="219" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>  <line x1="62%" y1="214" x2="72%" y2="214" stroke="#86868B" stroke-width="1.4"/><text x="50.0%" y="246" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">cwd</text><rect x="72%" y="200" width="24%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="84.0%" y="219" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text><text x="84.0%" y="246" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700">root</text><line x1="50.0%" y1="190" x2="82.0%" y2="190" stroke="#7D7AFF" stroke-width="1.4"/><svg x="82.0%" y="190" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#7D7AFF"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><circle cx="4.5%" cy="270" r="10" fill="none" stroke="#7D7AFF" stroke-width="1.4"/><text x="4.5%" y="274.5" text-anchor="middle" fill="#7D7AFF" font-size="12.5" font-weight="700">2</text><text x="10%" y="275" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">chdir(&#34;..&#34;) ×64</text><rect x="4%" y="300" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="16.0%" y="319" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>  <line x1="28%" y1="314" x2="38%" y2="314" stroke="#86868B" stroke-width="1.4"/><text x="16.0%" y="346" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">cwd</text><rect x="38%" y="300" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="50.0%" y="319" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>  <line x1="62%" y1="314" x2="72%" y2="314" stroke="#86868B" stroke-width="1.4"/><rect x="72%" y="300" width="24%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="84.0%" y="319" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text><text x="84.0%" y="346" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700">root</text><line x1="50.0%" y1="290" x2="18.0%" y2="290" stroke="#FF8A80" stroke-width="1.4"/><svg x="18.0%" y="290" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#FF8A80"/></svg></g>
+  <g class="fx-in" style="--d:1.40s"><circle cx="4.5%" cy="370" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="374.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">3</text><text x="10%" y="375" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">chroot(&#34;.&#34;)</text><rect x="4%" y="400" width="24%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="16.0%" y="419" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>  <line x1="28%" y1="414" x2="38%" y2="414" stroke="#86868B" stroke-width="1.4"/><text x="16.0%" y="446" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">root · cwd</text><rect x="38%" y="400" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="50.0%" y="419" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>  <line x1="62%" y1="414" x2="72%" y2="414" stroke="#86868B" stroke-width="1.4"/><rect x="72%" y="400" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="84.0%" y="419" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text><line x1="84.0%" y1="390" x2="18.0%" y2="390" stroke="#7D7AFF" stroke-width="1.4"/><svg x="18.0%" y="390" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#7D7AFF"/></svg></g>
+<text x="0%" y="464" fill="#FF8A80" font-size="13" font-weight="700">Root is now the node / (Rocky Linux)</text>
+</svg>
+</Figure>
+
+<Lab title="Inside chroot, it read the node's Rocky Linux">
+<Shot src="/img/37/chroot.webp" w={1720} h={410} phone={{ src: '/img/37/chroot-phone.webp', w: 1170, h: 582 }} name="lab-node:/tmp/jd-l3" alt="chroot merged /escape printed before: Alpine Linux v3.21 and after: Rocky Linux 8.10 (Green Obsidian). unshare -m chroot merged /escape printed the same: before Alpine, after Rocky" />
+
+Under `chroot merged` it started in Alpine and reached Rocky Linux. Creating only a new mount namespace gave the same result. The new namespace starts with a copy of the node's mounts, so the way up is still there.
+</Lab>
+
+pivot_root is different. I ran a script that, in a new mount namespace, makes merged the `/` and detaches the old `/` with `umount -l`.
+
+<Lab title="After pivot_root it stayed in Alpine">
+<Shot src="/img/37/pivot.webp" w={1720} h={885} phone={{ src: '/img/37/pivot-phone.webp', w: 1170, h: 1482 }} name="lab-node:/tmp/jd-l3" alt="pivot.sh changes into merged, creates .old, runs pivot_root . .old, cd /, /bin/umount -l /.old, /bin/mount -t proc proc /proc, prints the mount points and types from mountinfo, and then runs /escape. unshare -m bin/pivot.sh printed / overlay, /proc proc, before: Alpine Linux v3.21, and after: Alpine Linux v3.21. /proc/self/mountinfo in the node shell has 281 lines" />
+
+Only two mounts are visible inside, the overlay `/` and `/proc`, and the same escape stayed in Alpine. The node shell sees 281 mounts.
+</Lab>
+
+<Figure caption="chroot only moves the process's root marker, while after pivot_root merged is the root mount, so .. cannot climb higher">
+<svg width="640" height="486" style="height:486px" role="img" aria-label="Under chroot merged /escape the process root is only marked at merged, so escape chroots into .x, climbs .. 64 times, reaches the node / and reads Rocky Linux. After unshare -m and pivot_root, merged is the root mount of the mount namespace, so climbing .. stays in Alpine, and the old / is detached. Two mounts are visible inside versus 281 on the node" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">chroot leaks, pivot_root holds</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">The same /escape run on the same merged</text>
+<text x="0%" y="76" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">chroot merged /escape</text>
+<rect x="2%" y="90" width="68%" height="34" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4.5%" y="112" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>
+<text x="67.5%" y="112" text-anchor="end" fill="#86868B" font-size="13">Rocky Linux</text>
+<rect x="12%" y="144" width="72%" height="34" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="14.5%" y="166" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>
+<text x="81.5%" y="166" text-anchor="end" fill="#7D7AFF" font-size="13">process's /</text>
+<rect x="22%" y="198" width="24%" height="34" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.5%" y="220" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text>
+  <line x1="7%" y1="124" x2="7%" y2="161" stroke="#86868B" stroke-width="1.4"/>  <line x1="7%" y1="161" x2="12%" y2="161" stroke="#86868B" stroke-width="1.4"/>
+  <line x1="17%" y1="178" x2="17%" y2="215" stroke="#86868B" stroke-width="1.4"/>  <line x1="17%" y1="215" x2="22%" y2="215" stroke="#86868B" stroke-width="1.4"/>
+  <g class="fx-in" style="--d:0.40s"><line x1="84%" y1="161" x2="92%" y2="161" stroke="#FF8A80" stroke-width="1.4"/>  <line x1="92%" y1="161" x2="92%" y2="107" stroke="#FF8A80" stroke-width="1.4"/><line x1="92%" y1="107" x2="70.5%" y2="107" stroke="#FF8A80" stroke-width="1.4"/><svg x="70.5%" y="107" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#FF8A80"/></svg><text x="98%" y="238" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">..  ×64 → after: Rocky</text></g>
+<text x="0%" y="280" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">unshare -m + pivot_root</text>
+<rect x="2%" y="294" width="68%" height="34" rx="8" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="4.5%" y="316" fill="#86868B" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">old /</text>
+<text x="67.5%" y="316" text-anchor="end" fill="#86868B" font-size="13">detached</text>
+  <g class="fx-in" style="--d:0.90s"><text x="7%" y="348" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="15" font-weight="700">✕</text></g>
+<rect x="2%" y="358" width="82%" height="34" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="4.5%" y="380" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/ = merged</text>
+<text x="81.5%" y="380" text-anchor="end" fill="#7D7AFF" font-size="13">Alpine · .. stays</text>
+<rect x="12%" y="412" width="24%" height="34" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="14.5%" y="434" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text>
+  <line x1="7%" y1="328" x2="7%" y2="358" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <line x1="7%" y1="392" x2="7%" y2="429" stroke="#86868B" stroke-width="1.4"/>  <line x1="7%" y1="429" x2="12%" y2="429" stroke="#86868B" stroke-width="1.4"/>
+  <g class="fx-in" style="--d:1.10s"><text x="98%" y="452" text-anchor="end" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">..  ×64 → after: Alpine</text></g>
+<text x="0%" y="478" fill="#A1A1A6" font-size="13">Mounts visible inside: 2 (node: 281)</text>
+</svg>
+</Figure>
+
+After pivot_root, merged is the root mount of the mount namespace, so .. can't climb any higher. When I ran it again without umount (pivot-keep.sh in the lab environment section), escape still stayed in Alpine, but the old `/` was still attached at /.old, and reading /.old/etc/os-release gave Rocky Linux. Detaching the old `/` cuts that last path.
+
+The chroot(2) man page describes the same trap. chroot doesn't change the working directory, so `.` can still be outside the new root after the call, and root can use that to get out of the chroot[^chroot]. So container runtimes use a mount namespace and pivot_root instead of chroot.
+
+<Quiz id="escape" variants={[
+  {
+    q: 'escape prints the OS name before and after climbing as its before and after lines. The node runs Rocky Linux 8.10, merged holds Alpine Linux v3.21, and `chroot merged /escape` climbed to the node /. If you run `unshare -m chroot merged /escape`, what does the after line print?',
+    a: 'Rocky Linux 8.10',
+    no: ['Alpine Linux v3.21', 'It stops with a permission error', 'It stops at the before line'],
+    why: 'A new mount namespace starts with a copy of the node mounts, and chroot only moves the root marker, so climbing .. reached the node /. What blocked the escape was pivot_root, not the namespace.',
+    at: 'Creating only a new mount namespace gave the same result',
+  },
+  {
+    q: 'As in the bottom half of Figure 9, I ran escape after pivot_root made merged the / inside unshare -m. Why does it stay in Alpine even after climbing .. 64 times?',
+    a: 'merged is now the root mount of the namespace',
+    no: ['escape is not root, so it cannot chroot', 'unshare -m blocks moving up with ..', 'overlayfs sends .. back into lowerdir'],
+    why: 'Once pivot_root makes merged the / of the mount namespace, .. at / is / itself, so it cannot climb higher. It stayed in Alpine even without umount, and detaching the old / cuts the path left at /.old. The lab right before shows that unshare -m alone does not stop it.',
+    at: 'merged is the root mount of the mount namespace',
+  },
+]} />
+
+## runc calls `pivot_root(".", ".")`
+
+I checked whether the runtime does the same thing with runc. I took the config.json that `runc spec` generates, pointed `root.path` at the merged I built by hand, and traced only the mount-related system calls with strace.
+
+<Lab title="runc detached the old / right after pivot_root">
+<Shot src="/img/37/runc.webp" w={1720} h={885} phone={{ src: '/img/37/runc-phone.webp', w: 1170, h: 1602 }} name="lab-node:/tmp/jd-l3" alt="In config.json, root is path /tmp/jd-l3/merged, readonly False, and namespaces are pid, network, ipc, uts, and mount. Running runc run under strace, the container printed NAME=Alpine Linux and the mounts / overlay, /proc proc, /dev tmpfs, and /dev/pts devpts. The trace shows, in order, a mount that sets / to MS_REC|MS_SLAVE, a mount that binds /tmp/jd-l3/merged onto itself with MS_BIND|MS_REC, a pivot_root whose two arguments are both a dot, a mount that sets the dot to MS_REC|MS_SLAVE, and a umount2 that detaches the dot with MNT_DETACH" />
+
+The `/` inside the container was overlay, and five lines of the trace line up with the hands-on steps above.
+</Lab>
+
+<Figure caption="Giving pivot_root the same dot twice stacks the old / on top of merged, and umount2 drops that top layer">
+<svg width="640" height="374" style="height:374px" role="img" aria-label="runc sets / to MS_SLAVE so mount changes stay off the node, bind-mounts merged onto itself to make it a mount point, calls pivot_root with a dot for both arguments so merged becomes / with the old / stacked on top, and then drops the old / from the top with umount2 and MNT_DETACH" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Four calls runc makes to turn rootfs into /</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">Order caught with strace, runc 1.1.8</text>
+  <g class="fx-in" style="--d:0.20s"><circle cx="4.5%" cy="78" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="82.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">1</text><text x="10%" y="83" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">mount(&#34;&#34;, &#34;/&#34;, MS_SLAVE)</text><text x="10%" y="105" fill="#A1A1A6" font-size="13">keep mount changes off the node</text></g>
+<line x1="4.5%" y1="92" x2="4.5%" y2="144" stroke="#86868B" stroke-width="1.4"/><svg x="4.5%" y="143" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.55s"><circle cx="4.5%" cy="164" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="168.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">2</text><text x="10%" y="169" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">mount(merged, merged, BIND)</text><text x="10%" y="191" fill="#A1A1A6" font-size="13">make rootfs a mount point</text></g>
+<line x1="4.5%" y1="178" x2="4.5%" y2="230" stroke="#86868B" stroke-width="1.4"/><svg x="4.5%" y="229" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.90s"><circle cx="4.5%" cy="250" r="10" fill="none" stroke="#7D7AFF" stroke-width="1.4"/><text x="4.5%" y="254.5" text-anchor="middle" fill="#7D7AFF" font-size="12.5" font-weight="700">3</text><text x="10%" y="255" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pivot_root(&#34;.&#34;, &#34;.&#34;)</text><text x="10%" y="277" fill="#A1A1A6" font-size="13">merged is /, old / stacked on top</text></g>
+<line x1="4.5%" y1="264" x2="4.5%" y2="316" stroke="#86868B" stroke-width="1.4"/><svg x="4.5%" y="315" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:1.25s"><circle cx="4.5%" cy="336" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="340.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">4</text><text x="10%" y="341" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">umount2(&#34;.&#34;, MNT_DETACH)</text><text x="10%" y="363" fill="#A1A1A6" font-size="13">drop the old / on top</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="78%" y="64" width="20%" height="24" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="88%" y="81" text-anchor="middle" fill="#A1A1A6" font-size="13">node /</text></g>
+  <g class="fx-in" style="--d:0.55s"><rect x="78%" y="150" width="20%" height="24" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="88%" y="167" text-anchor="middle" fill="#A1A1A6" font-size="13">node /</text></g>
+  <g class="fx-in" style="--d:1.00s"><rect x="78%" y="208" width="20%" height="24" rx="6" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/><text x="88%" y="225" text-anchor="middle" fill="#86868B" font-size="13">old /</text><rect x="78%" y="236" width="20%" height="24" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="88%" y="253" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text></g>
+  <g class="fx-in" style="--d:1.35s"><rect x="78%" y="322" width="20%" height="24" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="88%" y="339" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text></g>
+</svg>
+</Figure>
+
+`MS_SLAVE` in the first line keeps mount changes in this namespace from reaching the node, while changes from the node still come in. The second line binds merged onto itself because pivot_root needs the new root to be a mount point. The third line is a use the pivot_root(2) man page spells out: with the same `.` for both arguments, the old root is stacked on top of the new one, and the following `umount2(".", MNT_DETACH)` removes it[^pivot]. Unlike my hand-run version, no `.old` directory is needed. This is the order on runc 1.1.8.
+
+## A Kubernetes pod's / is eight snapshot directories
+
+Finally, on the RKE2 node, I started two pods from the same image (nginx:1.27-alpine) and pulled the lowerdir and upperdir numbers out of each container's rootfs mount. `layers` is a helper script that extracts just the snapshot numbers from the mount options findmnt prints.
+
+<Lab title="The two pods shared eight lowerdirs">
+<Shot src="/img/37/k8s.webp" w={1720} h={839} phone={{ src: '/img/37/k8s-phone.webp', w: 1170, h: 1482 }} name="lab-node:/tmp/jd-l3" alt="web1 and web2 both run nginx:1.27-alpine and are Running. The image has 8 diff_ids. layers web1 shows lower 2142 2141 2140 2139 2138 2137 2136 2135 and upper 2231, and layers web2 shows the same lower with upper 2229. Snapshot 2135/fs holds alpine directories such as bin, dev, and etc, and 2142/fs holds etc, lib, usr, and var" />
+
+The eight image layers became snapshot directories 2135 through 2142. The two pods share these eight and differ only in upper, 2231 and 2229.
+</Lab>
+
+<Figure cover caption="containerd unpacks the layers into directories and stacks them with an upper, then runc makes that rootfs the /">
+<svg width="640" height="400" style="height:400px" role="img" aria-label="containerd unpacks the eight layer tar.gz blobs from its content store into directories snapshots/2135 to 2142, turning .wh. markers into char device 0,0, then stacks them with upper 2231 into an overlay rootfs, and runc makes that rootfs the / of nginx with pivot_root in a new mount namespace" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">A pod's / is eight unpacked layers, stacked</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nginx:1.27-alpine · web1</text>
+<rect x="2%" y="60" width="96%" height="44" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="87" fill="#F5F5F7" font-size="13.5" font-weight="700">eight layer tar.gz blobs</text>
+<text x="95%" y="87" text-anchor="end" fill="#86868B" font-size="13">content store</text>
+<rect x="2%" y="156" width="96%" height="44" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="183" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">snapshots/2135…2142</text>
+<text x="95%" y="183" text-anchor="end" fill="#86868B" font-size="13">eight dirs</text>
+<rect x="2%" y="252" width="96%" height="44" rx="10" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="5%" y="279" fill="#7D7AFF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">rootfs = overlay</text>
+<text x="95%" y="279" text-anchor="end" fill="#7D7AFF" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 2231</text>
+<rect x="2%" y="348" width="96%" height="44" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="375" fill="#F5F5F7" font-size="13.5" font-weight="700">the / nginx sees</text>
+<text x="95%" y="375" text-anchor="end" fill="#86868B" font-size="13">new mount namespace</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="10%" y1="104" x2="10%" y2="150" stroke="#86868B" stroke-width="1.4"/><svg x="10%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="13%" y="135" fill="#A1A1A6" font-size="13" font-weight="700">unpacks · .wh. → c 0,0</text><text x="95%" y="135" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></g>
+  <g class="fx-in" style="--d:0.50s"><line x1="10%" y1="200" x2="10%" y2="246" stroke="#7D7AFF" stroke-width="1.4"/><svg x="10%" y="245" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg><text x="13%" y="231" fill="#7D7AFF" font-size="13" font-weight="700">stacks with an upper</text><text x="95%" y="231" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="10%" y1="296" x2="10%" y2="342" stroke="#86868B" stroke-width="1.4"/><svg x="10%" y="341" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="13%" y="327" fill="#A1A1A6" font-size="13" font-weight="700">pivot_root makes it /</text><text x="95%" y="327" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text></g>
+</svg>
+</Figure>
+
+When kubelet asks containerd over CRI for a container, containerd's snapshotter prepares an overlay mount from these directories, and runc pivots into it in the order from the previous section. I didn't strace the pod itself; this is the same runc 1.1.8 run on a hand-made bundle. The path between kubelet, CRI, containerd, and runc gets its own post ("How a Pod starts") in the Kubernetes architecture series, and so does building smaller images ("Image layers: OCI and overlayfs").
+
+<Lab title="The file web1 wrote was only in web1's upper">
+<Shot src="/img/37/k8s-write.webp" w={1720} h={709} phone={{ src: '/img/37/k8s-write-phone.webp', w: 1170, h: 1122 }} name="lab-node:/tmp/jd-l3" alt="After kubectl exec web1 wrote /tmp/hi.txt, the files in snapshot 2231/fs are ./etc/resolv.conf, ./etc/nginx/conf.d/default.conf, ./run/nginx.pid, and ./tmp/hi.txt. /tmp in web2 is empty. Five seconds after deleting web1, ls reported No such file or directory for 2231" />
+
+Besides hi.txt, web1's upper has default.conf and nginx.pid, which nginx wrote while starting, and an empty resolv.conf the runtime created as a mount point. /tmp in web2 was empty, and once I deleted web1, the 2231 directory was gone too.
+</Lab>
+
+default.conf was copied up when the nginx image's startup script added an IPv6 listen line to it. Compared with the original in lower 2136, it differs by one line, `listen [::]:80;`.
+
+<Figure caption="Both pods use the same directories for the eight lower layers, and what they write sits in their own upper until the pod is deleted">
+<svg width="640" height="440" style="height:440px" role="img" aria-label="web1 and web2 share the same eight lower snapshots 2135 to 2142, with uppers 2231 and 2229. Both uppers hold default.conf, and tmp/hi.txt is only in the web1 upper. Deleting web1 removed 2231 with it" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Eight layers shared, writes kept apart</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">Two nginx:1.27-alpine pods</text>
+<rect x="2%" y="58" width="46%" height="112" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.4)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="5%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">web1</text>
+<text x="45%" y="80" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 2231</text>
+<rect x="5%" y="92" width="40%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="25.0%" y="111.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default.conf</text>
+<rect x="5%" y="128" width="40%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="25.0%" y="147.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">tmp/hi.txt</text>
+<line x1="25.0%" y1="170" x2="25.0%" y2="198" stroke="#86868B" stroke-width="1.4"/><svg x="25.0%" y="197" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="52%" y="58" width="46%" height="112" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.4)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="55%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">web2</text>
+<text x="95%" y="80" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 2229</text>
+<rect x="55%" y="92" width="40%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="75.0%" y="111.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default.conf</text>
+<text x="75.0%" y="147" text-anchor="middle" fill="#86868B" font-size="13">no hi.txt</text>
+<line x1="75.0%" y1="170" x2="75.0%" y2="198" stroke="#86868B" stroke-width="1.4"/><svg x="75.0%" y="197" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="51%" y="192" text-anchor="middle" fill="#86868B" font-size="13">stacks</text>
+<rect x="2%" y="208" width="96%" height="196" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="230" fill="#F5F5F7" font-size="13.5" font-weight="700">lower · eight shared</text>
+<rect x="21%" y="242" width="74%" height="15" rx="3" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="18%" y="254" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2142</text>
+<rect x="21%" y="261" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="273" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2141</text>
+<rect x="21%" y="280" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="292" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2140</text>
+<rect x="21%" y="299" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="311" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2139</text>
+<rect x="21%" y="318" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="330" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2138</text>
+<rect x="21%" y="337" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="349" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2137</text>
+<rect x="21%" y="356" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="368" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2136</text>
+<rect x="21%" y="375" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="387" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2135</text>
+  <g class="fx-in" style="--d:0.60s"><text x="0%" y="428" fill="#A1A1A6" font-size="13">Deleting web1 removed 2231 with it</text></g>
+</svg>
+</Figure>
+
+However many pods run from the same image, the node keeps one copy of the layers. Logs and caches written inside a container pile up in upper and disappear when the container is deleted.
+
+<Quiz id="k8s" variants={[
+  {
+    q: 'Looking from the node at the rootfs of pods web1 and web2, started from the eight-layer nginx:1.27-alpine image, what do you find?',
+    a: 'They share eight lowerdirs and differ in upper',
+    no: ['Each pod has its own eight lowerdirs and upper', 'The two pods share a single upper', 'There is no lowerdir, all is unpacked in upper'],
+    why: 'Both pods had the same lowerdirs, 2142 down to 2135, and only their uppers differed, 2231 and 2229. The node keeps one copy of the layers, and only writes are split per pod.',
+    at: 'The two pods share these eight',
+  },
+  {
+    q: 'If you delete web1 and create it again, the new web1 still sees the /tmp/hi.txt written to the previous upper.',
+    ox: false,
+    why: 'upper is deleted with the container. Deleting web1 removed the 2231 directory, and the recreated container gets a new upper.',
+    at: 'once I deleted web1, the 2231 directory was gone too',
+  },
+  {
+    q: 'In Figure 12, why do both web1 and web2 have default.conf in their upper?',
+    a: 'The nginx startup script edited the file',
+    no: ['kubelet put the config file into upper', 'The image layers have no default.conf', 'The two pods share one upper directory'],
+    why: 'The nginx startup script added an IPv6 listen line to default.conf from lower 2136, so before the change the file was copied into each pod upper.',
+    at: 'startup script added an IPv6 listen line',
+  },
+]} />
+
+## Commands used in the lab
+
+```bash title="Stacking overlayfs by hand"
+# unpack a layer tar into a directory
+tar xf <layer>.tar -C <dir>
+# leftmost lowerdir is on top; upperdir and workdir are empty dirs on the same filesystem
+mount -t overlay overlay -o lowerdir=l3:l2:l1,upperdir=up,workdir=wk merged
+# make a whiteout: a char device 0,0 with the same name
+mknod <dir>/<name> c 0 0
+# check whether blocks are shared (reflink): the extent gets a shared flag
+filefrag -v <file>
+```
+
+```bash title="Changing the root"
+chroot <dir> <command>                # only changes where path lookups start
+unshare -m <command>                  # run in a new mount namespace
+pivot_root <new root> <old root dir>  # change the root mount of the mount namespace
+umount -l <old root dir>              # detach even while in use (lazy)
+cut -d' ' -f5,9 /proc/self/mountinfo  # mount point and filesystem type
+strace -f -e trace=mount,pivot_root,umount2 <command>
+```
+
+```bash title="Looking at a container rootfs from the node"
+# number of image layers
+crictl inspecti -o go-template --template '{{len .info.imageSpec.rootfs.diff_ids}}' <image>
+# overlay options of a container rootfs (lowerdir, upperdir)
+findmnt -no OPTIONS /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/<container id>/rootfs
+# load and unpack an image in a containerd namespace separate from Kubernetes
+ctr -n <namespace> images import <image>.tar
+```
+
+## Lab environment and limits
+
+I ran everything on the lab server (Rocky Linux 8.10, kernel 4.18, x86_64, 4 vCPUs, 15 GiB of memory). `/` is XFS with reflink=1, and the single RKE2 v1.28.2 node has containerd v1.7.3-k3s1, runc 1.1.8, and podman 4.9.4. The terminal shots are commands and output recorded as is and rendered in a terminal frame. I didn't edit the output.
+
+I ran the commands as root after sourcing the environment file below. `$S` is the snapshot directory of the containerd overlayfs snapshotter.
+
+```bash title="/tmp/jd-l3/env.sh"
+export PATH=$PATH:/var/lib/rancher/rke2/bin:/tmp/jd-l3/bin KUBECONFIG=/etc/rancher/rke2/rke2.yaml
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/k3s/containerd/containerd.sock CONTAINERD_ADDRESS=/run/k3s/containerd/containerd.sock
+export S=/var/lib/rancher/rke2/agent/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots
+cd /tmp/jd-l3
+```
+
+I built the image from an alpine 3.21.6 image already on the server, tagged as `localhost/alpine:3.21.6`. layer1.tar through layer3.tar are links named in the order of Layers in manifest.json.
+
+```bash title="/tmp/jd-l3/build/Containerfile · exporting the image"
+FROM localhost/alpine:3.21.6
+RUN mkdir /app && echo v1 > /app/config && echo token=abc123 > /app/secret.txt
+RUN rm /app/secret.txt && echo v2 > /app/config
+
+# podman build -t localhost/jd-l3:demo build
+# podman save --format docker-archive -o img.tar localhost/jd-l3:demo && tar xf img.tar -C img
+```
+
+```go title="escape/main.go · GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build"
+// escape: reproduce the classic trick a root process uses to get out of a chroot
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"syscall"
+)
+
+func osName() string {
+	b, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return "read failed: " + err.Error()
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "PRETTY_NAME=") {
+			return strings.Trim(l[12:], `"`)
+		}
+	}
+	return "?"
+}
+
+func main() {
+	fmt.Println("before:", osName())
+	os.Mkdir("/.x", 0700)
+	// 1) chroot again into a subdirectory; the working directory stays outside it
+	if err := syscall.Chroot("/.x"); err != nil {
+		fmt.Println("chroot:", err)
+		return
+	}
+	// 2) keep climbing .. from a working directory outside the root
+	for i := 0; i < 64; i++ {
+		syscall.Chdir("..")
+	}
+	// 3) make wherever we landed the new root
+	syscall.Chroot(".")
+	fmt.Println("after: ", osName())
+}
+```
+
+```text title="A run that keeps the old / attached · measured"
+$ cat bin/pivot-keep.sh
+#!/bin/sh
+cd /tmp/jd-l3/merged
+mkdir -p .old
+pivot_root . .old
+cd /
+/escape
+/usr/bin/head -1 /.old/etc/os-release
+$ unshare -m bin/pivot-keep.sh
+before: Alpine Linux v3.21
+after:  Alpine Linux v3.21
+NAME="Rocky Linux"
+```
+
+```bash title="/tmp/jd-l3/bin/copyup"
+#!/bin/bash
+# copyup <dir>: put one 100 MiB file in lower, stack it with overlay, then append one byte to it through merged
+# prints the time the append took (until flushed to disk), the size of the file in upper, and how much that filesystem grew
+d=$1; mkdir -p $d/low $d/up $d/wk $d/m
+dd if=/dev/zero of=$d/low/blob.bin bs=1M count=100 status=none; sync
+mount -t overlay overlay -o lowerdir=$d/low,upperdir=$d/up,workdir=$d/wk $d/m
+u0=$(df -k --output=used $d | tail -1); t0=$(date +%s%N)
+printf x >> $d/m/blob.bin; sync
+t1=$(date +%s%N); u1=$(df -k --output=used $d | tail -1)
+echo "$(findmnt -no FSTYPE -T $d): upper $(stat -c %s $d/up/blob.bin) bytes, $(( (t1 - t0) / 1000000 ))ms, disk +$(( (u1 - u0) / 1024 ))MiB"
+```
+
+```bash title="/tmp/jd-l3/bin/layers"
+#!/bin/bash
+# layers <pod>: extract only the lowerdir and upperdir snapshot numbers from a jd-l3 pod container's rootfs (overlay)
+cid=$(crictl ps --label io.kubernetes.pod.namespace=jd-l3 --label io.kubernetes.pod.name=$1 -q)
+o=$(findmnt -no OPTIONS /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/$cid/rootfs)
+num() { echo "$o" | grep -o "$1=[^,]*" | grep -o '[0-9]*/fs' | cut -d/ -f1 | paste -sd' '; }
+echo "$1  lower: $(num lowerdir)  upper: $(num upperdir)"
+```
+
+```text title="runc bundle · /tmp/jd-l3/pods.yaml summary"
+bundle/config.json: generated by runc spec, then root = {path: /tmp/jd-l3/merged, readonly: false},
+                    process.terminal = false, args = sh printing the first os-release line and 4 mountinfo lines
+pods.yaml:          namespace jd-l3, pods web1 and web2 (nginx:1.27-alpine, imagePullPolicy: IfNotPresent)
+```
+
+- The ext4 filesystem lives in a 400M file on XFS attached as a loop device. Its timing goes through the loop device and may differ from ext4 on a real disk, so I only compared whether disk usage grew.
+- I didn't cover overlayfs's other options (`metacopy`, `index`, `redirect_dir`) or the opaque marker that hides a whole directory.
+- I didn't try rootless containers (fuse-overlayfs) or other snapshotters (native, stargz).
+
+## Summary
+
+- An image is a stack of layer tars, each holding only what one file-changing line changed. A deleted file survives only as a `.wh.` marker in an upper layer, and the original can be pulled out of the lower layer.
+- overlayfs stacks the lowerdir directories with the leftmost on top and shows them as a single merged view. Its deletion mark is a char device 0,0, and containerd turns `.wh.` entries into that form while unpacking.
+- Every write goes to upper. Modifying a lower file copies it up whole (with default options), and the upper filesystem decides whether blocks really get written (XFS reflink +0 MiB, ext4 +100 MiB).
+- A root process can escape chroot. After pivot_root changes the root inside a mount namespace, .. can't climb above merged, and detaching the old `/` leaves no path to the node. runc does the same with `pivot_root(".", ".")` and `umount2`.
+- A Kubernetes pod's `/` was one mount stacking eight snapshot directories as lower with a per-pod upper, and the upper was deleted along with the pod.
+
+In the next post I want to look at why a container running as root still can't do everything root can on the node, and where capabilities and seccomp draw that line.
+
+## References
+
+- [Overlay Filesystem (kernel docs)](https://docs.kernel.org/filesystems/overlayfs.html): lowerdir order, whiteouts (char device 0/0), copy-up, workdir
+- [pivot_root(2)](https://man7.org/linux/man-pages/man2/pivot_root.2.html): the new root must be a mount point, `pivot_root(".", ".")` and `umount2(".", MNT_DETACH)`
+- [chroot(2)](https://man7.org/linux/man-pages/man2/chroot.2.html): the escape that comes from not changing the working directory
+- [mount_namespaces(7)](https://man7.org/linux/man-pages/man7/mount_namespaces.7.html): mounts copied into a new namespace, shared, slave, and private propagation
+- [OCI Image Layer Filesystem Changeset](https://github.com/opencontainers/image-spec/blob/main/layer.md): layer tars, `.wh.` whiteouts and opaque markers
+- [containerd overlayfs snapshotter](https://github.com/containerd/containerd/tree/v1.7.3/snapshots/overlay): `fs` and `work` directories per snapshot, lowerdir mounts
+- [runc libcontainer/rootfs_linux.go (v1.1.8)](https://github.com/opencontainers/runc/blob/v1.1.8/libcontainer/rootfs_linux.go): `pivotRoot`, the rootfs bind mount
+
+[^secret]: [Build secrets (Docker docs)](https://docs.docker.com/build/building/secrets/). I didn't try this in this post.
+[^oci]: The marker that hides everything inside a directory uses the name `.wh..wh..opq`.
+[^chroot]: The DESCRIPTION section of chroot(2) says root can get out with `mkdir foo; chroot foo; cd ..`.
+[^wo]: The kernel docs also list a zero-size regular file with the trusted.overlay.whiteout xattr as a whiteout. On the lab kernel (4.18) I only checked the char device, and neither form reads .wh. names.
+[^pivot]: The NOTES section of pivot_root(2) explains this sequence works "because the pivot_root() call stacks the old root mount point on top of the new root mount point at /".

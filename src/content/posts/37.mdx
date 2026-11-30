@@ -1,0 +1,742 @@
+---
+title: "Linux overlayfs · pivot_root — 레이어 8장이 컨테이너 /가 되기까지"
+description: "지난 두 편은 컨테이너가 무엇을 보는지와 얼마나 쓰는지였고, 이번에는 컨테이너의 /가 어디서 오는지다. nginx 파드의 /는 노드에 풀어 둔 레이어 디렉터리 8개를 overlayfs로 겹친 마운트 하나였다."
+pubDate: 2026-11-30T15:00:00+09:00
+category: "CS"
+subcategory: "기본기"
+tags: ["overlayfs", "pivot_root", "container image", "copy-up", "whiteout"]
+---
+
+<Lead>
+지난 두 편은 컨테이너가 무엇을 보는지와 얼마나 쓰는지였고, 이번에는 컨테이너의 `/`가 어디서 오는지다. nginx 파드의 `/`는 노드에 풀어 둔 레이어 디렉터리 8개를 overlayfs로 겹친 마운트 하나였고, runc는 새 mount namespace 안에서 `pivot_root`로 rootfs를 `/`로 바꾼다(손으로 만든 번들에 strace를 걸어 확인했다). 이미지를 손으로 풀어 겹쳐 보고, chroot와 pivot_root를 같은 디렉터리에서 견준 뒤, 쿠버네티스 파드의 `/`를 노드에서 열어 봤다.
+</Lead>
+
+<Note title="누구를 위한 글인가">
+Dockerfile로 이미지를 만들어 쓰지만 컨테이너의 파일이 노드 어디에 있는지는 열어 본 적 없는 사람을 기준으로 썼다. mount namespace가 무엇인지는 [namespace 편](/35)에 있다.
+</Note>
+
+<Quiz id="pre" pre variants={[
+  {
+    q: 'alpine 위에 쌓는 Containerfile에서 `RUN echo token=abc123 > /secret.txt` 다음 줄에 `RUN rm /secret.txt`를 썼다. 이 이미지를 받은 사람은 secret.txt의 내용을 꺼낼 수 있을까?',
+    a: '꺼낼 수 있다, 둘째 레이어 tar에 그대로 있다',
+    no: ['꺼낼 수 없다, 셋째 레이어가 파일을 지웠다', '꺼낼 수 있다, 컨테이너 안 / 에서 바로 읽힌다', '꺼낼 수 없다, 빌드가 지운 파일을 걸러 낸다'],
+    why: '첫째 RUN이 만든 둘째 레이어 tar에 secret.txt가 들어 있고, 둘째 RUN이 만든 셋째 레이어는 .wh.secret.txt라는 표식만 더한다. 컨테이너 안에서는 가려져 보이지 않지만, 레이어 tar에서는 원본을 그대로 꺼낼 수 있었다.',
+    at: '아래 레이어 tar에는 원본이 그대로 있다',
+  },
+]} />
+
+## 이미지는 레이어 tar 여러 장이다
+
+이미지가 무엇으로 되어 있는지부터 열어 봤다. alpine 위에 두 줄을 더한 Containerfile로 이미지를 만들고, `podman save`로 꺼내 `manifest.json`이 가리키는 레이어 tar를 하나씩 들여다봤다. 둘째 줄은 비밀값 파일을 만들고, 셋째 줄은 그 파일을 지운다.
+
+<Figure caption="layer 3의 .wh. 파일은 layer 2의 secret.txt를 가리라는 표식일 뿐이고, 원본은 layer 2에 남는다">
+<svg width="640" height="406" style="height:406px" role="img" aria-label="FROM의 alpine과 RUN 두 줄이 레이어 tar 셋이 된다. layer 3은 app/config v2와 .wh.secret.txt 표식을 담고, layer 2에는 app/secret.txt가 그대로 남아 tar xOf로 token=abc123을 꺼낼 수 있다. layer 1은 alpine 파일 520개다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">RUN 줄마다 tar 한 장, 지운 파일은 표식만</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">localhost/jd-l3:demo 이미지를 꺼내 본 레이어 셋</text>
+<rect x="2%" y="60" width="96%" height="96" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700">layer 3</text>
+<text x="4%" y="100" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RUN rm secret.txt …</text>
+<rect x="4%" y="114" width="42%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="25.0%" y="133.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/config v2</text>
+<rect x="52%" y="114" width="44%" height="28" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="74.0%" y="133.0" text-anchor="middle" fill="#FFB340" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.wh.secret.txt</text>
+<rect x="2%" y="172" width="96%" height="112" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="192" fill="#F5F5F7" font-size="13.5" font-weight="700">layer 2</text>
+<text x="4%" y="212" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RUN mkdir /app …</text>
+<rect x="4%" y="226" width="42%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="25.0%" y="245.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/config v1</text>
+<rect x="52%" y="226" width="44%" height="28" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="74.0%" y="245.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/secret.txt</text>
+  <g class="fx-in" style="--d:0.90s"><text x="96%" y="276" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">꺼내면 token=abc123</text></g>
+<rect x="2%" y="300" width="96%" height="94" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="320" fill="#F5F5F7" font-size="13.5" font-weight="700">layer 1</text>
+<text x="4%" y="340" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">FROM alpine:3.21.6</text>
+<rect x="4%" y="354" width="92%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="50.0%" y="373.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bin/ etc/ lib/ … 파일 520개</text>
+  <g class="fx-in" style="--d:0.50s"><line x1="74%" y1="142" x2="74%" y2="220" stroke="#FFB340" stroke-width="1.4"/><svg x="74%" y="219" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg><text x="72%" y="205" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">가리라는 표식</text></g>
+</svg>
+</Figure>
+
+<Lab title="지운 secret.txt를 둘째 레이어에서 그대로 꺼냈다">
+<Shot src="/img/37/layers.webp" w={1720} h={1118} phone={{ src: '/img/37/layers-phone.webp', w: 1170, h: 2112 }} name="lab-node:/tmp/jd-l3" alt="Containerfile은 FROM localhost/alpine:3.21.6, RUN mkdir /app && echo v1 > /app/config && echo token=abc123 > /app/secret.txt, RUN rm /app/secret.txt && echo v2 > /app/config. manifest.json의 Layers는 tar 셋이다. layer1.tar 항목은 520개, layer2.tar에는 app/config(3바이트)와 app/secret.txt(13바이트), layer3.tar에는 app/config와 크기 0인 app/.wh.secret.txt가 있다. tar xOf layer2.tar app/secret.txt는 token=abc123을 찍었다" />
+
+레이어 하나는 그 줄이 바꾼 파일만 담은 tar이고, 여기서는 FROM의 alpine과 RUN 두 줄이 tar 셋이 되었다. 셋째 레이어에는 secret.txt 대신 `.wh.secret.txt`라는 빈 파일이 있고, 마지막 줄에서 둘째 레이어의 원본이 그대로 나왔다.
+</Lab>
+
+지운 파일은 위 레이어에 표식으로만 남고, <mark>아래 레이어 tar에는 원본이 그대로 있다</mark>. 빌드 중에 비밀값을 넣었다가 지우는 Containerfile이 위험한 이유다. Docker 문서는 이런 값을 빌드 시크릿 마운트(`RUN --mount=type=secret`)로 넘기라고 안내한다[^secret].
+
+<Quiz id="layers" variants={[
+  {
+    q: '그림 1에서 layer 3에 든 `.wh.secret.txt`가 하는 일로 맞는 것은?',
+    a: 'layer 2의 secret.txt를 가리라고 알린다',
+    no: ['layer 2의 secret.txt를 그 자리에서 지운다', 'secret.txt를 암호화해 다시 담는다', 'layer 2를 이미지에서 빼라고 알린다'],
+    why: '.wh. 파일은 아래 레이어의 같은 이름 파일을 가리라는 표식이고, 아래 레이어 tar는 바뀌지 않는다. 그래서 layer 2에서 원본이 그대로 나왔다.',
+    at: '셋째 레이어에는 secret.txt 대신',
+  },
+  {
+    q: 'alpine 위에 RUN 두 줄을 더한 이 글의 이미지에서, RUN 두 줄은 레이어 tar 두 장이 되었다.',
+    ox: true,
+    why: 'FROM의 alpine 레이어 하나에 RUN 두 줄이 만든 레이어 둘이 더해져 tar가 세 장이었다. 각 레이어에는 그 줄이 바꾼 파일만 들어 있다.',
+    at: '그 줄이 바꾼 파일만 담은 tar이고',
+  },
+]} />
+
+## overlayfs는 디렉터리 여러 개를 하나로 겹친다
+
+레이어 tar 셋을 각각 디렉터리에 풀면 l1·l2·l3가 된다. overlayfs(여러 디렉터리를 겹쳐 하나처럼 보여 주는 리눅스 파일시스템)는 이 디렉터리들에 쓰기용 `upperdir`와 작업용 `workdir`을 더해 `merged`에 마운트 하나로 붙인다.
+
+<Figure caption="읽기만 하는 lowerdir 위에 쓰기를 받는 upperdir를 얹어, merged 하나로 보여 준다">
+<svg width="640" height="334" style="height:334px" role="img" aria-label="lowerdir=l3:l2:l1은 읽기만 하는 층이고 l3이 위다. upperdir=up은 쓰기가 가는 층, workdir=wk는 커널이 쓰는 작업 공간이다. lowerdir와 upperdir를 겹친 결과가 merged라는 마운트 하나로 보인다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">mount 한 줄에 디렉터리 넷</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">mount -t overlay overlay -o …</text>
+<rect x="2%" y="58" width="96%" height="84" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">lowerdir=l3:l2:l1</text>
+<text x="95%" y="80" text-anchor="end" fill="#86868B" font-size="13">읽기만</text>
+<rect x="5%" y="98" width="27%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="18.5%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">l3 · 위</text>
+<rect x="36%" y="98" width="27%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="49.5%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">l2</text>
+<rect x="67%" y="98" width="27%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="80.5%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">l1</text>
+<rect x="2%" y="164" width="46%" height="62" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.4)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="5%" y="186" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upperdir=up</text>
+<text x="5%" y="208" fill="#A1A1A6" font-size="13">쓰기가 간다</text>
+<rect x="52%" y="164" width="46%" height="62" rx="8" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="55%" y="186" fill="#86868B" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">workdir=wk</text>
+<text x="55%" y="208" fill="#86868B" font-size="13">커널 작업용</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="25%" y1="226" x2="25%" y2="264" stroke="#7D7AFF" stroke-width="2"/><svg x="25%" y="263" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg><text x="27%" y="254" fill="#7D7AFF" font-size="13" font-weight="700">겹친다</text></g>
+  <g class="fx-in" style="--d:0.30s"><line x1="50%" y1="142" x2="50%" y2="264" stroke="#7D7AFF" stroke-width="2"/><svg x="50%" y="263" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg></g>
+<rect x="2%" y="274" width="96%" height="50" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="5%" y="304" fill="#7D7AFF" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>
+<text x="95%" y="304" text-anchor="end" fill="#7D7AFF" font-size="13">하나로 보이는 마운트</text>
+</svg>
+</Figure>
+
+<Lab title="lowerdir 맨 왼쪽 l3의 config v2가 보였다">
+<Shot src="/img/37/overlay.webp" w={1720} h={945} phone={{ src: '/img/37/overlay-phone.webp', w: 1170, h: 1692 }} name="lab-node:/tmp/jd-l3" alt="layer1~3.tar를 l1, l2, l3에 풀었다. l1에는 bin dev etc 같은 alpine 디렉터리, l2에는 app과 etc, l3에는 app만 있다. mount -t overlay overlay -o lowerdir=l3:l2:l1,upperdir=up,workdir=wk merged 뒤 ls -x merged는 app과 alpine 디렉터리를 함께 보여 줬다. cat l2/app/config l3/app/config merged/app/config는 v1, v2, v2였다" />
+
+merged에는 l1의 alpine 디렉터리와 l2의 app이 함께 보이고, l2와 l3 양쪽에 있는 app/config는 v2로 나왔다.
+</Lab>
+
+<Figure caption="merged에서 이름을 찾으면 lowerdir 왼쪽부터 내려가다 처음 만난 파일에서 멈춘다">
+<svg width="640" height="380" style="height:380px" role="img" aria-label="merged에서 bin/을 찾는 눈은 l3과 l2를 지나 l1에서 bin/을 만나고, app/config를 찾는 눈은 첫째인 l3의 config v2에서 멈춘다. l2의 config v1은 가려진다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">위에서 내려다보면 처음 만난 파일이 보인다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">lowerdir=l3:l2:l1 (왼쪽이 위)</text>
+<rect x="2%" y="60" width="96%" height="66" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="4%" y="80" fill="#7D7AFF" font-size="13.5" font-weight="700">merged</text>
+<rect x="17%" y="88" width="28%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="31.0%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bin/</text>
+<rect x="55%" y="88" width="36%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="73.0%" y="107.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config v2</text>
+<rect x="2%" y="150" width="96%" height="62" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="170" fill="#F5F5F7" font-size="13.5" font-weight="700">l3 · 첫째</text>
+<rect x="55%" y="176" width="36%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="73.0%" y="195.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config v2</text>
+<rect x="2%" y="228" width="96%" height="62" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="248" fill="#F5F5F7" font-size="13.5" font-weight="700">l2 · 둘째</text>
+<rect x="55%" y="254" width="36%" height="28" rx="6" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="73.0%" y="273.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config v1</text>
+<text x="53%" y="273" text-anchor="end" fill="#86868B" font-size="13">가려짐</text>
+<rect x="2%" y="306" width="96%" height="62" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="326" fill="#F5F5F7" font-size="13.5" font-weight="700">l1 · 셋째</text>
+<rect x="15%" y="332" width="32%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="31.0%" y="351.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bin/ etc/ …</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="31%" y1="116" x2="31%" y2="326" stroke="#86868B" stroke-width="1.4"/><svg x="31%" y="325" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="73%" y1="116" x2="73%" y2="170" stroke="#7D7AFF" stroke-width="2"/><svg x="73%" y="169" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg></g>
+</svg>
+</Figure>
+
+`lowerdir`의 디렉터리는 콜론으로 이어 적고 왼쪽이 위다. 위 층에 같은 이름이 있으면 아래 층 파일은 지워지지 않고 가려질 뿐이다. merged는 디스크에 새로 만든 사본이 아니라 마운트 하나라서, `umount`하면 원래의 빈 디렉터리로 돌아간다.
+
+### 지운 파일은 whiteout이 가린다
+
+그런데 merged/app을 `ls -A`로 보니 지웠던 secret.txt가 다시 보였다.
+
+<Lab title="tar를 그대로 풀면 지운 파일이 살아났다">
+<Shot src="/img/37/whiteout.webp" w={1720} h={836} phone={{ src: '/img/37/whiteout-phone.webp', w: 1170, h: 1482 }} name="lab-node:/tmp/jd-l3" alt="ls -A merged/app은 .wh.secret.txt, config, secret.txt를 보여 줬다. umount 뒤 l3/app/.wh.secret.txt를 지우고 mknod l3/app/secret.txt c 0 0으로 장치 번호 0, 0인 문자 장치를 만들었다. 다시 마운트하자 ls -A merged/app에는 config만 남았고, cat l2/app/secret.txt는 여전히 token=abc123이었다" />
+
+overlayfs는 `.wh.`라는 이름을 모른다. 커널이 지운 표시로 읽는 것은 같은 이름의 문자 장치 0,0(whiteout)이다[^wo]. `.wh.secret.txt`를 지우고 그 자리에 mknod로 문자 장치를 만들자 merged에서 secret.txt가 사라졌고, l2의 원본은 그대로였다.
+</Lab>
+
+<Figure caption="같은 이름의 문자 장치 0,0이 l3에 있어야 찾기가 거기서 멈춘다. .wh. 파일은 그냥 지나친다">
+<svg width="640" height="470" style="height:470px" role="img" aria-label="tar를 그대로 푼 l3에는 .wh.secret.txt라는 보통 파일만 있어서 merged에서 secret.txt를 찾는 눈이 l3를 지나 l2의 secret.txt(token=abc123)를 본다. l3에 같은 이름의 문자 장치 0,0을 두면 눈이 l3에서 멈추고 merged에 secret.txt가 없다. l2의 원본은 두 경우 모두 남아 있다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">지운 표시는 커널이 아는 꼴이어야 한다</text>
+<text x="0%" y="44" fill="#F5F5F7" font-size="13.5" font-weight="700">tar를 그대로 푼 l3: .wh. 파일</text>
+<rect x="2%" y="56" width="96%" height="50" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="4%" y="76" fill="#7D7AFF" font-size="13.5" font-weight="700">merged</text>
+<rect x="24%" y="68" width="32%" height="28" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="40.0%" y="87.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt</text>
+<text x="59%" y="87" fill="#FF8A80" font-size="13" font-weight="700">살아났다</text>
+<rect x="2%" y="118" width="96%" height="50" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="138" fill="#F5F5F7" font-size="13.5" font-weight="700">l3</text>
+<rect x="60%" y="130" width="36%" height="28" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="78.0%" y="149.0" text-anchor="middle" fill="#FFB340" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.wh.secret.txt</text>
+<rect x="2%" y="180" width="96%" height="50" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="200" fill="#F5F5F7" font-size="13.5" font-weight="700">l2</text>
+<rect x="24%" y="192" width="32%" height="28" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="40.0%" y="211.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt</text>
+<text x="96%" y="211" text-anchor="end" fill="#FF8A80" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">token=abc123</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="40%" y1="96" x2="40%" y2="186" stroke="#FF8A80" stroke-width="2"/><svg x="40%" y="185" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg></g>
+<text x="0%" y="270" fill="#F5F5F7" font-size="13.5" font-weight="700">표식을 바꾼 l3: 문자 장치 0,0</text>
+<rect x="2%" y="282" width="96%" height="50" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="4%" y="302" fill="#7D7AFF" font-size="13.5" font-weight="700">merged</text>
+<text x="40%" y="313" text-anchor="middle" fill="#7D7AFF" font-size="13.5" font-weight="700">없음</text>
+<rect x="2%" y="344" width="96%" height="50" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="364" fill="#F5F5F7" font-size="13.5" font-weight="700">l3</text>
+<rect x="17%" y="356" width="46%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="40.0%" y="375.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt c 0,0</text>
+<rect x="2%" y="406" width="96%" height="50" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="426" fill="#F5F5F7" font-size="13.5" font-weight="700">l2</text>
+<rect x="24%" y="418" width="32%" height="28" rx="6" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="40.0%" y="437.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt</text>
+<text x="96%" y="437" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">token=abc123</text>
+  <g class="fx-in" style="--d:0.90s"><line x1="40%" y1="322" x2="40%" y2="350" stroke="#7D7AFF" stroke-width="2"/><svg x="40%" y="349" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg></g>
+</svg>
+</Figure>
+
+그럼 실제 런타임에서는 이 바꾸기를 누가 할까? 쿠버네티스와 섞이지 않게 containerd의 따로 된 네임스페이스(`jd-l3`)에 같은 이미지를 넣고, 새로 생긴 스냅샷 디렉터리를 열어 봤다.
+
+<Lab title="containerd가 푼 레이어에는 문자 장치가 있었다">
+<Shot src="/img/37/unpack.webp" w={1720} h={583} phone={{ src: '/img/37/unpack-phone.webp', w: 1170, h: 1002 }} name="lab-node:/tmp/jd-l3" alt="ctr -n jd-l3 images import img.tar 뒤 새로 생긴 스냅샷 디렉터리는 2238, 2237, 2236이다. 가장 새것인 2238의 fs/app에는 config와 장치 번호 0, 0인 문자 장치 secret.txt가 있다" />
+
+맨 위 레이어를 푼 2238에는 `.wh.secret.txt`가 없고, 그 자리에 secret.txt라는 문자 장치 0,0이 있다.
+</Lab>
+
+<Figure caption="tar 속 .wh.secret.txt 항목이 스냅샷 디렉터리에서는 같은 이름의 문자 장치 secret.txt가 된다">
+<svg width="640" height="290" style="height:290px" role="img" aria-label="layer3.tar에는 app/config와 app/.wh.secret.txt가 들어 있다. containerd가 이 tar를 스냅샷 2238에 풀면 2238/fs/app에는 config와 secret.txt라는 문자 장치 0,0이 생긴다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">containerd는 푸는 순간 표식을 바꾼다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">layer 3 tar → 스냅샷 2238</text>
+<rect x="2%" y="58" width="96%" height="70" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">layer3.tar</text>
+<rect x="4%" y="88" width="34%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="21.0%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/config</text>
+<rect x="42%" y="88" width="55%" height="28" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="69.5%" y="107.0" text-anchor="middle" fill="#FFB340" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">app/.wh.secret.txt</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="69.5%" y1="116" x2="69.5%" y2="194" stroke="#7D7AFF" stroke-width="2"/><svg x="69.5%" y="193" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg><text x="67%" y="152" text-anchor="end" fill="#A1A1A6" font-size="13" font-weight="700">푼다</text><text x="67%" y="172" text-anchor="end" fill="#7D7AFF" font-size="13" font-weight="700">장치로 바꿔</text></g>
+<text x="72%" y="164" fill="#86868B" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text>
+<rect x="2%" y="206" width="96%" height="70" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="226" fill="#F5F5F7" font-size="13.5" font-weight="700">2238/fs/app</text>
+<rect x="4%" y="236" width="34%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="21.0%" y="255.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config</text>
+<rect x="42%" y="236" width="55%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="69.5%" y="255.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">secret.txt c 0,0</text>
+</svg>
+</Figure>
+
+OCI 이미지 명세는 지운 파일을 `.wh.` 이름으로 적고[^oci], overlayfs는 문자 장치로 읽는다. containerd는 레이어 tar를 디렉터리에 풀면서 `.wh.` 항목을 whiteout으로 바꿔 적어 그 사이를 잇는다.
+
+<Quiz id="overlay" variants={[
+  {
+    q: '`mount -t overlay overlay -o lowerdir=a:b:c,upperdir=u,workdir=w m`으로 겹쳤다. b와 c에 같은 이름 파일 f가 있으면, m/f를 읽을 때 어느 파일이 나올까?',
+    a: 'b에 있는 f',
+    no: ['c에 있는 f', 'u에 새로 생긴 f', '먼저 만든 쪽의 f'],
+    why: 'lowerdir는 왼쪽이 위라서 b가 c보다 위다. 위에서 내려가다 처음 만난 b의 f가 보이고 c의 f는 가려진다.',
+    at: '콜론으로 이어 적고 왼쪽이 위다',
+  },
+  {
+    q: '그림 4 위쪽처럼 레이어 tar를 그대로 풀어 lowerdir=l3:l2:l1로 겹쳤더니 지운 secret.txt가 다시 보였다. 까닭은 무엇일까?',
+    a: '.wh. 파일이 overlayfs에게는 보통 파일이라서',
+    no: ['upper가 비어 있어 아래 층을 그대로 보여 줘서', 'lowerdir에 적은 순서가 거꾸로 되어 있어서', 'secret.txt가 l3 디렉터리에도 들어 있어서'],
+    why: 'overlayfs가 지운 표시로 읽는 것은 같은 이름의 문자 장치 0,0이다. .wh.secret.txt는 이름이 다른 보통 파일이라 찾기가 l3를 지나 l2의 secret.txt에 닿았다.',
+    at: '커널이 지운 표시로 읽는 것은',
+  },
+  {
+    q: 'tar에 남은 지움 표식을 overlayfs가 아는 꼴로 바꾸는 명령이다. 빈칸을 채워 보자.',
+    code: 'cd l3/app\nrm .wh.secret.txt\nmknod secret.txt [[c]] 0 0',
+    no: ['b', 'p'],
+    why: 'whiteout은 장치 번호 0,0인 문자 장치(c)다. b는 블록 장치, p는 이름 있는 파이프라서 overlayfs가 지운 표시로 읽지 않는다.',
+    at: 'mknod로 문자 장치를 만들자',
+  },
+]} />
+
+## 컨테이너가 쓰면 upper에만 남는다
+
+이번에는 겹친 merged에 써 봤다. 새 파일을 만들고, alpine 레이어에 있던 `/etc/motd`에 한 줄을 더하고, `/etc/issue`를 지웠다.
+
+<Lab title="세 가지 쓰기가 모두 upper에 남았다">
+<Shot src="/img/37/write.webp" w={1720} h={879} phone={{ src: '/img/37/write-phone.webp', w: 1170, h: 1302 }} name="lab-node:/tmp/jd-l3" alt="처음에 up은 비어 있다. merged/app/new.txt를 만들고 merged/etc/motd에 한 줄을 더하고 merged/etc/issue를 지운 뒤 find up은 up/app, up/app/new.txt, up/etc, up/etc/issue, up/etc/motd를 보여 줬다. up/etc/issue는 장치 번호 0, 0인 문자 장치다. wc -l은 l1/etc/motd 10줄, up/etc/motd 11줄이다" />
+
+l1의 motd는 10줄 그대로이고 upper에 11줄짜리 motd가 생겼다. 지운 issue는 upper에 문자 장치 0,0으로 남았다.
+</Lab>
+
+<Figure caption="아래 층 파일을 고치면 먼저 통째로 upper에 복사하고(copy-up), 그 사본을 고친다">
+<svg width="640" height="360" style="height:360px" role="img" aria-label="merged에서 new.txt를 만들면 upper에 쓰이고, 아래 층 motd를 고치면 l1의 10줄짜리 motd가 통째로 upper로 복사된 뒤 11줄로 고쳐진다. issue를 지우면 upper에 issue라는 문자 장치 0,0이 생긴다. l1은 그대로다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">쓰기는 전부 upper로 간다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">merged에서 만들고 · 고치고 · 지웠을 때</text>
+<text x="21%" y="64" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">만들기</text>
+<text x="51%" y="64" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">고치기</text>
+<text x="82%" y="64" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">지우기</text>
+<rect x="2%" y="74" width="96%" height="52" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<rect x="8%" y="86" width="26%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="21.0%" y="105.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">new.txt</text>
+<rect x="37%" y="86" width="28%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="51.0%" y="105.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">motd 11줄</text>
+<text x="82%" y="105" text-anchor="middle" fill="#86868B" font-size="13">issue 없음</text>
+<rect x="2%" y="156" width="96%" height="64" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.4)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="4%" y="176" fill="#F5F5F7" font-size="13.5" font-weight="700">upper</text>
+<rect x="8%" y="184" width="26%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="21.0%" y="203.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">new.txt</text>
+<rect x="37%" y="184" width="28%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="51.0%" y="203.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">motd 11줄</text>
+<rect x="66.5%" y="184" width="31.0%" height="28" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="82.0%" y="203.0" text-anchor="middle" fill="#FFB340" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">issue c 0,0</text>
+<rect x="2%" y="284" width="96%" height="64" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="304" fill="#F5F5F7" font-size="13.5" font-weight="700">l1</text>
+<rect x="37%" y="312" width="28%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="51.0%" y="331.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">motd 10줄</text>
+<rect x="66.5%" y="312" width="31.0%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="82.0%" y="331.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">issue</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="21%" y1="126" x2="21%" y2="178" stroke="#86868B" stroke-width="1.4"/><svg x="21%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="23%" y="146" fill="#86868B" font-size="13">쓴다</text></g>
+  <g class="fx-in" style="--d:0.40s"><line x1="82%" y1="126" x2="82%" y2="178" stroke="#86868B" stroke-width="1.4"/><svg x="82%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="80%" y="146" text-anchor="end" fill="#86868B" font-size="13">표식을 쓴다</text></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="51%" y1="312" x2="51%" y2="218" stroke="#7D7AFF" stroke-width="2"/><svg x="51%" y="212" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#7D7AFF"/></svg><text x="53%" y="258" fill="#7D7AFF" font-size="13" font-weight="700">통째로 복사</text><text x="53%" y="276" fill="#7D7AFF" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">(copy-up)</text></g>
+</svg>
+</Figure>
+
+줄 하나를 더했는데 파일 전체가 upper로 올라왔다. 이걸 copy-up이라고 부른다. 그러면 큰 파일 끝에 1바이트만 써도 그 파일 크기만큼 디스크를 더 쓸까?
+
+처음 쟀을 때는 덧붙이는 데 0.3초가 걸려서 100MiB를 그대로 복사하는 줄 알았는데, 파일을 디스크에 먼저 내려 쓰고 다시 재니 20ms였고 디스크 사용량도 늘지 않았다. 실습 서버의 upper가 reflink(블록을 복사하지 않고 두 파일이 함께 가리키게 하는 기능)를 켠 XFS였기 때문이다. 그래서 reflink가 없는 ext4를 loop 장치로 만들어 나란히 쟀다.
+
+<Lab title="XFS는 블록을 함께 쓰고 ext4는 100MiB를 새로 썼다">
+<Shot src="/img/37/copyup.webp" w={1720} h={643} phone={{ src: '/img/37/copyup-phone.webp', w: 1170, h: 1212 }} name="lab-node:/tmp/jd-l3" alt="xfs_info /는 reflink=1이다. copyup /tmp/jd-l3/cu는 xfs에서 upper 104857601 bytes, 20ms, disk +0MiB였고 filefrag는 그 파일의 extent에 shared를 찍었다. 400M ext4 이미지를 loop로 붙인 뒤 copyup은 ext4에서 upper 104857601 bytes, 545ms, disk +100MiB였고 shared 표시는 없다" />
+
+upper에 생긴 파일은 둘 다 104857601바이트로 같다. XFS의 `shared`는 lower와 같은 블록을 가리킨다는 표시다(`copyup` 스크립트는 글 끝 실습 환경 절에 있다).
+</Lab>
+
+<Figure caption="upper에 100MiB 파일이 생기는 건 같고, XFS는 블록을 함께 가리키고 ext4는 새로 쓴다">
+<svg width="640" height="386" style="height:386px" role="img" aria-label="lower에 있는 100MiB 파일에 1바이트를 덧붙이면 upper에 100MiB+1바이트 파일이 생긴다. XFS(reflink)에서는 두 파일이 같은 디스크 블록을 가리켜 20ms에 디스크가 0MiB 늘었고, ext4에서는 블록 100MiB를 새로 써서 545ms에 100MiB 늘었다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">1바이트를 고쳐도 upper에는 파일 통째로</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">블록을 새로 쓰는지는 파일시스템이 정한다</text>
+<text x="0%" y="72" fill="#F5F5F7" font-size="13.5" font-weight="700">XFS (reflink)</text>
+<text x="100%" y="72" text-anchor="end" fill="#7D7AFF" font-size="13" font-weight="700">20ms · 디스크 +0MiB</text>
+<rect x="2%" y="86" width="45%" height="32" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.5%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">lower 100MiB</text>
+<rect x="53%" y="86" width="45%" height="32" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="75.5%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 100MiB+1</text>
+<rect x="14%" y="170" width="72%" height="30" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="50.0%" y="190.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700">디스크 블록 100MiB · 함께 씀</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="24.5%" y1="118" x2="24.5%" y2="170" stroke="#7D7AFF" stroke-width="1.4"/>  <line x1="75.5%" y1="118" x2="75.5%" y2="170" stroke="#7D7AFF" stroke-width="1.4"/><text x="77.5%" y="150" fill="#7D7AFF" font-size="13">가리킨다</text></g>
+<text x="0%" y="244" fill="#F5F5F7" font-size="13.5" font-weight="700">ext4</text>
+<text x="100%" y="244" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">545ms · 디스크 +100MiB</text>
+<rect x="2%" y="258" width="45%" height="32" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.5%" y="279.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">lower 100MiB</text>
+<rect x="53%" y="258" width="45%" height="32" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="75.5%" y="279.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 100MiB+1</text>
+<rect x="2%" y="342" width="45%" height="30" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.5%" y="362.0" text-anchor="middle" fill="#F5F5F7" font-size="13">블록 100MiB</text>
+<rect x="53%" y="342" width="45%" height="30" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="75.5%" y="362.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">새 블록 100MiB</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="24.5%" y1="290" x2="24.5%" y2="342" stroke="#86868B" stroke-width="1.4"/><line x1="75.5%" y1="290" x2="75.5%" y2="336" stroke="#FF8A80" stroke-width="1.4"/><svg x="75.5%" y="335" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg><text x="77.5%" y="322" fill="#FF8A80" font-size="13" font-weight="700">복사해 쓴다</text></g>
+</svg>
+</Figure>
+
+기본 옵션에서 copy-up은 파일 통째로 일어나지만, <mark>블록을 진짜로 복사할지는 upper 파일시스템이 정한다</mark>. 이미지에 들어 있던 큰 파일(데이터베이스 파일 같은)을 컨테이너 안에서 고치면 그때마다 통째로 복사될 수 있으니, 그런 데이터는 볼륨에 둔다.
+
+<Quiz id="copyup" variants={[
+  {
+    q: '그림 6에서 l1에 있던 10줄짜리 motd에 merged를 거쳐 한 줄을 더했다. 그 뒤 l1/etc/motd는 어떻게 될까?',
+    a: '10줄 그대로 남는다',
+    no: ['11줄로 바뀐다', 'upper로 옮겨져 사라진다', '문자 장치 0,0으로 바뀐다'],
+    why: '고치기 전에 motd를 통째로 upper에 복사하고 그 사본을 고친다. lower는 읽기만 해서 l1의 motd는 10줄 그대로였다.',
+    at: 'l1의 motd는 10줄 그대로이고',
+  },
+  {
+    q: 'reflink가 없는 ext4를 upper로 쓴다. lower에 있는 2GiB 파일 끝에 한 줄을 더하면, 디스크 사용량은 대략 얼마나 늘까?',
+    a: '2GiB쯤',
+    no: ['한 줄 크기만큼', '4KiB 블록 하나', '늘지 않는다'],
+    why: '기본 옵션에서는 고치는 순간 파일 전체를 upper에 복사한다. ext4에서는 100MiB 파일에 1바이트를 더하자 디스크가 100MiB 늘었다. 늘지 않는 것은 XFS reflink처럼 블록을 함께 가리킬 때다.',
+    at: '블록을 진짜로 복사할지는 upper 파일시스템이 정한다',
+  },
+]} />
+
+## chroot는 빠져나갈 수 있고 pivot_root는 아니다
+
+merged를 `/`로 삼는 방법은 둘이다. chroot(2)는 그 프로세스가 경로를 풀 때 시작점으로 쓰는 루트 디렉터리를 바꾸고, pivot_root(2)는 mount namespace의 루트 마운트 자체를 바꾼다. 차이를 보려고 chroot 안의 root 프로세스가 바깥으로 나가는 오래된 수법을 Go로 짜서(`escape`) merged에 넣었다.
+
+<Figure caption="하위 디렉터리로 다시 chroot하면 작업 디렉터리(cwd)가 루트 바깥에 남고, 거기서는 ..이 노드의 /까지 올라간다">
+<svg width="640" height="474" style="height:474px" role="img" aria-label="chroot merged 직후에는 루트와 작업 디렉터리가 모두 merged다. chroot로 .x를 루트로 삼아도 작업 디렉터리는 merged에 남아 루트 바깥이 된다. 거기서 ..을 64번 올라가면 노드의 /에 닿고, chroot로 그 자리를 루트로 삼으면 Rocky Linux를 읽는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">chroot 탈출은 세 걸음</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">작업 디렉터리가 루트 바깥에 남는 틈</text>
+  <g class="fx-in" style="--d:0.20s"><text x="0%" y="75" fill="#A1A1A6" font-size="13" font-weight="700">chroot merged 직후</text><rect x="4%" y="100" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="16.0%" y="119" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>  <line x1="28%" y1="114" x2="38%" y2="114" stroke="#86868B" stroke-width="1.4"/><rect x="38%" y="100" width="24%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="50.0%" y="119" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>  <line x1="62%" y1="114" x2="72%" y2="114" stroke="#86868B" stroke-width="1.4"/><text x="50.0%" y="146" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">루트 · cwd</text><rect x="72%" y="100" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="84.0%" y="119" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text></g>
+  <g class="fx-in" style="--d:0.60s"><circle cx="4.5%" cy="170" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="174.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">1</text><text x="10%" y="175" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">chroot(&#34;/.x&#34;)</text><rect x="4%" y="200" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="16.0%" y="219" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>  <line x1="28%" y1="214" x2="38%" y2="214" stroke="#86868B" stroke-width="1.4"/><rect x="38%" y="200" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="50.0%" y="219" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>  <line x1="62%" y1="214" x2="72%" y2="214" stroke="#86868B" stroke-width="1.4"/><text x="50.0%" y="246" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">cwd</text><rect x="72%" y="200" width="24%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="84.0%" y="219" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text><text x="84.0%" y="246" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700">루트</text><line x1="50.0%" y1="190" x2="82.0%" y2="190" stroke="#7D7AFF" stroke-width="1.4"/><svg x="82.0%" y="190" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#7D7AFF"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><circle cx="4.5%" cy="270" r="10" fill="none" stroke="#7D7AFF" stroke-width="1.4"/><text x="4.5%" y="274.5" text-anchor="middle" fill="#7D7AFF" font-size="12.5" font-weight="700">2</text><text x="10%" y="275" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">chdir(&#34;..&#34;) ×64</text><rect x="4%" y="300" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="16.0%" y="319" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>  <line x1="28%" y1="314" x2="38%" y2="314" stroke="#86868B" stroke-width="1.4"/><text x="16.0%" y="346" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">cwd</text><rect x="38%" y="300" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="50.0%" y="319" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>  <line x1="62%" y1="314" x2="72%" y2="314" stroke="#86868B" stroke-width="1.4"/><rect x="72%" y="300" width="24%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="84.0%" y="319" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text><text x="84.0%" y="346" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700">루트</text><line x1="50.0%" y1="290" x2="18.0%" y2="290" stroke="#FF8A80" stroke-width="1.4"/><svg x="18.0%" y="290" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#FF8A80"/></svg></g>
+  <g class="fx-in" style="--d:1.40s"><circle cx="4.5%" cy="370" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="374.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">3</text><text x="10%" y="375" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">chroot(&#34;.&#34;)</text><rect x="4%" y="400" width="24%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="16.0%" y="419" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>  <line x1="28%" y1="414" x2="38%" y2="414" stroke="#86868B" stroke-width="1.4"/><text x="16.0%" y="446" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">루트 · cwd</text><rect x="38%" y="400" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="50.0%" y="419" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>  <line x1="62%" y1="414" x2="72%" y2="414" stroke="#86868B" stroke-width="1.4"/><rect x="72%" y="400" width="24%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="84.0%" y="419" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text><line x1="84.0%" y1="390" x2="18.0%" y2="390" stroke="#7D7AFF" stroke-width="1.4"/><svg x="18.0%" y="390" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#7D7AFF"/></svg></g>
+<text x="0%" y="464" fill="#FF8A80" font-size="13" font-weight="700">노드의 /가 루트가 되어 Rocky Linux를 읽는다</text>
+</svg>
+</Figure>
+
+<Lab title="chroot 안에서 노드의 Rocky Linux를 읽었다">
+<Shot src="/img/37/chroot.webp" w={1720} h={410} phone={{ src: '/img/37/chroot-phone.webp', w: 1170, h: 582 }} name="lab-node:/tmp/jd-l3" alt="chroot merged /escape는 before: Alpine Linux v3.21, after: Rocky Linux 8.10 (Green Obsidian)을 찍었다. unshare -m chroot merged /escape도 똑같이 before Alpine, after Rocky였다" />
+
+`chroot merged`에서는 Alpine으로 시작해 Rocky Linux에 닿았다. mount namespace만 새로 만들어도 결과가 같았다. 새 namespace에도 노드의 마운트가 그대로 복사되어 있어서 올라갈 길이 남는다.
+</Lab>
+
+pivot_root는 다르다. 새 mount namespace에서 merged를 `/`로 바꾸고 옛 `/`를 `umount -l`로 떼어 내는 스크립트를 돌렸다.
+
+<Lab title="pivot_root 뒤에는 Alpine에 머물렀다">
+<Shot src="/img/37/pivot.webp" w={1720} h={885} phone={{ src: '/img/37/pivot-phone.webp', w: 1170, h: 1482 }} name="lab-node:/tmp/jd-l3" alt="pivot.sh는 merged로 cd하고 .old를 만든 뒤 pivot_root . .old, cd /, /bin/umount -l /.old, /bin/mount -t proc proc /proc을 하고 mountinfo의 마운트 지점과 종류를 찍은 다음 /escape를 실행한다. unshare -m bin/pivot.sh의 출력은 / overlay, /proc proc, before: Alpine Linux v3.21, after: Alpine Linux v3.21이다. 노드 셸의 /proc/self/mountinfo는 281줄이다" />
+
+안에서 보이는 마운트는 overlay `/`와 `/proc` 둘뿐이고, 같은 escape가 Alpine에 머물렀다. 노드 셸에서는 마운트가 281개 보였다.
+</Lab>
+
+<Figure caption="chroot는 프로세스의 / 표시만 옮기고, pivot_root 뒤에는 merged가 루트 마운트라 ..이 더 올라가지 못한다">
+<svg width="640" height="486" style="height:486px" role="img" aria-label="chroot merged /escape에서는 프로세스의 /가 merged에만 표시돼 있어 escape가 .x로 다시 chroot한 뒤 ..을 64번 올라가 노드의 /에 닿고 Rocky Linux를 읽었다. unshare -m과 pivot_root 뒤에는 merged가 mount namespace의 루트 마운트라서 ..을 올라가도 Alpine에 머물렀고, 옛 /는 떼어 냈다. 안에서 보이는 마운트는 2개, 노드는 281개였다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">chroot는 빠져나가고 pivot_root는 막힌다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">같은 merged에서 /escape를 돌렸다</text>
+<text x="0%" y="76" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">chroot merged /escape</text>
+<rect x="2%" y="90" width="68%" height="34" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4.5%" y="112" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/</text>
+<text x="67.5%" y="112" text-anchor="end" fill="#86868B" font-size="13">Rocky Linux</text>
+<rect x="12%" y="144" width="72%" height="34" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="14.5%" y="166" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text>
+<text x="81.5%" y="166" text-anchor="end" fill="#7D7AFF" font-size="13">프로세스의 /</text>
+<rect x="22%" y="198" width="24%" height="34" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.5%" y="220" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text>
+  <line x1="7%" y1="124" x2="7%" y2="161" stroke="#86868B" stroke-width="1.4"/>  <line x1="7%" y1="161" x2="12%" y2="161" stroke="#86868B" stroke-width="1.4"/>
+  <line x1="17%" y1="178" x2="17%" y2="215" stroke="#86868B" stroke-width="1.4"/>  <line x1="17%" y1="215" x2="22%" y2="215" stroke="#86868B" stroke-width="1.4"/>
+  <g class="fx-in" style="--d:0.40s"><line x1="84%" y1="161" x2="92%" y2="161" stroke="#FF8A80" stroke-width="1.4"/>  <line x1="92%" y1="161" x2="92%" y2="107" stroke="#FF8A80" stroke-width="1.4"/><line x1="92%" y1="107" x2="70.5%" y2="107" stroke="#FF8A80" stroke-width="1.4"/><svg x="70.5%" y="107" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#FF8A80"/></svg><text x="98%" y="238" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">..  ×64 → after: Rocky</text></g>
+<text x="0%" y="280" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">unshare -m + pivot_root</text>
+<rect x="2%" y="294" width="68%" height="34" rx="8" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="4.5%" y="316" fill="#86868B" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">옛 /</text>
+<text x="67.5%" y="316" text-anchor="end" fill="#86868B" font-size="13">떼어 냄</text>
+  <g class="fx-in" style="--d:0.90s"><text x="7%" y="348" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="15" font-weight="700">✕</text></g>
+<rect x="2%" y="358" width="82%" height="34" rx="8" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="4.5%" y="380" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/ = merged</text>
+<text x="81.5%" y="380" text-anchor="end" fill="#7D7AFF" font-size="13">Alpine · ..은 제자리</text>
+<rect x="12%" y="412" width="24%" height="34" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="14.5%" y="434" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.x</text>
+  <line x1="7%" y1="328" x2="7%" y2="358" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <line x1="7%" y1="392" x2="7%" y2="429" stroke="#86868B" stroke-width="1.4"/>  <line x1="7%" y1="429" x2="12%" y2="429" stroke="#86868B" stroke-width="1.4"/>
+  <g class="fx-in" style="--d:1.10s"><text x="98%" y="452" text-anchor="end" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">..  ×64 → after: Alpine</text></g>
+<text x="0%" y="478" fill="#A1A1A6" font-size="13">안에서 보이는 마운트 2개 (노드 281개)</text>
+</svg>
+</Figure>
+
+pivot_root 뒤에는 merged가 mount namespace의 루트 마운트라서 ..이 더 올라가지 못한다. umount를 빼고 다시 돌려도(실습 환경 절의 pivot-keep.sh) escape는 Alpine에 머물렀는데, 그때는 옛 `/`가 /.old에 붙어 있어 /.old/etc/os-release를 읽으면 Rocky Linux가 나왔다. 옛 `/`를 떼어 내는 건 그 마지막 길을 끊는 일이다.
+
+chroot(2) 매뉴얼도 이 함정을 적어 두었다. chroot는 작업 디렉터리를 바꾸지 않아서 호출한 뒤에도 `.`이 새 루트 바깥에 있을 수 있고, root는 이걸로 chroot 밖으로 나갈 수 있다[^chroot]. 그래서 컨테이너 런타임은 chroot 대신 mount namespace와 pivot_root를 쓴다.
+
+<Quiz id="escape" variants={[
+  {
+    q: 'escape는 올라가기 전과 뒤의 OS 이름을 before·after 줄로 찍는다. 노드는 Rocky Linux 8.10, merged는 Alpine Linux v3.21이고, `chroot merged /escape`는 노드의 /까지 올라갔다. `unshare -m chroot merged /escape`로 돌리면 after 줄에는 무엇이 찍힐까?',
+    a: 'Rocky Linux 8.10',
+    no: ['Alpine Linux v3.21', '권한 오류로 멈춘다', 'before 줄에서 멈춘다'],
+    why: '새 mount namespace에도 노드의 마운트가 그대로 복사되고 chroot는 루트 표시만 옮기므로, ..을 올라가 노드의 /에 닿았다. 탈출을 막은 것은 namespace가 아니라 pivot_root였다.',
+    at: 'mount namespace만 새로 만들어도 결과가 같았다',
+  },
+  {
+    q: '그림 9 아래쪽처럼 unshare -m 안에서 pivot_root로 merged를 /로 바꾼 뒤 escape를 돌렸다. ..을 64번 올라가도 Alpine에 머문 까닭은 무엇일까?',
+    a: 'merged가 mount namespace의 루트 마운트라서',
+    no: ['escape가 root가 아니라 chroot를 못 해서', 'unshare -m이 .. 이동을 막아 두어서', 'overlayfs가 ..을 lowerdir로 돌려보내서'],
+    why: 'pivot_root로 merged가 mount namespace의 /가 되면 /에서 ..은 / 자신이라 더 올라가지 못한다. umount를 빼도 Alpine에 머물렀고, 옛 /를 떼어 내는 건 /.old로 남은 길을 끊는 일이다. unshare -m만으로는 막지 못한다는 것은 바로 앞 실습이 보여 준다.',
+    at: 'merged가 mount namespace의 루트 마운트라서',
+  },
+]} />
+
+## runc는 `pivot_root(".", ".")`를 부른다
+
+런타임도 같은 일을 하는지 runc로 확인했다. `runc spec`이 만든 config.json에서 `root.path`를 손으로 만든 merged로 바꾸고, strace로 마운트 관련 시스템 콜만 잡았다.
+
+<Lab title="runc는 pivot_root 뒤 옛 /를 바로 떼어 냈다">
+<Shot src="/img/37/runc.webp" w={1720} h={885} phone={{ src: '/img/37/runc-phone.webp', w: 1170, h: 1602 }} name="lab-node:/tmp/jd-l3" alt="config.json의 root는 path /tmp/jd-l3/merged, readonly False, namespaces는 pid, network, ipc, uts, mount다. strace로 runc run을 돌리자 컨테이너는 NAME=Alpine Linux와 마운트 / overlay, /proc proc, /dev tmpfs, /dev/pts devpts를 찍었다. trace에는 /를 MS_REC|MS_SLAVE로 바꾸는 mount, /tmp/jd-l3/merged를 자기 자신에 MS_BIND|MS_REC로 붙이는 mount, 두 인자가 모두 점인 pivot_root, 점을 MS_REC|MS_SLAVE로 바꾸는 mount, 점을 MNT_DETACH로 떼는 umount2가 차례로 있다" />
+
+컨테이너 안의 `/`는 overlay였고, trace의 다섯 줄이 앞의 손 실습과 짝을 이룬다.
+</Lab>
+
+<Figure caption="pivot_root에 같은 점(.)을 두 번 주면 옛 /가 merged 위에 겹치고, umount2가 그 위 층을 뗀다">
+<svg width="640" height="374" style="height:374px" role="img" aria-label="runc는 /를 MS_SLAVE로 바꿔 바뀐 마운트가 노드로 새지 않게 하고, merged를 자기 자신에 bind해 마운트 지점으로 만든 뒤, 두 인자가 모두 점인 pivot_root로 merged를 /로 삼으면서 옛 /를 그 위에 겹쳐 두고, MNT_DETACH를 준 umount2로 위에 겹친 옛 /를 떼어 낸다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">runc가 rootfs를 /로 바꾸는 네 번의 호출</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">strace로 잡은 순서, runc 1.1.8</text>
+  <g class="fx-in" style="--d:0.20s"><circle cx="4.5%" cy="78" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="82.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">1</text><text x="10%" y="83" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">mount(&#34;&#34;, &#34;/&#34;, MS_SLAVE)</text><text x="10%" y="105" fill="#A1A1A6" font-size="13">바뀐 마운트가 노드로 새지 않게</text></g>
+<line x1="4.5%" y1="92" x2="4.5%" y2="144" stroke="#86868B" stroke-width="1.4"/><svg x="4.5%" y="143" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.55s"><circle cx="4.5%" cy="164" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="168.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">2</text><text x="10%" y="169" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">mount(merged, merged, BIND)</text><text x="10%" y="191" fill="#A1A1A6" font-size="13">rootfs를 마운트 지점으로</text></g>
+<line x1="4.5%" y1="178" x2="4.5%" y2="230" stroke="#86868B" stroke-width="1.4"/><svg x="4.5%" y="229" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.90s"><circle cx="4.5%" cy="250" r="10" fill="none" stroke="#7D7AFF" stroke-width="1.4"/><text x="4.5%" y="254.5" text-anchor="middle" fill="#7D7AFF" font-size="12.5" font-weight="700">3</text><text x="10%" y="255" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pivot_root(&#34;.&#34;, &#34;.&#34;)</text><text x="10%" y="277" fill="#A1A1A6" font-size="13">merged가 /, 옛 /는 그 위에 겹침</text></g>
+<line x1="4.5%" y1="264" x2="4.5%" y2="316" stroke="#86868B" stroke-width="1.4"/><svg x="4.5%" y="315" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:1.25s"><circle cx="4.5%" cy="336" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="340.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">4</text><text x="10%" y="341" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">umount2(&#34;.&#34;, MNT_DETACH)</text><text x="10%" y="363" fill="#A1A1A6" font-size="13">위에 겹친 옛 /를 뗀다</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="78%" y="64" width="20%" height="24" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="88%" y="81" text-anchor="middle" fill="#A1A1A6" font-size="13">노드 /</text></g>
+  <g class="fx-in" style="--d:0.55s"><rect x="78%" y="150" width="20%" height="24" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="88%" y="167" text-anchor="middle" fill="#A1A1A6" font-size="13">노드 /</text></g>
+  <g class="fx-in" style="--d:1.00s"><rect x="78%" y="208" width="20%" height="24" rx="6" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/><text x="88%" y="225" text-anchor="middle" fill="#86868B" font-size="13">옛 /</text><rect x="78%" y="236" width="20%" height="24" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="88%" y="253" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text></g>
+  <g class="fx-in" style="--d:1.35s"><rect x="78%" y="322" width="20%" height="24" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/><text x="88%" y="339" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">merged</text></g>
+</svg>
+</Figure>
+
+첫 줄의 `MS_SLAVE`는 이 namespace 안에서 바뀐 마운트가 노드로 퍼지지 않게 한다(노드 쪽 변화는 받는다). 둘째 줄은 merged를 자기 자신에 bind해 마운트 지점으로 만든다. pivot_root는 새 루트가 마운트 지점이어야 하기 때문이다. 셋째 줄은 pivot_root(2) 매뉴얼이 따로 적어 둔 쓰임으로, 새 루트와 옛 루트 자리에 같은 `.`을 주면 옛 루트가 새 루트 위에 겹쳐 놓이고 이어지는 `umount2(".", MNT_DETACH)`가 그 위의 옛 루트를 떼어 낸다[^pivot]. 손 실습과 달리 `.old` 같은 디렉터리를 만들 필요가 없다. runc 1.1.8에서 잡은 순서다.
+
+## 쿠버네티스 파드의 /는 snapshots 디렉터리 8개다
+
+마지막으로 RKE2 노드에서 같은 이미지(nginx:1.27-alpine)로 파드 둘을 띄우고, 컨테이너 rootfs 마운트의 lowerdir와 upperdir 번호를 뽑았다. `layers`는 findmnt가 찍은 마운트 옵션에서 스냅샷 번호만 뽑는 보조 스크립트다.
+
+<Lab title="두 파드가 lowerdir 8개를 함께 썼다">
+<Shot src="/img/37/k8s.webp" w={1720} h={839} phone={{ src: '/img/37/k8s-phone.webp', w: 1170, h: 1482 }} name="lab-node:/tmp/jd-l3" alt="web1과 web2는 둘 다 nginx:1.27-alpine으로 Running이다. 이미지의 diff_ids는 8개다. layers web1은 lower 2142 2141 2140 2139 2138 2137 2136 2135, upper 2231이고, layers web2는 lower가 같고 upper 2229다. 스냅샷 2135/fs에는 bin dev etc 같은 alpine 디렉터리, 2142/fs에는 etc lib usr var가 있다" />
+
+이미지 레이어 8장이 스냅샷 디렉터리 2135~2142가 되었다. 두 파드는 이 8개를 같이 쓰고 upper만 2231과 2229로 다르다.
+</Lab>
+
+<Figure cover caption="containerd가 레이어를 디렉터리로 풀고 upper를 붙여 겹치면, runc가 그 rootfs를 /로 삼는다">
+<svg width="640" height="400" style="height:400px" role="img" aria-label="containerd가 콘텐츠 저장소의 이미지 레이어 tar.gz 8장을 snapshots/2135부터 2142까지의 디렉터리로 풀고(.wh. 표식은 문자 장치 0,0으로 바꾼다), upper 2231을 붙여 overlay rootfs로 겹치면, runc가 새 mount namespace에서 pivot_root로 그 rootfs를 nginx의 /로 삼는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">파드의 /는 풀어 둔 레이어 8장을 겹친 것</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nginx:1.27-alpine · web1</text>
+<rect x="2%" y="60" width="96%" height="44" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="87" fill="#F5F5F7" font-size="13.5" font-weight="700">이미지 레이어 tar.gz 8장</text>
+<text x="95%" y="87" text-anchor="end" fill="#86868B" font-size="13">콘텐츠 저장소</text>
+<rect x="2%" y="156" width="96%" height="44" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="183" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">snapshots/2135…2142</text>
+<text x="95%" y="183" text-anchor="end" fill="#86868B" font-size="13">디렉터리 8개</text>
+<rect x="2%" y="252" width="96%" height="44" rx="10" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="5%" y="279" fill="#7D7AFF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">rootfs = overlay</text>
+<text x="95%" y="279" text-anchor="end" fill="#7D7AFF" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 2231</text>
+<rect x="2%" y="348" width="96%" height="44" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="375" fill="#F5F5F7" font-size="13.5" font-weight="700">nginx가 보는 /</text>
+<text x="95%" y="375" text-anchor="end" fill="#86868B" font-size="13">새 mount namespace</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="10%" y1="104" x2="10%" y2="150" stroke="#86868B" stroke-width="1.4"/><svg x="10%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="13%" y="135" fill="#A1A1A6" font-size="13" font-weight="700">푼다 · .wh. → c 0,0</text><text x="95%" y="135" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></g>
+  <g class="fx-in" style="--d:0.50s"><line x1="10%" y1="200" x2="10%" y2="246" stroke="#7D7AFF" stroke-width="1.4"/><svg x="10%" y="245" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#7D7AFF"/></svg><text x="13%" y="231" fill="#7D7AFF" font-size="13" font-weight="700">upper를 붙여 겹친다</text><text x="95%" y="231" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="10%" y1="296" x2="10%" y2="342" stroke="#86868B" stroke-width="1.4"/><svg x="10%" y="341" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="13%" y="327" fill="#A1A1A6" font-size="13" font-weight="700">pivot_root로 / 삼는다</text><text x="95%" y="327" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text></g>
+</svg>
+</Figure>
+
+kubelet이 CRI로 컨테이너를 만들라고 하면 containerd의 snapshotter가 이 디렉터리들로 overlay 마운트를 준비하고, runc가 앞 절에서 본 순서로 pivot_root한다. 파드에 strace를 건 것은 아니고, 같은 runc 1.1.8을 손으로 만든 번들에 돌려 본 결과다. kubelet·CRI·containerd·runc 사이를 오가는 길은 쿠버네티스 구조 시리즈의 「파드가 뜨기까지」 편에서, 레이어를 줄이는 이미지 빌드는 「이미지 레이어: OCI · overlayfs」 편에서 따로 다룰 생각이다.
+
+<Lab title="web1이 쓴 파일은 web1의 upper에만 있었다">
+<Shot src="/img/37/k8s-write.webp" w={1720} h={709} phone={{ src: '/img/37/k8s-write-phone.webp', w: 1170, h: 1122 }} name="lab-node:/tmp/jd-l3" alt="kubectl exec web1으로 /tmp/hi.txt를 쓴 뒤 스냅샷 2231/fs의 파일은 ./etc/resolv.conf, ./etc/nginx/conf.d/default.conf, ./run/nginx.pid, ./tmp/hi.txt다. web2의 /tmp는 비어 있다. web1을 지우고 5초 뒤 ls는 2231에 대해 No such file or directory를 찍었다" />
+
+web1의 upper에는 hi.txt 말고도 nginx가 뜨면서 쓴 default.conf·nginx.pid와, 런타임이 마운트 자리로 만든 빈 resolv.conf가 있다. web2의 /tmp는 비어 있었고, web1을 지우자 2231 디렉터리도 사라졌다.
+</Lab>
+
+default.conf는 nginx 이미지의 시작 스크립트가 IPv6 listen 줄을 더하면서 copy-up된 파일이다. lower 2136에 있는 원본과 비교하면 `listen [::]:80;` 한 줄이 다르다.
+
+<Figure caption="아래 레이어 8장은 두 파드가 같은 디렉터리로 쓰고, 쓴 파일은 각자의 upper에 있다가 파드와 함께 지워진다">
+<svg width="640" height="440" style="height:440px" role="img" aria-label="web1과 web2는 스냅샷 2135부터 2142까지 lower 8장을 함께 쓰고, upper는 각각 2231과 2229다. 두 upper 모두 default.conf를 담고, tmp/hi.txt는 web1의 upper에만 있다. web1을 지우면 2231도 함께 지워졌다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">아래 8장은 함께, 쓰기는 따로</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">nginx:1.27-alpine 파드 둘</text>
+<rect x="2%" y="58" width="46%" height="112" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.4)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="5%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">web1</text>
+<text x="45%" y="80" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 2231</text>
+<rect x="5%" y="92" width="40%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="25.0%" y="111.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default.conf</text>
+<rect x="5%" y="128" width="40%" height="28" rx="6" fill="rgba(94,92,230,.16)" stroke="rgba(125,122,255,.6)" stroke-width="1"/>
+<text x="25.0%" y="147.0" text-anchor="middle" fill="#7D7AFF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">tmp/hi.txt</text>
+<line x1="25.0%" y1="170" x2="25.0%" y2="198" stroke="#86868B" stroke-width="1.4"/><svg x="25.0%" y="197" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="52%" y="58" width="46%" height="112" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.4)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="55%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">web2</text>
+<text x="95%" y="80" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">upper 2229</text>
+<rect x="55%" y="92" width="40%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="75.0%" y="111.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default.conf</text>
+<text x="75.0%" y="147" text-anchor="middle" fill="#86868B" font-size="13">hi.txt 없음</text>
+<line x1="75.0%" y1="170" x2="75.0%" y2="198" stroke="#86868B" stroke-width="1.4"/><svg x="75.0%" y="197" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="51%" y="192" text-anchor="middle" fill="#86868B" font-size="13">겹친다</text>
+<rect x="2%" y="208" width="96%" height="196" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="230" fill="#F5F5F7" font-size="13.5" font-weight="700">lower · 함께 쓰는 8장</text>
+<rect x="21%" y="242" width="74%" height="15" rx="3" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="18%" y="254" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2142</text>
+<rect x="21%" y="261" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="273" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2141</text>
+<rect x="21%" y="280" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="292" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2140</text>
+<rect x="21%" y="299" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="311" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2139</text>
+<rect x="21%" y="318" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="330" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2138</text>
+<rect x="21%" y="337" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="349" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2137</text>
+<rect x="21%" y="356" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="368" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2136</text>
+<rect x="21%" y="375" width="74%" height="15" rx="3" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="18%" y="387" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2135</text>
+  <g class="fx-in" style="--d:0.60s"><text x="0%" y="428" fill="#A1A1A6" font-size="13">web1을 지우면 2231도 함께 지워졌다</text></g>
+</svg>
+</Figure>
+
+같은 이미지로 파드를 몇 개 띄우든 레이어는 노드에 한 벌이다. 컨테이너 안에 쓴 로그나 캐시는 upper에 쌓였다가 컨테이너가 지워질 때 함께 없어진다.
+
+<Quiz id="k8s" variants={[
+  {
+    q: '레이어 8장짜리 nginx:1.27-alpine 이미지로 띄운 파드 web1과 web2의 rootfs를 노드에서 보면 어떻게 되어 있을까?',
+    a: 'lowerdir 8개를 같이 쓰고 upper만 다르다',
+    no: ['lowerdir 8개도 upper도 파드마다 따로 있다', 'upper 하나를 두 파드가 같이 쓴다', 'lowerdir 없이 upper에 다 풀려 있다'],
+    why: '두 파드 모두 lowerdir가 2142부터 2135까지 같았고 upper만 2231과 2229로 달랐다. 레이어는 노드에 한 벌이고 쓰기만 파드마다 갈린다.',
+    at: '두 파드는 이 8개를 같이 쓰고',
+  },
+  {
+    q: 'web1을 지웠다가 다시 만들면, 새 web1은 지난번 upper에 쓴 /tmp/hi.txt를 이어서 본다.',
+    ox: false,
+    why: 'upper는 컨테이너와 함께 지워진다. web1을 지우자 2231 디렉터리가 사라졌고, 다시 만든 컨테이너는 새 upper를 받는다.',
+    at: 'web1을 지우자 2231 디렉터리도 사라졌다',
+  },
+  {
+    q: '그림 12에서 web1과 web2의 upper에 모두 default.conf가 있는 까닭은 무엇일까?',
+    a: 'nginx 시작 스크립트가 파일을 고쳐서',
+    no: ['kubelet이 설정 파일을 각 upper에 넣어 둬서', '이미지 레이어에 default.conf가 없어서', '두 파드가 upper 하나를 같이 써서'],
+    why: 'nginx 이미지의 시작 스크립트가 lower 2136의 default.conf에 IPv6 listen 줄을 더하면서, 고치기 전에 파일이 파드마다 자기 upper로 복사됐다.',
+    at: '시작 스크립트가 IPv6 listen 줄을 더하면서',
+  },
+]} />
+
+## 실습에서 쓴 명령
+
+```bash title="overlayfs를 손으로 겹치는 명령"
+# 레이어 tar 를 디렉터리에 푼다
+tar xf <레이어>.tar -C <디렉터리>
+# lowerdir 는 왼쪽이 위. upperdir 와 workdir 는 같은 파일시스템의 빈 디렉터리
+mount -t overlay overlay -o lowerdir=l3:l2:l1,upperdir=up,workdir=wk merged
+# whiteout 만들기: 같은 이름의 문자 장치 0,0
+mknod <디렉터리>/<이름> c 0 0
+# 블록을 함께 쓰는지(reflink) 보기: extent 에 shared 가 붙는다
+filefrag -v <파일>
+```
+
+```bash title="루트를 바꾸는 명령"
+chroot <디렉터리> <명령>              # 경로 풀이의 시작점만 바꾼다
+unshare -m <명령>                     # 새 mount namespace 에서 실행한다
+pivot_root <새 루트> <옛 루트 자리>   # mount namespace 의 루트 마운트를 바꾼다
+umount -l <옛 루트 자리>              # 쓰는 중이어도 떼어 낸다(lazy)
+cut -d' ' -f5,9 /proc/self/mountinfo  # 마운트 지점과 파일시스템 종류
+strace -f -e trace=mount,pivot_root,umount2 <명령>
+```
+
+```bash title="노드에서 컨테이너 rootfs를 보는 명령"
+# 이미지 레이어 수
+crictl inspecti -o go-template --template '{{len .info.imageSpec.rootfs.diff_ids}}' <이미지>
+# 컨테이너 rootfs 의 overlay 옵션(lowerdir · upperdir)
+findmnt -no OPTIONS /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/<컨테이너 id>/rootfs
+# 쿠버네티스와 따로 된 containerd 네임스페이스에 이미지를 넣어 풀기
+ctr -n <네임스페이스> images import <이미지>.tar
+```
+
+## 실습 환경과 한계
+
+실습은 실습 서버(Rocky Linux 8.10, 커널 4.18, x86_64, 4 vCPU, 메모리 15GiB)에서 했다. `/`는 reflink=1인 XFS이고, RKE2 v1.28.2 단일 노드에 containerd v1.7.3-k3s1, runc 1.1.8, podman 4.9.4가 있다. 실측 화면은 명령과 출력을 그대로 기록해 터미널 모양으로 그려 찍었고, 출력은 고치지 않았다.
+
+명령은 root로 돌렸고 아래 환경 파일을 먼저 읽었다. `$S`는 containerd overlayfs snapshotter의 스냅샷 폴더다.
+
+```bash title="/tmp/jd-l3/env.sh"
+export PATH=$PATH:/var/lib/rancher/rke2/bin:/tmp/jd-l3/bin KUBECONFIG=/etc/rancher/rke2/rke2.yaml
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/k3s/containerd/containerd.sock CONTAINERD_ADDRESS=/run/k3s/containerd/containerd.sock
+export S=/var/lib/rancher/rke2/agent/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots
+cd /tmp/jd-l3
+```
+
+이미지는 서버에 미리 받아 둔 alpine 3.21.6에 `localhost/alpine:3.21.6` 이름을 붙여 만들었다. layer1~3.tar는 manifest.json의 Layers 순서대로 붙인 링크다.
+
+```bash title="/tmp/jd-l3/build/Containerfile · 이미지 꺼내기"
+FROM localhost/alpine:3.21.6
+RUN mkdir /app && echo v1 > /app/config && echo token=abc123 > /app/secret.txt
+RUN rm /app/secret.txt && echo v2 > /app/config
+
+# podman build -t localhost/jd-l3:demo build
+# podman save --format docker-archive -o img.tar localhost/jd-l3:demo && tar xf img.tar -C img
+```
+
+```go title="escape/main.go · GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build"
+// escape: chroot 안의 root 프로세스가 바깥 / 로 나가는 고전 수법을 따라 해 본다
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"syscall"
+)
+
+func osName() string {
+	b, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return "읽기 실패: " + err.Error()
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "PRETTY_NAME=") {
+			return strings.Trim(l[12:], `"`)
+		}
+	}
+	return "?"
+}
+
+func main() {
+	fmt.Println("before:", osName())
+	os.Mkdir("/.x", 0700)
+	// 1) 하위 디렉터리로 다시 chroot 한다. 작업 디렉터리는 그 바깥에 남는다
+	if err := syscall.Chroot("/.x"); err != nil {
+		fmt.Println("chroot:", err)
+		return
+	}
+	// 2) 루트보다 바깥에 있는 작업 디렉터리에서 .. 를 거듭 올라간다
+	for i := 0; i < 64; i++ {
+		syscall.Chdir("..")
+	}
+	// 3) 도착한 곳을 새 루트로 삼는다
+	syscall.Chroot(".")
+	fmt.Println("after: ", osName())
+}
+```
+
+```text title="옛 /를 떼지 않고 돌린 실행 · 실측"
+$ cat bin/pivot-keep.sh
+#!/bin/sh
+cd /tmp/jd-l3/merged
+mkdir -p .old
+pivot_root . .old
+cd /
+/escape
+/usr/bin/head -1 /.old/etc/os-release
+$ unshare -m bin/pivot-keep.sh
+before: Alpine Linux v3.21
+after:  Alpine Linux v3.21
+NAME="Rocky Linux"
+```
+
+```bash title="/tmp/jd-l3/bin/copyup"
+#!/bin/bash
+# copyup <폴더>: 100MiB 파일 하나를 lower 에 두고 overlay 로 겹친 뒤, merged 에서 그 파일 끝에 1바이트를 덧붙인다
+# 덧붙이는 데 걸린 시간(디스크에 내려 쓸 때까지), upper 에 생긴 파일 크기, 그 파일시스템에서 늘어난 사용량을 찍는다
+d=$1; mkdir -p $d/low $d/up $d/wk $d/m
+dd if=/dev/zero of=$d/low/blob.bin bs=1M count=100 status=none; sync
+mount -t overlay overlay -o lowerdir=$d/low,upperdir=$d/up,workdir=$d/wk $d/m
+u0=$(df -k --output=used $d | tail -1); t0=$(date +%s%N)
+printf x >> $d/m/blob.bin; sync
+t1=$(date +%s%N); u1=$(df -k --output=used $d | tail -1)
+echo "$(findmnt -no FSTYPE -T $d): upper $(stat -c %s $d/up/blob.bin) bytes, $(( (t1 - t0) / 1000000 ))ms, disk +$(( (u1 - u0) / 1024 ))MiB"
+```
+
+```bash title="/tmp/jd-l3/bin/layers"
+#!/bin/bash
+# layers <파드>: jd-l3 파드 컨테이너 rootfs(overlay)의 lowerdir · upperdir 스냅샷 번호만 뽑는다
+cid=$(crictl ps --label io.kubernetes.pod.namespace=jd-l3 --label io.kubernetes.pod.name=$1 -q)
+o=$(findmnt -no OPTIONS /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/$cid/rootfs)
+num() { echo "$o" | grep -o "$1=[^,]*" | grep -o '[0-9]*/fs' | cut -d/ -f1 | paste -sd' '; }
+echo "$1  lower: $(num lowerdir)  upper: $(num upperdir)"
+```
+
+```text title="runc 번들 · /tmp/jd-l3/pods.yaml 요약"
+bundle/config.json: runc spec 이 만든 파일에서 root = {path: /tmp/jd-l3/merged, readonly: false},
+                    process.terminal = false, args = 첫 줄 os-release 와 mountinfo 앞 4줄을 찍는 sh
+pods.yaml:          네임스페이스 jd-l3, 파드 web1 · web2 (nginx:1.27-alpine, imagePullPolicy: IfNotPresent)
+```
+
+- ext4는 XFS 위의 400M 파일을 loop 장치로 붙여 만들었다. 시간은 loop 장치를 거친 값이라 실제 디스크의 ext4와는 다를 수 있고, 디스크가 늘었는지 아닌지만 비교했다.
+- overlayfs의 다른 옵션(`metacopy`, `index`, `redirect_dir`)과 디렉터리를 통째로 가리는 opaque 표시는 다루지 않았다.
+- rootless 컨테이너(fuse-overlayfs)와 다른 snapshotter(native, stargz)는 돌려 보지 않았다.
+
+## 정리
+
+- 이미지는 파일을 바꾼 줄마다 그 변화만 담은 레이어 tar 여러 장이다. 지운 파일은 위 레이어의 `.wh.` 표식으로만 남고 아래 레이어에서 원본을 꺼낼 수 있다.
+- overlayfs는 lowerdir 디렉터리들을 왼쪽이 위가 되게 겹쳐 merged 하나로 보여 준다. 지운 표시는 문자 장치 0,0이고, containerd가 레이어를 풀면서 `.wh.`를 이 꼴로 바꾼다.
+- 쓰기는 모두 upper로 간다. 아래 층 파일을 고치면 (기본 옵션에서) 파일 통째로 copy-up되고, 블록을 새로 쓸지는 upper 파일시스템이 정한다(XFS reflink +0MiB, ext4 +100MiB).
+- chroot는 root 프로세스가 빠져나갈 수 있다. mount namespace 안에서 pivot_root로 루트를 바꾸면 ..이 merged 위로 올라가지 못하고, 옛 `/`를 떼어 내면 노드로 가는 길이 남지 않는다. runc도 `pivot_root(".", ".")`와 `umount2`로 같은 일을 한다.
+- 쿠버네티스 파드의 `/`는 스냅샷 디렉터리 8개를 lower로, 파드마다 다른 upper 하나를 겹친 마운트였고, upper는 파드와 함께 지워졌다.
+
+다음 편에서는 root로 도는 컨테이너가 왜 노드의 root만큼 할 수 없는지, capabilities와 seccomp가 막는 자리를 볼 생각이다.
+
+## 참고 자료
+
+- [Overlay Filesystem (커널 문서)](https://docs.kernel.org/filesystems/overlayfs.html): lowerdir 순서, whiteout(문자 장치 0/0), copy-up, workdir
+- [pivot_root(2)](https://man7.org/linux/man-pages/man2/pivot_root.2.html): 새 루트는 마운트 지점이어야 한다는 조건, `pivot_root(".", ".")`와 `umount2(".", MNT_DETACH)`
+- [chroot(2)](https://man7.org/linux/man-pages/man2/chroot.2.html): 작업 디렉터리를 바꾸지 않아 생기는 탈출
+- [mount_namespaces(7)](https://man7.org/linux/man-pages/man7/mount_namespaces.7.html): 새 namespace에 복사되는 마운트, shared · slave · private 전파
+- [OCI Image Layer Filesystem Changeset](https://github.com/opencontainers/image-spec/blob/main/layer.md): 레이어 tar, `.wh.` whiteout과 opaque 표시
+- [containerd overlayfs snapshotter](https://github.com/containerd/containerd/tree/v1.7.3/snapshots/overlay): 스냅샷마다 `fs`·`work` 디렉터리, lowerdir 마운트
+- [runc libcontainer/rootfs_linux.go (v1.1.8)](https://github.com/opencontainers/runc/blob/v1.1.8/libcontainer/rootfs_linux.go): `pivotRoot`, rootfs bind 마운트
+
+[^secret]: [Build secrets (Docker 문서)](https://docs.docker.com/build/building/secrets/). 이 방법은 이 글에서 돌려 보지 않았다.
+[^oci]: 디렉터리 안을 통째로 가리는 표시는 `.wh..wh..opq`라는 이름을 쓴다.
+[^chroot]: chroot(2) DESCRIPTION 절. root는 `mkdir foo; chroot foo; cd ..`로 빠져나갈 수 있다고 적혀 있다.
+[^wo]: 커널 문서는 trusted.overlay.whiteout xattr이 붙은 크기 0인 보통 파일도 whiteout으로 적는다. 실습한 커널(4.18)에서는 문자 장치만 확인했고, 어느 쪽이든 .wh. 이름은 읽지 않는다.
+[^pivot]: pivot_root(2) NOTES 절. 이 순서가 되는 까닭을 "pivot_root가 옛 루트 마운트를 / 자리의 새 루트 마운트 위에 쌓기 때문"이라고 설명한다.
