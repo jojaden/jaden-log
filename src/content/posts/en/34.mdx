@@ -2,6 +2,7 @@
 title: "Kubernetes control plane — what happens between kubectl apply and a running Pod"
 description: "Every Kubernetes post I wrote started with a Pod that was already running, but what happens between kubectl apply and that Pod was something I only knew from diagrams. So I timed it on a lab node, down to the millisecond."
 pubDate: 2026-11-18T14:00:00+09:00
+updatedDate: 2026-12-07T15:00:00+09:00
 category: "Infra"
 subcategory: "Kubernetes"
 tags: ["kube-apiserver", "etcd", "controllers", "kubelet", "kubectl apply"]
@@ -247,7 +248,7 @@ lw := cache.NewListWatchFromClient(c.CoreV1().RESTClient(), "pods",
 </svg>
 </Figure>
 
-The kubelet asks containerd through CRI, a gRPC interface, to create one sandbox per Pod: a tiny pause container that holds the network and isolation the Pod's containers share, where the CNI plugin attaches the Pod IP. Then the app container is created inside it and started.
+The kubelet asks containerd through CRI, a gRPC interface, to create one sandbox per Pod: the network and isolation space the Pod's containers share. containerd creates the network namespace, the CNI plugin attaches the Pod IP, and a tiny pause container settles inside it. Then the app container is created inside it and started.
 
 <Figure caption="The kubelet delegates to containerd, runc creates the process, and the process stays under containerd-shim">
 <svg width="640" height="476" style="height:476px" role="img" aria-label="The kubelet asks containerd over CRI. containerd creates a sandbox and CNI attaches an IP, then the container is created and runc starts the process, whose parent is containerd-shim" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">

@@ -1,0 +1,548 @@
+---
+title: "Kubernetes CRI·containerd·runc — kubelet은 시키고 runc가 만든다"
+description: "컨트롤 플레인 편에서 nginx 컨테이너의 부모를 따라갔을 때 kubelet도 containerd도 아닌 containerd-shim이 나왔다. 그 사이에 있는 kubelet, CRI, containerd, shim, runc가 각각 무엇이고 왜 나뉘어 있는지 정리했다."
+pubDate: 2026-12-07T15:00:00+09:00
+category: "Infra"
+subcategory: "Kubernetes"
+tags: ["CRI", "containerd", "runc", "containerd-shim", "pause container"]
+---
+
+<Lead>
+[컨트롤 플레인 편](/34)에서 nginx 컨테이너의 부모를 따라갔을 때 kubelet도 containerd도 아닌 `containerd-shim`이 나왔다. 그 사이에 있는 kubelet, CRI, containerd, shim, runc가 각각 무엇이고 왜 나뉘어 있는지 정리했다. kubelet은 CRI라는 gRPC 약속으로 containerd에 시키고, containerd는 이미지와 컨테이너 기록을 맡고, 프로세스는 runc가 만든 뒤 바로 끝나며, 그 자리를 shim이 지킨다.
+</Lead>
+
+<Note title="누구를 위한 글인가">
+파드를 띄워 본 적은 있지만 containerd, runc라는 이름은 에러 메시지에서만 본 사람을 기준으로 썼다. 격리(namespace), 자원 한도(cgroup), 컨테이너의 `/`(overlayfs)는 [namespace 편](/35), [cgroup 편](/36), [overlayfs 편](/37)에서 손으로 만들어 봤고, 여기서는 그 일을 누가 대신하는지를 본다.
+</Note>
+
+<Quiz id="pre" pre variants={[
+  {
+    q: '노드에 nginx 파드 하나를 띄웠고 컨테이너가 Running이 됐다. 이때 노드에서 이름이 정확히 runc인 프로세스를 pgrep -x runc로 찾으면 몇 개가 보일까?',
+    a: '0개 — 만든 뒤 바로 끝났다',
+    no: ['1개 — nginx를 계속 지켜본다', '2개 — pause와 nginx를 하나씩 맡는다', '1개 — 노드의 컨테이너를 다 맡는다'],
+    why: 'runc는 config.json 한 장으로 프로세스를 만들고 끝나는 명령행 프로그램이다. 컨테이너가 도는 동안 남아 있는 건 containerd-shim이고, 실습 노드에서도 runc 프로세스는 하나도 없었다.',
+    at: 'runc 프로세스는 하나도 없었다',
+  },
+]} />
+
+## 컨테이너 런타임은 프로그램 하나가 아니다
+
+컨테이너 런타임이라고 하면 보통 containerd 하나를 떠올린다. 그런데 노드에서 컨테이너 하나가 생기기까지는 프로그램 넷이 차례로 일을 넘기고, 마지막에 커널이 격리와 한도를 건다. 위층일수록 큰 단위(파드)를 알고, 아래층일수록 작은 단위(프로세스 하나)만 안다.
+
+<Figure cover caption="kubelet에서 runc까지 내려가며 일을 넘기고, 초록 화살표 두 곳이 표준으로 정해진 경계다">
+<svg width="640" height="494" style="height:494px" role="img" aria-label="kubelet은 CRI gRPC로 containerd에 시키고, containerd는 containerd-shim을 띄우고, shim은 OCI 번들을 주며 runc를 실행하고, runc는 clone, pivot_root, execve로 커널에 부탁한다. 두 표준 경계는 CRI와 OCI다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">kubelet은 시키고, 만드는 건 runc다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">컨테이너 하나를 층 다섯이 나눠 만든다 · RKE2 노드</text>
+  <g class="fx-in" style="--d:0.10s"><svg x="2%" y="58" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5">아는 것: 파드 web, 컨테이너 nginx</text></svg></g>
+  <g class="fx-in" style="--d:0.25s"><line x1="9%" y1="114" x2="9%" y2="146" stroke="#30D158" stroke-width="1.4"/><svg x="9%" y="145" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="13%" y="138" fill="#30D158" font-size="13" font-weight="700">CRI (gRPC)로 시킨다</text></g>
+  <g class="fx-in" style="--d:0.45s"><svg x="2%" y="152" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5">아는 것: 이미지 · 스냅샷 · 컨테이너</text></svg></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="9%" y1="208" x2="9%" y2="240" stroke="#86868B" stroke-width="1.4"/><svg x="9%" y="239" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="13%" y="232" fill="#A1A1A6" font-size="13">shim을 띄운다</text></g>
+  <g class="fx-in" style="--d:0.80s"><svg x="2%" y="246" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd-shim</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5">아는 것: 이 파드의 프로세스</text></svg></g>
+  <g class="fx-in" style="--d:0.95s"><line x1="9%" y1="302" x2="9%" y2="334" stroke="#30D158" stroke-width="1.4"/><svg x="9%" y="333" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="13%" y="326" fill="#30D158" font-size="13" font-weight="700">OCI 번들을 주고 실행한다</text></g>
+  <g class="fx-in" style="--d:1.15s"><svg x="2%" y="340" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-dasharray="4 3"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5">아는 것: config.json 한 장</text><text x="95%" y="23" text-anchor="end" fill="#86868B" font-size="13">잠깐 있다 사라진다</text></svg></g>
+  <g class="fx-in" style="--d:1.30s"><line x1="9%" y1="396" x2="9%" y2="428" stroke="#86868B" stroke-width="1.4"/><svg x="9%" y="427" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="13%" y="420" fill="#A1A1A6" font-size="13">clone · pivot_root · execve</text></g>
+  <g class="fx-in" style="--d:1.50s"><svg x="2%" y="434" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.08)" stroke="rgba(255,255,255,.22)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700">리눅스 커널</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">namespace · cgroup · overlayfs</text></svg></g>
+</svg>
+</Figure>
+
+- kubelet은 노드마다 하나씩 도는 쿠버네티스 에이전트다. API Server에서 자기 노드에 배정된 파드를 받아 "이 파드를 띄워라"라고 시킬 뿐, 컨테이너를 직접 만들지 않는다.
+- containerd는 노드에 늘 떠 있는 데몬(백그라운드에서 계속 도는 서버 프로그램)이다. 이미지를 받아 두고, 레이어를 풀고, 어떤 컨테이너가 있는지 기록한다.
+- `containerd-shim`은 파드마다 하나씩 붙는 작은 프로세스로, 컨테이너 프로세스의 부모가 되어 곁을 지킨다.
+- `runc`는 명령행 프로그램이다. config.json 한 장을 받아 커널에 namespace와 cgroup을 만들게 하고 프로세스를 시작한 뒤 끝난다.
+
+containerd처럼 이미지와 수명을 관리하는 쪽을 고수준 런타임, runc처럼 프로세스 하나를 만드는 쪽을 저수준 런타임이라고 부른다. 둘 사이와 kubelet 사이에는 표준이 하나씩 있다.
+
+<Figure caption="CRI 아래와 OCI 아래의 프로그램은 바꿀 수 있고, 이 노드는 containerd와 runc를 쓴다">
+<svg width="640" height="372" style="height:372px" role="img" aria-label="kubelet 아래 CRI 경계가 있고 그 아래 고수준 런타임 containerd 또는 CRI-O가 온다. 그 아래 OCI 런타임 스펙 경계가 있고 저수준 런타임 runc, crun, youki, runsc 가운데 하나가 온다. 이 노드는 containerd와 runc다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">표준 두 곳에서 갈아 끼운다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">이 노드는 containerd + runc · 점선은 다른 후보</text>
+<svg x="2%" y="58" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text></svg>
+  <line x1="2%" y1="124" x2="98%" y2="124" stroke="#30D158" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="2%" y="118" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">CRI</text>
+<line x1="25%" y1="98" x2="25%" y2="144" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="143" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<line x1="75%" y1="98" x2="75%" y2="144" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/><svg x="75%" y="143" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<svg x="2%" y="150" width="46%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="14" y="26" fill="#30D158" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></svg>
+<svg x="52%" y="150" width="46%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="14" y="26" fill="#A1A1A6" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">CRI-O</text></svg>
+  <line x1="2%" y1="232" x2="98%" y2="232" stroke="#30D158" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="2%" y="226" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">OCI</text>
+<line x1="12.5%" y1="190" x2="12.5%" y2="266" stroke="#86868B" stroke-width="1.4"/><svg x="12.5%" y="265" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<svg x="2%" y="272" width="21%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="50%" y="26" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text></svg>
+<svg x="27%" y="272" width="21%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="50%" y="26" text-anchor="middle" fill="#A1A1A6" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">crun</text></svg>
+<svg x="51%" y="272" width="21%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="50%" y="26" text-anchor="middle" fill="#A1A1A6" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">youki</text></svg>
+<svg x="75%" y="272" width="21%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="50%" y="26" text-anchor="middle" fill="#A1A1A6" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runsc</text></svg>
+<text x="2%" y="340" fill="#A1A1A6" font-size="13">CRI: kubelet ↔ 고수준 런타임 · gRPC API</text>
+<text x="2%" y="362" fill="#A1A1A6" font-size="13">OCI: 고수준 ↔ 저수준 런타임 · 번들 형식</text>
+</svg>
+</Figure>
+
+CRI(Container Runtime Interface)는 쿠버네티스가 정한 약속이라 kubelet이 쓰는 말이고, OCI(Open Container Initiative)는 업계가 정한 이미지 형식과 런타임 형식이다. 경계가 정해져 있어서 containerd 자리에 CRI-O를, runc 자리에 crun이나 gVisor의 runsc를 넣어도 위아래 층은 바뀌지 않는다.
+
+## CRI는 kubelet이 런타임에게 하는 말이다
+
+kubelet은 containerd가 어떻게 생겼는지 모른다. 아는 건 소켓 주소 하나와, 그 소켓에 보낼 수 있는 요청 목록뿐이다. 이 노드의 kubelet은 `--container-runtime-endpoint=unix:///run/k3s/containerd/containerd.sock` 플래그로 이 소켓 주소만 안다.
+
+<Figure caption="kubelet과 crictl은 같은 소켓에 같은 gRPC 요청을 보내고, containerd의 CRI 플러그인이 받는다">
+<svg width="640" height="406" style="height:406px" role="img" aria-label="kubelet과 crictl이 둘 다 /run/k3s/containerd/containerd.sock 소켓에 gRPC 요청을 보낸다. 소켓 뒤 containerd의 CRI 플러그인이 RuntimeService(RunPodSandbox, CreateContainer, StartContainer, StopContainer)와 ImageService(PullImage, ImageStatus)를 받는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">kubelet과 crictl은 같은 소켓에 같은 말을 한다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">RKE2 노드의 CRI 소켓 · RuntimeApiVersion v1</text>
+<svg x="2%" y="58" width="46%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text></svg>
+<svg x="52%" y="58" width="46%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">crictl</text></svg>
+<line x1="25%" y1="98" x2="25%" y2="132" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="131" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<line x1="75%" y1="98" x2="75%" y2="132" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="131" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="28%" y="124" fill="#A1A1A6" font-size="13">요청</text>
+<text x="78%" y="124" fill="#A1A1A6" font-size="13">같은 요청</text>
+<svg x="2%" y="138" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="50%" y="25" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/run/k3s/containerd/containerd.sock</text></svg>
+<line x1="50%" y1="178" x2="50%" y2="200" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="199" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="53%" y="197" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">gRPC · CRI v1</text>
+<svg x="2%" y="206" width="96%" height="196" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="24" fill="#F5F5F7" font-size="15" font-weight="700">containerd 안의 CRI 플러그인</text></svg>
+<svg x="5%" y="244" width="90%" height="70" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="22" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RuntimeService</text><text x="14" y="46" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RunPodSandbox · CreateContainer</text><text x="14" y="64" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">StartContainer · StopContainer …</text></svg>
+<svg x="5%" y="322" width="90%" height="66" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="22" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ImageService</text><text x="14" y="46" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">PullImage · ImageStatus …</text></svg>
+</svg>
+</Figure>
+
+요청 목록은 쿠버네티스 저장소의 `api.proto` 한 파일에 있다. gRPC(함수 이름과 인자를 미리 정해 두고 네트워크 너머로 부르는 방식)라서, 서비스 둘에 함수 이름이 줄지어 있는 모양이다.
+
+```protobuf title="cri-api · pkg/apis/runtime/v1/api.proto (release-1.28, 줄임)"
+service RuntimeService {
+    rpc Version(VersionRequest) returns (VersionResponse) {}
+    rpc RunPodSandbox(RunPodSandboxRequest) returns (RunPodSandboxResponse) {}
+    rpc StopPodSandbox(StopPodSandboxRequest) returns (StopPodSandboxResponse) {}
+    rpc CreateContainer(CreateContainerRequest) returns (CreateContainerResponse) {}
+    rpc StartContainer(StartContainerRequest) returns (StartContainerResponse) {}
+    rpc ExecSync(ExecSyncRequest) returns (ExecSyncResponse) {}
+    // … 모두 30개 남짓
+}
+
+service ImageService {
+    rpc ListImages(ListImagesRequest) returns (ListImagesResponse) {}
+    rpc PullImage(PullImageRequest) returns (PullImageResponse) {}
+    rpc RemoveImage(RemoveImageRequest) returns (RemoveImageResponse) {}
+    // …
+}
+```
+
+함수 이름에 컨테이너보다 먼저 `PodSandbox`가 나온다. CRI는 처음부터 "파드 하나에 샌드박스 하나, 그 안에 컨테이너 여럿"을 전제로 짜여 있고, 런타임이 이 약속만 지키면 kubelet은 상대가 누구인지 묻지 않는다. 노드에서 쓰는 `crictl`도 같은 소켓에 같은 요청을 보내는 명령행 도구라서, kubelet이 보는 것과 같은 파드와 컨테이너가 보인다.
+
+<Quiz id="cri" variants={[
+  {
+    q: '노드에서 crictl ps를 치면 crictl은 컨테이너 목록을 어디서 얻어 올까?',
+    a: 'containerd의 CRI 소켓',
+    no: ['kubelet이 남긴 기록 파일', 'API Server의 파드 목록', 'containerd의 데이터 디렉터리'],
+    why: 'crictl은 kubelet처럼 CRI 소켓에 ListContainers 같은 요청을 보낸다. API Server에 묻는 건 kubectl이고, crictl은 API Server가 멈춰도 동작한다.',
+    at: '같은 소켓에 같은 요청을 보내는 명령행 도구',
+  },
+  {
+    q: '노드의 런타임을 containerd에서 CRI-O로 바꾸려면 kubelet 코드를 고쳐야 한다.',
+    ox: false,
+    why: 'kubelet은 CRI 소켓 주소 하나만 안다. CRI-O도 같은 CRI를 받으니 --container-runtime-endpoint를 CRI-O 소켓으로 바꾸면 된다.',
+    at: '플래그로 이 소켓 주소만 안다',
+  },
+]} />
+
+## containerd는 이미지와 컨테이너를 맡는 데몬이다
+
+CRI 요청을 받는 건 containerd 안에 든 CRI 플러그인이다. containerd 자체는 쿠버네티스를 모르는 범용 런타임이고, 플러그인이 `RunPodSandbox` 같은 요청을 containerd의 기본 단위(이미지, 스냅샷, 컨테이너, 태스크)로 바꿔 부른다.
+
+<Figure caption="CRI 요청은 이미지 보관 → 레이어 풀기 → 기록 → 실행 위임 순서로 containerd 안을 지나간다">
+<svg width="640" height="488" style="height:488px" role="img" aria-label="containerd 안에서 1 CRI 플러그인이 요청을 바꾸고, 2 content store가 레이어 tar를 받아 두고, 3 overlayfs snapshotter가 rootfs를 만들고, 4 container가 OCI spec을 적고, 5 task가 실행을 containerd-shim에게 맡긴다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">containerd는 받아 두고, 풀고, 적고, 넘긴다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">CRI 요청 하나가 containerd 안에서 지나가는 칸</text>
+<svg x="2%" y="58" width="96%" height="360" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="25" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text><text x="95%" y="25" text-anchor="end" fill="#86868B" font-size="13">이름공간 k8s.io</text></svg>
+  <g class="fx-in" style="--d:0.10s"><svg x="5%" y="98" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="46" y="21" fill="#F5F5F7" font-size="14" font-weight="700">CRI 플러그인</text><text x="46" y="40" fill="#A1A1A6" font-size="13">CRI 요청을 containerd 말로 바꾼다</text></svg><circle cx="9.5%" cy="123" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="9.5%" y="127.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">1</text><line x1="50%" y1="148" x2="50%" y2="156" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="155" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.40s"><svg x="5%" y="162" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="46" y="21" fill="#F5F5F7" font-size="14" font-weight="700">content store</text><text x="46" y="40" fill="#A1A1A6" font-size="13">이미지 레이어 tar를 받아 둔다</text></svg><circle cx="9.5%" cy="187" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="9.5%" y="191.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">2</text><line x1="50%" y1="212" x2="50%" y2="220" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="219" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.70s"><svg x="5%" y="226" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="46" y="21" fill="#F5F5F7" font-size="14" font-weight="700">snapshotter (overlayfs)</text><text x="46" y="40" fill="#A1A1A6" font-size="13">레이어를 디렉터리로 풀어 rootfs를 만든다</text></svg><circle cx="9.5%" cy="251" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="9.5%" y="255.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">3</text><line x1="50%" y1="276" x2="50%" y2="284" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="283" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><svg x="5%" y="290" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="46" y="21" fill="#30D158" font-size="14" font-weight="700">container</text><text x="46" y="40" fill="#A1A1A6" font-size="13">컨테이너 기록과 OCI spec을 적는다</text></svg><circle cx="9.5%" cy="315" r="10" fill="none" stroke="#30D158" stroke-width="1.4"/><text x="9.5%" y="319.5" text-anchor="middle" fill="#30D158" font-size="12.5" font-weight="700">4</text><line x1="50%" y1="340" x2="50%" y2="348" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="347" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:1.30s"><svg x="5%" y="354" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="46" y="21" fill="#F5F5F7" font-size="14" font-weight="700">task</text><text x="46" y="40" fill="#A1A1A6" font-size="13">실행은 shim에게 맡긴다</text></svg><circle cx="9.5%" cy="379" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="9.5%" y="383.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">5</text></g>
+  <g class="fx-in" style="--d:1.60s"><line x1="50%" y1="404" x2="50%" y2="438" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="437" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><svg x="2%" y="444" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd-shim</text></svg></g>
+</svg>
+</Figure>
+
+content store는 레지스트리에서 받은 레이어 tar를 그대로 보관하고, snapshotter가 그 레이어를 디렉터리로 풀어 overlayfs로 겹친다. 이 부분은 [overlayfs 편](/37)에서 노드의 스냅샷 디렉터리 8개로 직접 열어 봤다. 컨테이너 기록에는 그 rootfs를 어떻게 돌릴지 적은 OCI spec이 함께 들어가고, 실제로 돌리는 일(태스크)은 shim에게 넘긴다.
+
+containerd는 쿠버네티스가 아닌 쪽(Docker, `nerdctl`)의 컨테이너도 함께 맡을 수 있어서 이름공간(리눅스 namespace와는 상관없는 containerd 안의 이름표)으로 나눠 둔다. CRI 플러그인은 `k8s.io` 이름공간을 쓰기 때문에, containerd 자체 명령인 `ctr`로 보려면 `ctr -n k8s.io containers ls`처럼 이름공간을 붙여야 crictl과 같은 컨테이너가 보인다. 실습 노드에서 이름공간 없이 친 `ctr containers ls`는 머리글 한 줄만 찍었다.
+
+<Quiz id="store" variants={[
+  {
+    q: '그림 4에서 레지스트리에서 받은 레이어 tar를 디렉터리로 풀어 컨테이너의 rootfs로 만드는 칸은 어디일까?',
+    a: 'snapshotter',
+    no: ['content store', 'container', 'task'],
+    why: 'content store는 받은 tar를 그대로 보관만 하고, snapshotter가 그것을 디렉터리로 풀어 overlayfs로 겹친다. container는 기록과 OCI spec을, task는 실행 위임을 맡는다.',
+    at: 'snapshotter가 그 레이어를 디렉터리로 풀어 overlayfs로 겹친다',
+  },
+  {
+    q: 'containerd를 쓰는 쿠버네티스 노드에서 ctr containers ls를 쳤더니 머리글만 나오고 컨테이너가 하나도 없다. 가장 그럴듯한 까닭은?',
+    a: 'CRI 플러그인은 k8s.io 이름공간에 만든다',
+    no: ['ctr은 CRI 소켓이 아닌 kubelet에 묻는다', 'ctr은 실행 중인 태스크만 보여 준다', 'containerd가 컨테이너 기록을 메모리에만 둔다'],
+    why: 'ctr은 이름공간을 주지 않으면 default를 본다. 파드의 컨테이너는 k8s.io에 있으니 -n k8s.io를 붙이면 보인다.',
+    at: '이름공간을 붙여야 crictl과 같은 컨테이너가 보인다',
+  },
+]} />
+
+## runc는 config.json으로 프로세스를 만들고 떠난다
+
+containerd가 runc에게 넘기는 건 OCI 번들(bundle) 하나다. 번들은 `/`가 될 디렉터리 `rootfs`와, 그 프로세스를 어떻게 가둘지 적은 `config.json`을 한 폴더에 넣은 것이고, 형식은 OCI 런타임 스펙이 정한다. runc는 그 칸을 하나씩 읽어 커널에 부탁한다.
+
+<Figure caption="config.json의 칸 네 개가 namespace, cgroup, pivot_root, execve로 바뀐다">
+<svg width="640" height="452" style="height:452px" role="img" aria-label="runc가 config.json을 한 칸씩 읽는다. linux.namespaces는 namespace(35편), linux.cgroupsPath는 cgroup에 쓰기(36편), root.path rootfs는 pivot_root(37편), process.args는 execve가 된다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+  <defs><marker id="cj-ko" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#86868B"/></marker></defs>
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">config.json 칸마다 커널 장치 하나</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">실습 nginx 컨테이너의 config.json에서 뽑은 칸</text>
+<svg x="2%" y="58" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="16" y="23" fill="#30D158" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text><text x="95%" y="23" text-anchor="end" fill="#86868B" font-size="13">한 칸씩 읽는다</text></svg>
+<text x="2%" y="128" fill="#86868B" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config.json</text>
+<text x="60%" y="128" fill="#86868B" font-size="13" font-weight="700">runc가 부르는 것</text>
+<svg x="2%" y="140" width="50%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="8" y="22" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">linux.namespaces</text><text x="8" y="42" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pid net ipc uts mnt</text></svg>
+  <line x1="52.5%" y1="167" x2="59%" y2="167" stroke="#86868B" stroke-width="1.4" marker-end="url(#cj-ko)"/>
+<svg x="60%" y="140" width="38%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">namespace</text><text x="12" y="42" fill="#86868B" font-size="13">/35</text></svg>
+<svg x="2%" y="206" width="50%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="8" y="22" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">linux.cgroupsPath</text><text x="8" y="42" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubepods-….slice</text></svg>
+  <line x1="52.5%" y1="233" x2="59%" y2="233" stroke="#86868B" stroke-width="1.4" marker-end="url(#cj-ko)"/>
+<svg x="60%" y="206" width="38%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700">cgroup에 쓴다</text><text x="12" y="42" fill="#86868B" font-size="13">/36</text></svg>
+<svg x="2%" y="272" width="50%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="8" y="22" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">root.path</text><text x="8" y="42" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">rootfs (overlay)</text></svg>
+  <line x1="52.5%" y1="299" x2="59%" y2="299" stroke="#86868B" stroke-width="1.4" marker-end="url(#cj-ko)"/>
+<svg x="60%" y="272" width="38%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pivot_root</text><text x="12" y="42" fill="#86868B" font-size="13">/37</text></svg>
+<svg x="2%" y="338" width="50%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="8" y="22" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">process.args</text><text x="8" y="42" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/docker-entrypoint…</text></svg>
+  <line x1="52.5%" y1="365" x2="59%" y2="365" stroke="#86868B" stroke-width="1.4" marker-end="url(#cj-ko)"/>
+<svg x="60%" y="338" width="38%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">execve</text></svg>
+<svg x="2%" y="408" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.08)" stroke="rgba(255,255,255,.22)"/><text x="16" y="25" fill="#F5F5F7" font-size="15" font-weight="700">리눅스 커널</text></svg>
+</svg>
+</Figure>
+
+그림의 오른쪽 칸은 기본기 편들에서 손으로 했던 일이다. namespace는 `unshare`로, 한도는 cgroup 파일에 숫자를 써서, 컨테이너의 `/`는 `pivot_root`로 rootfs를 새 루트로 삼아 만들었는데, runc는 config.json을 보고 이 일을 한 번에 한다. 실습 노드에서 nginx 컨테이너의 번들을 열어 봤다.
+
+<Lab title="번들은 태스크 디렉터리에 있었고, runc는 이미 없었다">
+<Shot src="/img/38/runc.webp" w={1720} h={1334} phone={{ src: '/img/38/runc-phone.webp', w: 1170, h: 2112 }} name="lab-node:/run/k3s/containerd/…/k8s.io" alt="태스크 디렉터리 $C에는 config.json과 rootfs가 있다. config.json의 process.args는 /docker-entrypoint.sh nginx -g daemon off;, root.path는 rootfs, cgroupsPath는 kubepods-besteffort-pod로 시작하는 slice, cpu shares 2다. rootfs는 overlay로 마운트돼 있다. pause 3913663과 nginx 3913719의 부모는 둘 다 3913635 containerd-shim이고 그 부모는 1이다. pgrep -x runc는 아무것도 찾지 못했다" />
+
+`config.json`과 `rootfs`가 나란히 있는 이 폴더가 번들이다. pause와 nginx의 부모는 같은 `containerd-shim` 하나였고, runc 프로세스는 하나도 없었다.
+</Lab>
+
+runc는 `create`와 `start` 두 번에 나뉘어 불린다. `runc create`는 namespace·cgroup·rootfs를 준비한 프로세스(`runc init`)를 만들어 세워 두고 끝나고, `runc start`는 그 프로세스에게 시작하라고 알린 뒤 끝난다. 기다리던 `runc init`은 `execve`로 nginx가 되니 PID가 바뀌지 않는다.
+
+<Figure caption="runc는 create와 start 때만 잠깐 돌고, 컨테이너 프로세스는 shim 밑에 남는다">
+<svg width="640" height="358" style="height:358px" role="img" aria-label="시간 띠 넷. containerd는 계속 돌다가 재시작 구간이 있다. shim PID 3913635는 띄워진 뒤 끝까지 돈다. runc는 create와 start 때만 잠깐 돈다. 컨테이너는 runc init으로 기다리다 execve로 nginx PID 3913719가 되고 containerd 재시작 중에도 계속 돈다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">runc는 끝나고, shim이 남는다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">컨테이너 하나가 뜨는 동안 프로세스 넷</text>
+<text x="2%" y="84" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text>
+<text x="2%" y="144" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">shim</text>
+<text x="2%" y="204" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text>
+<text x="2%" y="264" fill="#A1A1A6" font-size="13" font-weight="700">컨테이너</text>
+<rect x="31.00%" y="64" width="67.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="31.00%" y="124" width="67.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="31.00%" y="184" width="67.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="31.00%" y="244" width="67.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="31.00%" y="64" width="45.56%" height="30" rx="4" fill="rgba(255,255,255,.22)"/><rect x="87.28%" y="64" width="10.72%" height="30" rx="4" fill="rgba(255,255,255,.22)"/>
+  <g class="fx-in" style="--d:0.10s"><rect x="36.36%" y="124" width="61.64%" height="30" rx="4" fill="rgba(255,255,255,.22)"/><text x="37.70%" y="144" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">PID 3913635</text></g>
+  <g class="fx-in" style="--d:0.50s"><line x1="41.72%" y1="154" x2="41.72%" y2="178" stroke="#86868B" stroke-width="1.4"/><svg x="41.72%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><rect x="40.38%" y="184" width="10.72%" height="30" rx="4" fill="rgba(255,255,255,.22)"/><text x="45.74%" y="204" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">create</text></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="51.10%" y1="214" x2="51.10%" y2="238" stroke="#86868B" stroke-width="1.4"/><svg x="51.10%" y="237" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><rect x="45.74%" y="244" width="12.73%" height="30" rx="4" fill="rgba(48,209,88,.22)" stroke="rgba(48,209,88,.55)" stroke-dasharray="4 3"/><text x="47.08%" y="264" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">init</text></g>
+  <g class="fx-in" style="--d:1.30s"><line x1="57.80%" y1="154" x2="57.80%" y2="178" stroke="#86868B" stroke-width="1.4"/><svg x="57.80%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><rect x="56.46%" y="184" width="4.02%" height="30" rx="4" fill="rgba(255,255,255,.22)"/><text x="61.82%" y="204" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">start</text></g>
+  <g class="fx-in" style="--d:1.70s"><rect x="58.47%" y="244" width="39.53%" height="30" rx="4" fill="#30D158"/><text x="59.81%" y="264" fill="#0B0B0D" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nginx 3913719</text>  <line x1="58.47%" y1="222" x2="58.47%" y2="244" stroke="#30D158" stroke-width="1.4"/><text x="58.47%" y="296" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700">execve: init이 nginx가 된다</text></g>
+  <g class="fx-in" style="--d:2.30s;--t:0.8s"><rect x="76.56%" y="64" width="10.72%" height="30" rx="4" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-dasharray="4 3"/><text x="81.92%" y="112" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">재시작 (문서)</text></g>
+<text x="2%" y="326" fill="#A1A1A6" font-size="13">runc가 끝나면 nginx의 부모는 shim이 된다</text>
+<text x="2%" y="348" fill="#A1A1A6" font-size="13">containerd가 멈춰도 shim과 nginx는 그대로 돈다</text>
+</svg>
+</Figure>
+
+runc가 끝나면 고아가 된 컨테이너 프로세스는 shim이 받는다. shim은 시작할 때 자신을 하위 리퍼(child subreaper, 자손 중 고아를 대신 맡는 프로세스)로 등록해 두기 때문이다. 그 뒤로 shim이 컨테이너의 표준 입출력을 잡고 종료 코드를 받아 containerd에 전한다. 컨테이너가 containerd의 자식이 아니니 containerd를 재시작해도 컨테이너는 남고, containerd 문서도 systemd가 containerd만 죽이고 shim과 컨테이너는 남기도록 `KillMode=process`를 권한다.[^restart]
+
+<Quiz id="runc" variants={[
+  {
+    q: '그림 5에서 config.json의 rootfs 칸은 runc가 부르는 어느 커널 호출로 이어질까?',
+    a: 'pivot_root',
+    no: ['unshare', 'execve', 'chroot'],
+    why: 'rootfs는 컨테이너의 / 가 될 디렉터리이고, runc는 그 디렉터리를 새 루트로 pivot_root한다. execve는 process.args 칸, unshare는 namespace 칸에서 쓰이고, chroot는 빠져나갈 수 있어 runc는 기본으로 pivot_root를 쓴다.',
+    at: 'pivot_root로 rootfs를 새 루트로 삼아',
+  },
+  {
+    q: 'containerd 문서대로 systemd가 containerd만 멈추게(KillMode=process) 설정된 노드에서 containerd를 재시작했다. 돌고 있던 nginx 컨테이너는 어떻게 될까?',
+    a: '그대로 돈다 — 부모가 shim이다',
+    no: ['그대로 돈다 — runc가 붙잡고 있다', '함께 죽는다 — 부모가 containerd다', '잠깐 멈춘다 — kubelet이 다시 띄운다'],
+    why: 'runc는 만들고 끝나서 남아 있지 않고, 컨테이너 프로세스의 부모는 shim이다. containerd가 재시작해도 shim과 컨테이너는 그대로 남는다.',
+    at: '컨테이너가 containerd의 자식이 아니니',
+  },
+  {
+    q: 'runc start가 끝난 뒤 nginx 프로세스의 PID는 runc create가 만든 runc init의 PID와 같다.',
+    ox: true,
+    why: 'runc init이 execve로 nginx 프로그램을 불러 자기 자신을 바꾸기 때문에 프로세스는 그대로이고 PID도 같다.',
+    at: 'nginx가 되니 PID가 바뀌지 않는다',
+  },
+]} />
+
+## 파드는 샌드박스부터 만든다
+
+CRI 함수 이름에서 봤듯이 kubelet은 컨테이너보다 샌드박스를 먼저 만든다. 샌드박스는 파드의 컨테이너들이 함께 쓸 네트워크와 격리 공간이고, `RunPodSandbox` 한 번 안에서 netns(네트워크 namespace)가 먼저 생기고 채워진다. 그 안에 장치와 IP를 꽂는 건 CNI(파드에 네트워크를 붙이는 플러그인 규약) 플러그인이고, 이 클러스터에서는 Calico가 그 일을 한다.
+
+<Figure caption="containerd가 만든 빈 netns에 CNI가 IP를 붙이고, pause는 마지막에 그 안으로 들어간다">
+<svg width="640" height="346" style="height:346px" role="img" aria-label="1 containerd가 netns 4026532506을 만들어 /var/run/netns/cni-200062ee 파일로 고정한다. 2 CNI Calico가 veth를 꽂고 eth0에 10.42.0.33을 붙인다. 3 runc가 pause를 띄워 그 netns에 들여보낸다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+  <defs><marker id="sb-ko" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#86868B"/></marker></defs>
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">샌드박스는 netns부터 채운다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">RunPodSandbox 한 번 안에서 일어나는 차례</text>
+<svg x="56%" y="58" width="42%" height="250" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)" stroke-dasharray="4 3"/><text x="12" y="24" fill="#30D158" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">netns</text><text x="12" y="44" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">4026532506</text></svg>
+  <g class="fx-in" style="--d:0.30s"><svg x="2%" y="104" width="44%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="44" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text><text x="44" y="42" fill="#A1A1A6" font-size="13">만들어 고정한다</text></svg><circle cx="6%" cy="131" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="6%" y="135.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">1</text>  <line x1="46.5%" y1="131" x2="57%" y2="131" stroke="#86868B" stroke-width="1.4" marker-end="url(#sb-ko)"/><svg x="58%" y="108" width="38%" height="46" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20" fill="#F5F5F7" font-size="13" font-weight="700">netns 파일</text><text x="10" y="38" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cni-200062ee…</text></svg></g>
+  <g class="fx-in" style="--d:0.80s"><svg x="2%" y="170" width="44%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="44" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">Calico</text><text x="44" y="42" fill="#A1A1A6" font-size="13">IP를 붙인다</text></svg><circle cx="6%" cy="197" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="6%" y="201.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">2</text>  <line x1="46.5%" y1="197" x2="57%" y2="197" stroke="#86868B" stroke-width="1.4" marker-end="url(#sb-ko)"/><svg x="58%" y="174" width="38%" height="46" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text><text x="10" y="38" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.33</text></svg></g>
+  <g class="fx-in" style="--d:1.30s"><svg x="2%" y="236" width="44%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="44" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text><text x="44" y="42" fill="#A1A1A6" font-size="13">pause를 띄운다</text></svg><circle cx="6%" cy="263" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="6%" y="267.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">3</text>  <line x1="46.5%" y1="263" x2="57%" y2="263" stroke="#86868B" stroke-width="1.4" marker-end="url(#sb-ko)"/><svg x="58%" y="240" width="38%" height="46" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pause</text><text x="10" y="38" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/pause</text></svg></g>
+<text x="2%" y="336" fill="#A1A1A6" font-size="13">pause는 netns를 만들지 않고, 이미 있는 netns에 들어간다</text>
+</svg>
+</Figure>
+
+흔히 "pause 컨테이너가 netns를 쥐고 있다"고 설명하는데, containerd 1.7의 순서는 조금 다르다. netns는 containerd가 만들어 `/var/run/netns/` 아래 파일에 bind mount로 고정해 두고, pause는 그 파일을 열고 들어갈 뿐이다. 대신 pause는 ipc와 uts namespace를 새로 만들어 쥐고, 앱 컨테이너는 net까지 셋을 pause의 `/proc` 경로로 찾아 합류한다. pause는 아무 일도 하지 않고 잠들어 있지만, 합류할 자리를 지키는 프로세스다.
+
+<Lab title="nginx는 pause의 /proc 경로로 같은 netns에 들어갔다">
+<Shot src="/img/38/sandbox.webp" w={1720} h={949} phone={{ src: '/img/38/sandbox-phone.webp', w: 1170, h: 1632 }} name="lab-node:/run/k3s/containerd/…/k8s.io" alt="pause의 config.json은 process.args가 /pause이고 pid, ipc, uts, mount는 (new), network는 /var/run/netns/cni-200062ee-02f2-ee29-e28f-8b30d1939aa0이다. nginx의 config.json은 pid와 mount가 (new), ipc, uts, network가 /proc/3913663/ns/ 아래 경로다. 두 프로세스의 /proc/PID/ns/net은 둘 다 net:[4026532506]이고, netns 파일은 nsfs로 마운트된 net:[4026532506]이다" />
+
+pause는 netns 파일 경로로, nginx는 pause의 `/proc/3913663/ns/net`으로 들어갔고, 둘의 netns 번호는 `4026532506`으로 같다. pid와 mount는 둘 다 `(new)`라 따로 만들었다.
+</Lab>
+
+<Figure caption="net · ipc · uts는 pause와 함께 쓰고, pid와 mount는 컨테이너마다 따로 만든다">
+<svg width="640" height="406" style="height:406px" role="img" aria-label="파드 web의 샌드박스 안에서 pause와 nginx는 net, ipc, uts namespace를 함께 쓴다. net은 net:[4026532506]이다. nginx는 /proc/3913663/ns/로 합류한다. pid와 mount는 각자 따로 만든다. netns는 파일로도 고정돼 있다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">파드 안에서 셋은 함께, 둘은 따로</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">pause와 nginx의 config.json · readlink 실측</text>
+<svg x="2%" y="58" width="96%" height="344" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="24" fill="#F5F5F7" font-size="14" font-weight="700">파드 web의 샌드박스</text><text x="95%" y="24" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.33</text></svg>
+<text x="33%" y="104" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pause</text>
+<text x="72%" y="104" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nginx</text>
+<text x="4%" y="141" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">net</text>
+<svg x="17%" y="118" width="75%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="12" y="22" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">net:[4026532506]</text></svg>
+<text x="4%" y="183" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ipc</text>
+<svg x="17%" y="160" width="75%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/></svg>
+<text x="4%" y="225" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">uts</text>
+<svg x="17%" y="202" width="75%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/></svg>
+<line x1="72%" y1="246" x2="36%" y2="246" stroke="#30D158" stroke-width="1.4"/><svg x="36%" y="246" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#30D158"/></svg>
+<text x="17%" y="270" fill="#30D158" font-size="13" font-weight="700">nginx가 /proc/3913663/ns/로 합류</text>
+<text x="4%" y="307" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pid</text>
+<svg x="17%" y="284" width="36%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#A1A1A6" font-size="13">따로 만든다</text></svg>
+<svg x="56%" y="284" width="36%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#A1A1A6" font-size="13">따로 만든다</text></svg>
+<text x="4%" y="349" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">mount</text>
+<svg x="17%" y="326" width="36%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#A1A1A6" font-size="13">따로 만든다</text></svg>
+<svg x="56%" y="326" width="36%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#A1A1A6" font-size="13">따로 만든다</text></svg>
+<text x="5%" y="390" fill="#86868B" font-size="13">netns는 /var/run/netns/cni-… 파일로도 고정</text>
+</svg>
+</Figure>
+
+net을 함께 쓰니 같은 파드의 컨테이너끼리는 `localhost`로 부르고, 둘이 같은 포트를 열면 충돌한다. 사이드카가 앱의 트래픽을 가로챌 수 있는 것도 같은 netns에 있어서다. namespace 자체는 [namespace 편](/35)에서 `unshare`와 `nsenter`로 하나씩 만들고 들어가 봤다.
+
+### 파드 하나가 뜨는 동안 오간 CRI 호출
+
+층을 다 봤으니, 파드 하나를 띄울 때 kubelet이 실제로 어떤 요청을 어떤 순서로 보내는지 containerd 로그에서 이 파드의 줄만 골라 봤다.
+
+<Lab title="kubelet은 CRI 호출 세 번으로 nginx를 띄웠다">
+<Shot src="/img/38/cri.webp" w={1720} h={649} phone={{ src: '/img/38/cri-phone.webp', w: 1170, h: 912 }} name="lab-node:/tmp/jd-k13" alt="crictl version은 RuntimeName containerd, RuntimeVersion v1.7.3-k3s1, RuntimeApiVersion v1이다. 로그에서 RunPodSandbox가 13:28:08.822에 불려 13:28:09.631에 돌아왔고, 그 사이 13:28:09.097에 CNI가 10.42.0.33/32를 붙였다. CreateContainer는 09.638에서 09.776, StartContainer는 09.777에서 10.013이다" />
+
+`RunPodSandbox`가 돌아온 뒤에야 `CreateContainer`가 불렸고, CNI가 IP를 붙인 줄은 샌드박스 구간 안에 있다.
+</Lab>
+
+<Figure caption="세 호출 가운데 RunPodSandbox가 809ms로 가장 길고, 그 안에서 CNI가 IP를 붙였다">
+<svg width="640" height="344" style="height:344px" role="img" aria-label="CRI 호출 세 개의 시간 띠. RunPodSandbox는 0부터 809ms(275ms에 CNI가 IP를 붙였다), CreateContainer는 816부터 954ms로 138ms, StartContainer는 955부터 1191ms로 236ms였다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">샌드박스가 가장 오래 걸렸다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">containerd 로그로 본 CRI 호출 · 13:28:08.822 시작</text>
+<text x="2%" y="76" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RunPodSandbox</text>
+<text x="96%" y="76" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">809ms</text>
+<rect x="2.00%" y="86" width="94.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="2.00%" y="86" width="63.37%" height="26" rx="4" fill="#30D158"/>
+<text x="2%" y="140" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">CreateContainer</text>
+<text x="96%" y="140" text-anchor="end" fill="#A1A1A6" font-size="13" font-weight="700">138ms</text>
+<rect x="2.00%" y="150" width="94.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="65.92%" y="150" width="10.81%" height="26" rx="4" fill="rgba(255,255,255,.28)"/>
+<text x="2%" y="204" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">StartContainer</text>
+<text x="96%" y="204" text-anchor="end" fill="#A1A1A6" font-size="13" font-weight="700">236ms</text>
+<rect x="2.00%" y="214" width="94.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="76.81%" y="214" width="18.49%" height="26" rx="4" fill="rgba(255,255,255,.28)"/>
+  <line x1="23.54%" y1="86" x2="23.54%" y2="112" stroke="#0B0B0D" stroke-width="1.4"/>
+<text x="24.72%" y="104" fill="#0B0B0D" font-size="13" font-weight="700">CNI</text>
+  <line x1="2.00%" y1="256" x2="2.00%" y2="262" stroke="#86868B" stroke-width="1.4"/>
+<text x="2.00%" y="278" text-anchor="middle" fill="#86868B" font-size="13">0</text>
+  <line x1="33.33%" y1="256" x2="33.33%" y2="262" stroke="#86868B" stroke-width="1.4"/>
+<text x="33.33%" y="278" text-anchor="middle" fill="#86868B" font-size="13">400</text>
+  <line x1="64.67%" y1="256" x2="64.67%" y2="262" stroke="#86868B" stroke-width="1.4"/>
+<text x="64.67%" y="278" text-anchor="middle" fill="#86868B" font-size="13">800</text>
+  <line x1="96.00%" y1="256" x2="96.00%" y2="262" stroke="#86868B" stroke-width="1.4"/>
+<text x="96.00%" y="278" text-anchor="end" fill="#86868B" font-size="13">1200ms</text>
+<text x="2%" y="312" fill="#A1A1A6" font-size="13">이미지가 노드에 없으면 샌드박스 다음에 PullImage가 낀다</text>
+<text x="2%" y="334" fill="#86868B" font-size="13">이번 파드는 이미지가 노드에 있어 PullImage가 없었다</text>
+</svg>
+</Figure>
+
+[컨트롤 플레인 편](/34)에서 샌드박스 구간을 1.32초로 잰 적이 있는데, 이번에는 0.81초였다. 두 번 다 이미지가 노드에 있던 경우라, 이미지를 받아야 하면 `PullImage`가 끼어 그쪽이 가장 길어질 수 있다.
+
+<Quiz id="sandbox" variants={[
+  {
+    q: '실습에서 pause 컨테이너의 config.json을 열었을 때 network namespace 칸에 적혀 있던 것은?',
+    a: '/var/run/netns 아래 파일',
+    no: ['새로 만들라는 (new) 표시', 'nginx 프로세스의 /proc 경로', 'CNI 설정 파일의 경로'],
+    why: 'containerd가 netns를 먼저 만들어 /var/run/netns/cni-… 파일로 고정하고, pause는 그 파일로 들어간다. /proc 경로로 들어간 쪽은 pause가 아니라 nginx다.',
+    at: 'pause는 그 파일을 열고 들어갈 뿐이다',
+  },
+  {
+    q: '기본 설정에서 같은 파드의 컨테이너마다 따로 만드는 namespace는?',
+    a: 'pid',
+    no: ['net', 'ipc', 'uts'],
+    why: 'nginx의 config.json에서 ipc, uts, network는 pause의 /proc 경로였고 pid와 mount는 (new)였다. 그래서 컨테이너마다 ps에 보이는 프로세스가 다르다.',
+    at: 'pid와 mount는 둘 다',
+  },
+  {
+    q: '같은 파드의 컨테이너 둘이 둘 다 8080번 포트를 열려고 하면 하나는 실패한다.',
+    ox: true,
+    why: '두 컨테이너가 network namespace를 함께 쓰니 포트 번호 공간도 하나다. 먼저 연 쪽이 포트를 차지한다.',
+    at: '둘이 같은 포트를 열면 충돌한다',
+  },
+]} />
+
+## Docker는 이 그림 어디에 있었나
+
+쿠버네티스 1.24에서 Docker 지원이 빠졌다는 소식에 "이제 Docker 이미지를 못 쓰나" 하는 질문이 많았다. 빠진 건 이미지가 아니라 kubelet 안에 있던 번역기 dockershim이다. Docker Engine(dockerd)은 CRI를 말하지 않아서 kubelet이 dockershim으로 CRI를 Docker API로 바꿔 불렀고, 그 코드를 쿠버네티스가 떠안고 있었다.
+
+<Figure caption="dockershim과 dockerd가 빠졌을 뿐, containerd · shim · runc는 1.24 전후가 같다">
+<svg width="640" height="434" style="height:434px" role="img" aria-label="1.23까지는 kubelet, dockershim, dockerd, containerd, containerd-shim, runc 여섯 칸을 거쳤다. 1.24부터는 dockershim과 dockerd가 빠지고 kubelet이 CRI로 containerd에 바로 시킨다. containerd 아래는 같다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">1.24에서 빠진 건 두 칸이다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">kubelet에서 runc까지 · 같은 칸은 같은 줄</text>
+<text x="25%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">1.23까지</text>
+<text x="75%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">1.24부터</text>
+<svg x="2%" y="88" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text></svg>
+<line x1="25%" y1="126" x2="25%" y2="136" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="135" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.60s"><svg x="52%" y="88" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text></svg></g>
+<svg x="2%" y="142" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)"/><text x="50%" y="24" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">dockershim</text></svg>
+<line x1="25%" y1="180" x2="25%" y2="190" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="189" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:1.10s;--t:0.9s"><svg x="52%" y="142" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="14" y="24" fill="#86868B" font-size="13">빠짐</text></svg></g>
+<svg x="2%" y="196" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)"/><text x="50%" y="24" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">dockerd</text></svg>
+<line x1="25%" y1="234" x2="25%" y2="244" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="243" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:1.10s;--t:0.9s"><svg x="52%" y="196" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="14" y="24" fill="#86868B" font-size="13">빠짐</text></svg></g>
+<svg x="2%" y="250" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></svg>
+<line x1="25%" y1="288" x2="25%" y2="298" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="297" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.60s"><svg x="52%" y="250" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></svg></g>
+<svg x="2%" y="304" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd-shim</text></svg>
+<line x1="25%" y1="342" x2="25%" y2="352" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="351" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.60s"><svg x="52%" y="304" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd-shim</text></svg></g>
+<svg x="2%" y="358" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text></svg>
+  <g class="fx-in" style="--d:0.60s"><svg x="52%" y="358" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text></svg></g>
+  <g class="fx-in" style="--d:1.60s"><line x1="75%" y1="126" x2="75%" y2="244" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="243" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="77%" y="191.0" fill="#A1A1A6" font-size="13" font-weight="700">CRI</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="75%" y1="288" x2="75%" y2="298" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="297" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><line x1="75%" y1="342" x2="75%" y2="352" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="351" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+<text x="2%" y="424" fill="#A1A1A6" font-size="13">containerd 아래는 전과 같아서 같은 이미지가 그대로 돈다</text>
+</svg>
+</Figure>
+
+Docker도 안에서는 containerd와 runc로 컨테이너를 만들고, 이미지는 OCI 이미지 형식이라 Docker로 빌드한 이미지가 그대로 돈다. 바뀐 건 노드에서 쓰는 명령이다. 1.24부터 노드의 `docker ps`에는 쿠버네티스 컨테이너가 보이지 않으니, 도구가 누구에게 말하는지로 고른다.
+
+| 도구 | 말하는 상대 | 쓰는 곳 |
+| --- | --- | --- |
+| `crictl` | CRI 소켓 (kubelet과 같은 말) | 노드에서 파드·컨테이너 보기, 로그, exec |
+| `ctr` | containerd 자체 API | 이미지·스냅샷·태스크 보기. `-n k8s.io`를 붙인다 |
+| `nerdctl` | containerd 자체 API | docker와 같은 모양의 명령이 필요할 때 |
+| `docker` | dockerd | 1.24부터 쿠버네티스 컨테이너는 안 보인다 |
+
+<Quiz id="docker" variants={[
+  {
+    q: '클러스터를 1.24로 올린다. 그동안 Docker로 빌드해 레지스트리에 올린 이미지는 어떻게 될까?',
+    a: '그대로 돈다 — OCI 이미지 형식이다',
+    no: ['그대로 돈다 — dockershim이 남는다', '다시 빌드한다 — containerd 형식이 다르다', '못 받는다 — 레지스트리 인증이 바뀐다'],
+    why: 'Docker 이미지는 OCI 이미지 형식이라 containerd가 그대로 받아 돌린다. 1.24에서 빠진 건 kubelet 안의 dockershim이다.',
+    at: 'Docker로 빌드한 이미지가 그대로 돈다',
+  },
+  {
+    q: '1.24 클러스터의 노드에서 파드의 컨테이너 목록과 로그를 보려고 한다. kubelet과 같은 말로 묻는 도구는?',
+    a: 'crictl',
+    no: ['ctr', 'nerdctl', 'docker'],
+    why: 'crictl은 CRI 소켓에 kubelet과 같은 요청을 보낸다. ctr과 nerdctl은 containerd 자체 API를 쓰고, docker는 dockerd에 묻는다.',
+    at: '도구가 누구에게 말하는지로 고른다',
+  },
+]} />
+
+## 실습에서 쓴 명령
+
+실습에서 쓴 명령을 무엇을 보는 명령인지와 함께 모았다. `<…>`는 그때그때 바꿔 넣는 값이다. RKE2는 도구를 `/var/lib/rancher/rke2/bin`에 두고 소켓도 기본 위치와 달라서 환경 변수를 먼저 잡았다.
+
+```bash title="CRI로 묻는 명령 (crictl)"
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/k3s/containerd/containerd.sock
+
+crictl version                                   # 런타임 이름 · 버전 · CRI 버전
+crictl pods --namespace <ns> --name <파드> -q     # 샌드박스 id만 찍는다(-q)
+crictl ps --pod <샌드박스 id> --name <컨테이너> -q  # 그 샌드박스 안 컨테이너 id
+crictl inspectp <샌드박스 id>                     # 샌드박스 상세. netns 경로가 들어 있다
+```
+
+```bash title="containerd · runc 쪽을 보는 명령"
+# containerd 자체 API. RKE2는 소켓을 --address로 줘야 한다
+ctr --address /run/k3s/containerd/containerd.sock namespaces ls
+ctr --address /run/k3s/containerd/containerd.sock -n k8s.io containers ls
+
+# 태스크 디렉터리 = OCI 번들. config.json과 rootfs, 프로세스 번호(init.pid)가 있다
+ls /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/<id>
+
+findmnt -no FSTYPE <번들>/rootfs                 # rootfs가 무엇으로 마운트됐나
+findmnt -f -no SOURCE,FSTYPE /var/run/netns/<이름>  # netns 파일이 nsfs로 고정됐나. -f는 첫 줄만
+```
+
+```bash title="프로세스와 namespace를 보는 명령"
+ps -o pid,ppid,comm -p <pid>,<pid>               # 프로세스의 부모(PPID)
+pgrep -x runc || echo "no runc process"          # 이름이 정확히 runc인 프로세스(-x)
+readlink /proc/<pid>/ns/net                      # 그 프로세스의 netns 번호
+```
+
+## 실습 환경과 한계
+
+실습은 실습 서버(Rocky Linux 8.10, 커널 4.18, x86_64, cgroup v1)의 RKE2 v1.28.2 단일 노드에서 했다. containerd는 RKE2에 들어 있는 v1.7.3-k3s1, runc는 1.1.8, shim은 `containerd-shim-runc-v2`, cgroup 드라이버는 systemd, CNI는 Canal(Calico와 Flannel을 묶은 것)이고 containerd 로그에는 Calico 플러그인으로 찍혔다. 파드는 `docker.io/library/nginx:1.27-alpine` 하나짜리이고 이미지는 노드에 있어서 `imagePullPolicy: Never`로 띄웠다. 실측 화면은 서버에 화면이 없어서, 명령과 출력을 그대로 기록한 뒤 그려 찍었다.
+
+| 확인한 것 | 알 수 있는 것 | 알 수 없는 것 |
+| --- | --- | --- |
+| config.json · 프로세스 부모 | 번들의 모양, namespace 합류 방식, 파드마다 shim 하나 | containerd 2.x나 다른 런타임(CRI-O)에서의 차이 |
+| containerd 로그 | CRI 호출 순서와 이번 한 번의 간격 | 이미지를 받아야 할 때의 시간 |
+| shim 소스와 문서 | containerd 재시작에도 컨테이너가 남는 까닭 | 실제로 재시작했을 때의 동작. 공용 노드라 재시작하지 않았다 |
+
+화면에 나온 보조 스크립트는 아래가 전부다.
+
+```bash title="/tmp/jd-k13/env.sh · 명령마다 먼저 읽는 환경"
+export PATH=$PATH:/var/lib/rancher/rke2/bin:/tmp/jd-k13/bin
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/k3s/containerd/containerd.sock
+cd /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io
+P=$(crictl pods --namespace jd-k13 --name web -q)   # 샌드박스(pause) id
+C=$(crictl ps --pod $P --name nginx -q)             # nginx 컨테이너 id
+```
+
+```python title="/tmp/jd-k13/bin/spec · config.json에서 이 글이 보는 칸만 뽑는다"
+#!/usr/bin/python3
+import json, sys
+d = json.load(open(sys.argv[1]))
+for k in sys.argv[2:]:
+    if k == 'args':
+        print('process.args ', ' '.join(d['process']['args']))
+    elif k == 'root':
+        print('root.path    ', d['root']['path'])
+    elif k == 'cgroup':
+        print('cgroupsPath  ', d['linux']['cgroupsPath'].split(':')[0])
+        print('cpu          ', json.dumps(d['linux']['resources'].get('cpu', {})))
+    elif k == 'ns':
+        for n in d['linux']['namespaces']:
+            print('ns %-8s' % n['type'], n.get('path', '(new)'))
+```
+
+```bash title="/tmp/jd-k13/bin/crilog · containerd 로그에서 이 파드의 CRI 호출만 고른다"
+#!/bin/bash
+LOG=/var/lib/rancher/rke2/agent/containerd/containerd.log
+grep -E 'msg="(RunPodSandbox|PullImage|CreateContainer|StartContainer)|Calico CNI using IPs' $LOG |
+grep -E "$1|$2|$3" |
+awk '{ match($0, /[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]/); t = substr($0, RSTART, 12)
+       if (match($0, /using IPs: \[[^]]*\]/)) { print t, "  CNI", substr($0, RSTART + 11, RLENGTH - 11); next }
+       match($0, /msg="[A-Za-z]+/); print t, substr($0, RSTART + 5, RLENGTH - 5), (/returns/ ? "returns" : "called") }'
+```
+
+## 정리
+
+| 층 | 하는 일 | 노드에서 보는 곳 |
+| --- | --- | --- |
+| kubelet | 자기 노드 파드를 CRI로 시킨다 | kubelet 플래그의 소켓 주소 |
+| containerd | 이미지 · 스냅샷 · 컨테이너 기록 | `ctr -n k8s.io`, [overlayfs 편](/37) |
+| containerd-shim | 컨테이너의 부모, 입출력 · 종료 코드 | `ps -o ppid` |
+| runc | config.json으로 프로세스를 만들고 끝난다 | 태스크 디렉터리의 `config.json` |
+| 커널 | namespace · cgroup · overlayfs | [/35](/35), [/36](/36), [/37](/37) |
+
+정리하면서 새로 알게 된 건 pause의 자리였다. "pause가 netns를 쥔다"고만 알고 있었는데, 실제로는 containerd가 netns를 파일로 고정하고 pause는 그 안에 머무는 자리표시였고, 앱 컨테이너는 pause의 `/proc` 경로로 합류했다. 다음 편은 이 그림의 containerd 칸 안쪽, 이미지가 레지스트리에서 노드로 와서 레이어가 되기까지를 OCI 이미지 형식으로 따라간다.
+
+[^restart]: containerd 문서(`docs/ops.md`)의 systemd 설정 설명. 이 글의 실습 노드는 여러 사람이 쓰는 노드라 containerd를 실제로 재시작해 보지는 않았다.
+
+## 참고 자료
+
+- [CRI API · api.proto (release-1.28)](https://github.com/kubernetes/cri-api/blob/release-1.28/pkg/apis/runtime/v1/api.proto)
+- [Kubernetes 문서 · Container Runtime Interface](https://kubernetes.io/docs/concepts/architecture/cri/)
+- [OCI Runtime Specification · Filesystem Bundle](https://github.com/opencontainers/runtime-spec/blob/main/bundle.md)
+- [containerd v1.7.3 · runtime v2 (shim) README](https://github.com/containerd/containerd/blob/v1.7.3/runtime/v2/README.md)
+- [containerd v1.7.3 · docs/ops.md (KillMode)](https://github.com/containerd/containerd/blob/v1.7.3/docs/ops.md)
+- [containerd v1.7.3 · pkg/cri/server/sandbox_run.go](https://github.com/containerd/containerd/blob/v1.7.3/pkg/cri/server/sandbox_run.go)
+- [runc v1.1.8 · man/runc-create.8.md · runc-start.8.md](https://github.com/opencontainers/runc/blob/v1.1.8/man/runc-create.8.md)
+- [runc v1.1.8 · libcontainer/standard_init_linux.go (exec fifo를 기다린 뒤 execve)](https://github.com/opencontainers/runc/blob/v1.1.8/libcontainer/standard_init_linux.go)
+- [containerd v1.7.3 · runtime/v2/shim/shim.go (subreaper)](https://github.com/containerd/containerd/blob/v1.7.3/runtime/v2/shim/shim.go)
+- [Kubernetes 블로그 · Dockershim: The Historical Context (2022-05-03)](https://kubernetes.io/blog/2022/05/03/dockershim-historical-context/)

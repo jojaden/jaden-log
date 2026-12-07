@@ -1,0 +1,548 @@
+---
+title: "Kubernetes CRI, containerd, and runc — kubelet never builds the container"
+description: "An nginx container's parent turned out to be containerd-shim, not kubelet or containerd. This post sorts out what each layer between them is and why."
+pubDate: 2026-12-07T15:00:00+09:00
+category: "Infra"
+subcategory: "Kubernetes"
+tags: ["CRI", "containerd", "runc", "containerd-shim", "pause container"]
+---
+
+<Lead>
+When I traced an nginx container's parent in the [control plane post](/en/34), it was neither kubelet nor containerd but `containerd-shim`. This post sorts out what kubelet, CRI, containerd, the shim, and runc each are, and why they're split. The short answer is that kubelet asks containerd through a gRPC contract called CRI, containerd takes care of images and container records, runc creates the process and exits right away, and the shim stays behind in its place.
+</Lead>
+
+<Note title="Who this is for">
+I wrote this for people who have run Pods but have only seen the names containerd and runc in error messages. Isolation (namespaces), resource limits (cgroups), and a container's `/` (overlayfs) were built by hand in the [namespaces post](/en/35), the [cgroups post](/en/36), and the [overlayfs post](/en/37). Here we look at who does that work for us.
+</Note>
+
+<Quiz id="pre" pre variants={[
+  {
+    q: 'You start one nginx Pod on a node and the container reaches Running. If you now run pgrep -x runc to find processes named exactly runc, how many will you find?',
+    a: 'Zero — it exited after creating it',
+    no: ['One — it keeps watching nginx', 'Two — one each for pause and nginx', 'One — it handles every container'],
+    why: 'runc is a command-line program that creates a process from one config.json and exits. What stays while the container runs is containerd-shim, and on the lab node there wasn\'t a single runc process.',
+    at: 'not a single runc process was running',
+  },
+]} />
+
+## A container runtime is more than one program
+
+"Container runtime" usually means containerd, but on a node four programs hand work down the line before a container exists, and the kernel applies the isolation and limits at the end. Higher layers know bigger units (a Pod), lower ones smaller units (one process).
+
+<Figure cover caption="Work is handed down from kubelet to runc, and the two green arrows are the seams fixed by standards">
+<svg width="640" height="494" style="height:494px" role="img" aria-label="kubelet asks containerd over CRI gRPC, containerd starts containerd-shim, the shim runs runc on an OCI bundle, and runc asks the kernel with clone, pivot_root, and execve. The two standard seams are CRI and OCI" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">kubelet asks, runc builds</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">Five layers share one container · RKE2 node</text>
+  <g class="fx-in" style="--d:0.10s"><svg x="2%" y="58" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5">knows: Pod web, container nginx</text></svg></g>
+  <g class="fx-in" style="--d:0.25s"><line x1="9%" y1="114" x2="9%" y2="146" stroke="#30D158" stroke-width="1.4"/><svg x="9%" y="145" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="13%" y="138" fill="#30D158" font-size="13" font-weight="700">asks over CRI (gRPC)</text></g>
+  <g class="fx-in" style="--d:0.45s"><svg x="2%" y="152" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5">knows: images, snapshots, containers</text></svg></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="9%" y1="208" x2="9%" y2="240" stroke="#86868B" stroke-width="1.4"/><svg x="9%" y="239" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="13%" y="232" fill="#A1A1A6" font-size="13">starts a shim</text></g>
+  <g class="fx-in" style="--d:0.80s"><svg x="2%" y="246" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd-shim</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5">knows: this Pod's processes</text></svg></g>
+  <g class="fx-in" style="--d:0.95s"><line x1="9%" y1="302" x2="9%" y2="334" stroke="#30D158" stroke-width="1.4"/><svg x="9%" y="333" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="13%" y="326" fill="#30D158" font-size="13" font-weight="700">runs it on an OCI bundle</text></g>
+  <g class="fx-in" style="--d:1.15s"><svg x="2%" y="340" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-dasharray="4 3"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5">knows: one config.json</text><text x="95%" y="23" text-anchor="end" fill="#86868B" font-size="13">here, then gone</text></svg></g>
+  <g class="fx-in" style="--d:1.30s"><line x1="9%" y1="396" x2="9%" y2="428" stroke="#86868B" stroke-width="1.4"/><svg x="9%" y="427" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="13%" y="420" fill="#A1A1A6" font-size="13">clone · pivot_root · execve</text></g>
+  <g class="fx-in" style="--d:1.50s"><svg x="2%" y="434" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.08)" stroke="rgba(255,255,255,.22)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700">Linux kernel</text><text x="16" y="44" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">namespace · cgroup · overlayfs</text></svg></g>
+</svg>
+</Figure>
+
+- kubelet is the Kubernetes agent on every node. It takes its node's Pods from the API Server and says "run this Pod," but never creates a container itself.
+- containerd is a daemon (a server program that keeps running in the background). It keeps images, unpacks layers, and records which containers exist.
+- `containerd-shim` is a small process per Pod that stays beside the container processes as their parent.
+- `runc` is a command-line program that takes one config.json, has the kernel create namespaces and cgroups, starts the process, and exits.
+
+containerd is called a high-level runtime because it manages images and lifecycles, and runc a low-level runtime because it creates one process. A standard sits at each seam.
+
+<Figure caption="The programs below CRI and below OCI can be swapped, and this node uses containerd and runc">
+<svg width="640" height="372" style="height:372px" role="img" aria-label="Below kubelet is the CRI seam, then a high-level runtime, containerd or CRI-O. Below that is the OCI runtime spec seam, then a low-level runtime, runc, crun, youki, or runsc. This node uses containerd and runc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Two standard seams to swap at</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">This node runs containerd + runc · dashed: others</text>
+<svg x="2%" y="58" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text></svg>
+  <line x1="2%" y1="124" x2="98%" y2="124" stroke="#30D158" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="2%" y="118" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">CRI</text>
+<line x1="25%" y1="98" x2="25%" y2="144" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="143" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<line x1="75%" y1="98" x2="75%" y2="144" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/><svg x="75%" y="143" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<svg x="2%" y="150" width="46%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="14" y="26" fill="#30D158" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></svg>
+<svg x="52%" y="150" width="46%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="14" y="26" fill="#A1A1A6" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">CRI-O</text></svg>
+  <line x1="2%" y1="232" x2="98%" y2="232" stroke="#30D158" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="2%" y="226" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">OCI</text>
+<line x1="12.5%" y1="190" x2="12.5%" y2="266" stroke="#86868B" stroke-width="1.4"/><svg x="12.5%" y="265" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<svg x="2%" y="272" width="21%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="50%" y="26" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text></svg>
+<svg x="27%" y="272" width="21%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="50%" y="26" text-anchor="middle" fill="#A1A1A6" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">crun</text></svg>
+<svg x="51%" y="272" width="21%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="50%" y="26" text-anchor="middle" fill="#A1A1A6" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">youki</text></svg>
+<svg x="75%" y="272" width="21%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="50%" y="26" text-anchor="middle" fill="#A1A1A6" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runsc</text></svg>
+<text x="2%" y="340" fill="#A1A1A6" font-size="13">CRI: kubelet ↔ high-level runtime, gRPC</text>
+<text x="2%" y="362" fill="#A1A1A6" font-size="13">OCI: high-level ↔ low-level, bundle format</text>
+</svg>
+</Figure>
+
+CRI (Container Runtime Interface) is the contract Kubernetes defines for kubelet, and OCI (Open Container Initiative) is the industry's image and runtime format. Because the seams are fixed, CRI-O can replace containerd and crun or gVisor's runsc can replace runc without changing the other layers.
+
+## CRI is how kubelet talks to the runtime
+
+kubelet doesn't know what containerd looks like inside. On this node, kubelet only knows that socket address, through the flag `--container-runtime-endpoint=unix:///run/k3s/containerd/containerd.sock`.
+
+<Figure caption="kubelet and crictl send the same gRPC requests to the same socket, and containerd's CRI plugin receives them">
+<svg width="640" height="406" style="height:406px" role="img" aria-label="kubelet and crictl both send gRPC requests to the socket /run/k3s/containerd/containerd.sock. Behind it, the CRI plugin in containerd serves RuntimeService (RunPodSandbox, CreateContainer, StartContainer, StopContainer) and ImageService (PullImage, ImageStatus)" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">kubelet and crictl speak to one socket</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">CRI socket on an RKE2 node · RuntimeApiVersion v1</text>
+<svg x="2%" y="58" width="46%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text></svg>
+<svg x="52%" y="58" width="46%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">crictl</text></svg>
+<line x1="25%" y1="98" x2="25%" y2="132" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="131" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<line x1="75%" y1="98" x2="75%" y2="132" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="131" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="28%" y="124" fill="#A1A1A6" font-size="13">request</text>
+<text x="78%" y="124" fill="#A1A1A6" font-size="13">same</text>
+<svg x="2%" y="138" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="50%" y="25" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/run/k3s/containerd/containerd.sock</text></svg>
+<line x1="50%" y1="178" x2="50%" y2="200" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="199" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="53%" y="197" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">gRPC · CRI v1</text>
+<svg x="2%" y="206" width="96%" height="196" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="24" fill="#F5F5F7" font-size="15" font-weight="700">CRI plugin inside containerd</text></svg>
+<svg x="5%" y="244" width="90%" height="70" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="22" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RuntimeService</text><text x="14" y="46" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RunPodSandbox · CreateContainer</text><text x="14" y="64" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">StartContainer · StopContainer …</text></svg>
+<svg x="5%" y="322" width="90%" height="66" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="22" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ImageService</text><text x="14" y="46" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">PullImage · ImageStatus …</text></svg>
+</svg>
+</Figure>
+
+The list of requests lives in a single file, `api.proto`, in the Kubernetes repositories. Since it's gRPC (a way to call functions across a network, with names and arguments defined up front), it reads as two services with rows of function names.
+
+```protobuf title="cri-api · pkg/apis/runtime/v1/api.proto (release-1.28, trimmed)"
+service RuntimeService {
+    rpc Version(VersionRequest) returns (VersionResponse) {}
+    rpc RunPodSandbox(RunPodSandboxRequest) returns (RunPodSandboxResponse) {}
+    rpc StopPodSandbox(StopPodSandboxRequest) returns (StopPodSandboxResponse) {}
+    rpc CreateContainer(CreateContainerRequest) returns (CreateContainerResponse) {}
+    rpc StartContainer(StartContainerRequest) returns (StartContainerResponse) {}
+    rpc ExecSync(ExecSyncRequest) returns (ExecSyncResponse) {}
+    // … about 30 in total
+}
+
+service ImageService {
+    rpc ListImages(ListImagesRequest) returns (ListImagesResponse) {}
+    rpc PullImage(PullImageRequest) returns (PullImageResponse) {}
+    rpc RemoveImage(RemoveImageRequest) returns (RemoveImageResponse) {}
+    // …
+}
+```
+
+`PodSandbox` shows up before containers because CRI was designed around "one sandbox per Pod, containers inside it." The `crictl` tool sends the same requests to the same socket, so it sees the Pods and containers kubelet sees.
+
+<Quiz id="cri" variants={[
+  {
+    q: 'When you run crictl ps on a node, where does crictl get the container list from?',
+    a: 'containerd\'s CRI socket',
+    no: ['Record files kubelet leaves', 'The API Server\'s Pod list', 'containerd\'s data directory'],
+    why: 'Like kubelet, crictl sends requests such as ListContainers to the CRI socket. The tool that asks the API Server is kubectl, and crictl keeps working even when the API Server is down.',
+    at: 'sends the same requests to the same socket',
+  },
+  {
+    q: 'To switch a node\'s runtime from containerd to CRI-O, you have to change kubelet\'s code.',
+    ox: false,
+    why: 'kubelet only knows one CRI socket address. CRI-O serves the same CRI, so you point --container-runtime-endpoint at the CRI-O socket.',
+    at: 'kubelet only knows that socket address',
+  },
+]} />
+
+## containerd is the daemon that manages images and containers
+
+CRI requests land in the CRI plugin inside containerd. containerd itself knows nothing about Kubernetes, and the plugin turns requests like `RunPodSandbox` into containerd's own building blocks: images, snapshots, containers, and tasks.
+
+<Figure caption="A CRI request passes through containerd in order: store the image, unpack layers, record, hand off execution">
+<svg width="640" height="488" style="height:488px" role="img" aria-label="Inside containerd, 1 the CRI plugin translates the request, 2 the content store keeps layer tars, 3 the overlayfs snapshotter builds the rootfs, 4 container records the OCI spec, 5 task hands running it to containerd-shim" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Store, unpack, record, hand off</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">Where one CRI request goes inside containerd</text>
+<svg x="2%" y="58" width="96%" height="360" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="25" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text><text x="95%" y="25" text-anchor="end" fill="#86868B" font-size="13">namespace k8s.io</text></svg>
+  <g class="fx-in" style="--d:0.10s"><svg x="5%" y="98" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="46" y="21" fill="#F5F5F7" font-size="14" font-weight="700">CRI plugin</text><text x="46" y="40" fill="#A1A1A6" font-size="13">turns CRI calls into containerd calls</text></svg><circle cx="9.5%" cy="123" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="9.5%" y="127.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">1</text><line x1="50%" y1="148" x2="50%" y2="156" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="155" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.40s"><svg x="5%" y="162" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="46" y="21" fill="#F5F5F7" font-size="14" font-weight="700">content store</text><text x="46" y="40" fill="#A1A1A6" font-size="13">keeps the image layer tars</text></svg><circle cx="9.5%" cy="187" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="9.5%" y="191.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">2</text><line x1="50%" y1="212" x2="50%" y2="220" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="219" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.70s"><svg x="5%" y="226" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="46" y="21" fill="#F5F5F7" font-size="14" font-weight="700">snapshotter (overlayfs)</text><text x="46" y="40" fill="#A1A1A6" font-size="13">unpacks layers into a rootfs</text></svg><circle cx="9.5%" cy="251" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="9.5%" y="255.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">3</text><line x1="50%" y1="276" x2="50%" y2="284" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="283" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><svg x="5%" y="290" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="46" y="21" fill="#30D158" font-size="14" font-weight="700">container</text><text x="46" y="40" fill="#A1A1A6" font-size="13">records the container and its OCI spec</text></svg><circle cx="9.5%" cy="315" r="10" fill="none" stroke="#30D158" stroke-width="1.4"/><text x="9.5%" y="319.5" text-anchor="middle" fill="#30D158" font-size="12.5" font-weight="700">4</text><line x1="50%" y1="340" x2="50%" y2="348" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="347" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:1.30s"><svg x="5%" y="354" width="90%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="46" y="21" fill="#F5F5F7" font-size="14" font-weight="700">task</text><text x="46" y="40" fill="#A1A1A6" font-size="13">leaves running it to the shim</text></svg><circle cx="9.5%" cy="379" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="9.5%" y="383.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">5</text></g>
+  <g class="fx-in" style="--d:1.60s"><line x1="50%" y1="404" x2="50%" y2="438" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="437" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><svg x="2%" y="444" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd-shim</text></svg></g>
+</svg>
+</Figure>
+
+The content store keeps the pulled layer tars as they are, and the snapshotter unpacks those layers into directories and stacks them with overlayfs, which we opened as eight snapshot directories in the [overlayfs post](/en/37). The container record carries an OCI spec for that rootfs, and running it (the task) goes to the shim.
+
+containerd also serves clients outside Kubernetes (Docker, `nerdctl`), so it splits containers into namespaces (containerd's own labels, unrelated to Linux namespaces), and the CRI plugin uses `k8s.io`. With containerd's own `ctr` you add it, as in `ctr -n k8s.io containers ls`, to see the same containers as crictl. Without it, `ctr containers ls` on the lab node printed only a header.
+
+<Quiz id="store" variants={[
+  {
+    q: 'In Figure 4, which step unpacks the layer tars pulled from the registry into directories and turns them into the container\'s rootfs?',
+    a: 'snapshotter',
+    no: ['content store', 'container', 'task'],
+    why: 'The content store only keeps the tars as they are, and the snapshotter unpacks them into directories and stacks them with overlayfs. container holds the record and OCI spec, and task hands off execution.',
+    at: 'the snapshotter unpacks those layers into directories and stacks them with overlayfs',
+  },
+  {
+    q: 'On a Kubernetes node running containerd, ctr containers ls prints only the header and no containers at all. What\'s the most likely reason?',
+    a: 'The CRI plugin creates them in the k8s.io namespace',
+    no: ['ctr asks kubelet instead of the CRI socket', 'ctr only shows tasks that are running', 'containerd keeps container records in memory only'],
+    why: 'Without a namespace, ctr looks at default. The Pod\'s containers live in k8s.io, so adding -n k8s.io shows them.',
+    at: 'to see the same containers as crictl',
+  },
+]} />
+
+## runc builds a process from config.json and leaves
+
+What containerd hands to runc is a single OCI bundle. A bundle is a folder holding `rootfs`, the directory that will become `/`, and `config.json`, which describes how to confine the process, and the OCI runtime spec defines its format. runc reads it field by field and asks the kernel.
+
+<Figure caption="Four config.json fields turn into namespaces, cgroups, pivot_root, and execve">
+<svg width="640" height="452" style="height:452px" role="img" aria-label="runc reads config.json field by field. linux.namespaces becomes namespaces (post 35), linux.cgroupsPath becomes cgroup writes (post 36), root.path rootfs becomes pivot_root (post 37), and process.args becomes execve" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+  <defs><marker id="cj-en" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#86868B"/></marker></defs>
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Each config.json field, one kernel feature</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">Fields from the lab nginx container's config.json</text>
+<svg x="2%" y="58" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="16" y="23" fill="#30D158" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text><text x="95%" y="23" text-anchor="end" fill="#86868B" font-size="13">reads field by field</text></svg>
+<text x="2%" y="128" fill="#86868B" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">config.json</text>
+<text x="60%" y="128" fill="#86868B" font-size="13" font-weight="700">what runc calls</text>
+<svg x="2%" y="140" width="50%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="8" y="22" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">linux.namespaces</text><text x="8" y="42" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pid net ipc uts mnt</text></svg>
+  <line x1="52.5%" y1="167" x2="59%" y2="167" stroke="#86868B" stroke-width="1.4" marker-end="url(#cj-en)"/>
+<svg x="60%" y="140" width="38%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">namespaces</text><text x="12" y="42" fill="#86868B" font-size="13">/35</text></svg>
+<svg x="2%" y="206" width="50%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="8" y="22" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">linux.cgroupsPath</text><text x="8" y="42" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubepods-….slice</text></svg>
+  <line x1="52.5%" y1="233" x2="59%" y2="233" stroke="#86868B" stroke-width="1.4" marker-end="url(#cj-en)"/>
+<svg x="60%" y="206" width="38%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cgroups</text><text x="12" y="42" fill="#86868B" font-size="13">/36</text></svg>
+<svg x="2%" y="272" width="50%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="8" y="22" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">root.path</text><text x="8" y="42" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">rootfs (overlay)</text></svg>
+  <line x1="52.5%" y1="299" x2="59%" y2="299" stroke="#86868B" stroke-width="1.4" marker-end="url(#cj-en)"/>
+<svg x="60%" y="272" width="38%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pivot_root</text><text x="12" y="42" fill="#86868B" font-size="13">/37</text></svg>
+<svg x="2%" y="338" width="50%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="8" y="22" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">process.args</text><text x="8" y="42" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/docker-entrypoint…</text></svg>
+  <line x1="52.5%" y1="365" x2="59%" y2="365" stroke="#86868B" stroke-width="1.4" marker-end="url(#cj-en)"/>
+<svg x="60%" y="338" width="38%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">execve</text></svg>
+<svg x="2%" y="408" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.08)" stroke="rgba(255,255,255,.22)"/><text x="16" y="25" fill="#F5F5F7" font-size="15" font-weight="700">Linux kernel</text></svg>
+</svg>
+</Figure>
+
+The right-hand column is what we did by hand in the fundamentals posts: namespaces with `unshare`, limits written into cgroup files, and `/` built with `pivot_root`, making rootfs the new root. runc does it all from config.json. Here's the nginx container's bundle on the lab node.
+
+<Lab title="The bundle was in the task directory, and runc was already gone">
+<Shot src="/img/38/runc.webp" w={1720} h={1334} phone={{ src: '/img/38/runc-phone.webp', w: 1170, h: 2112 }} name="lab-node:/run/k3s/containerd/…/k8s.io" alt="The task directory $C holds config.json and rootfs. In config.json, process.args is /docker-entrypoint.sh nginx -g daemon off;, root.path is rootfs, cgroupsPath is a slice starting with kubepods-besteffort-pod, and cpu shares is 2. rootfs is mounted as overlay. pause 3913663 and nginx 3913719 both have 3913635 containerd-shim as parent, whose parent is 1. pgrep -x runc found nothing" />
+
+This folder, with `config.json` and `rootfs` side by side, is the bundle. pause and nginx had the same single `containerd-shim` as their parent, and not a single runc process was running.
+</Lab>
+
+runc is called twice. `runc create` prepares a waiting process (`runc init`) with its namespaces, cgroups, and rootfs, then exits, and `runc start` tells it to go and exits too. The waiting `runc init` becomes nginx through `execve`, so its PID never changes.
+
+<Figure caption="runc runs only briefly for create and start, and the container process stays under the shim">
+<svg width="640" height="358" style="height:358px" role="img" aria-label="Four time lanes. containerd runs, with a restart gap. The shim, PID 3913635, runs from its start to the end. runc runs only briefly for create and start. The container waits as runc init, becomes nginx PID 3913719 through execve, and keeps running through the containerd restart" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">runc exits, the shim stays</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">Four processes while one container starts</text>
+<text x="2%" y="84" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text>
+<text x="2%" y="144" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">shim</text>
+<text x="2%" y="204" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text>
+<text x="2%" y="264" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">container</text>
+<rect x="31.00%" y="64" width="67.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="31.00%" y="124" width="67.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="31.00%" y="184" width="67.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="31.00%" y="244" width="67.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="31.00%" y="64" width="45.56%" height="30" rx="4" fill="rgba(255,255,255,.22)"/><rect x="87.28%" y="64" width="10.72%" height="30" rx="4" fill="rgba(255,255,255,.22)"/>
+  <g class="fx-in" style="--d:0.10s"><rect x="36.36%" y="124" width="61.64%" height="30" rx="4" fill="rgba(255,255,255,.22)"/><text x="37.70%" y="144" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">PID 3913635</text></g>
+  <g class="fx-in" style="--d:0.50s"><line x1="41.72%" y1="154" x2="41.72%" y2="178" stroke="#86868B" stroke-width="1.4"/><svg x="41.72%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><rect x="40.38%" y="184" width="10.72%" height="30" rx="4" fill="rgba(255,255,255,.22)"/><text x="45.74%" y="204" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">create</text></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="51.10%" y1="214" x2="51.10%" y2="238" stroke="#86868B" stroke-width="1.4"/><svg x="51.10%" y="237" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><rect x="45.74%" y="244" width="12.73%" height="30" rx="4" fill="rgba(48,209,88,.22)" stroke="rgba(48,209,88,.55)" stroke-dasharray="4 3"/><text x="47.08%" y="264" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">init</text></g>
+  <g class="fx-in" style="--d:1.30s"><line x1="57.80%" y1="154" x2="57.80%" y2="178" stroke="#86868B" stroke-width="1.4"/><svg x="57.80%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><rect x="56.46%" y="184" width="4.02%" height="30" rx="4" fill="rgba(255,255,255,.22)"/><text x="61.82%" y="204" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">start</text></g>
+  <g class="fx-in" style="--d:1.70s"><rect x="58.47%" y="244" width="39.53%" height="30" rx="4" fill="#30D158"/><text x="59.81%" y="264" fill="#0B0B0D" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nginx 3913719</text>  <line x1="58.47%" y1="222" x2="58.47%" y2="244" stroke="#30D158" stroke-width="1.4"/><text x="58.47%" y="296" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700">execve: init becomes nginx</text></g>
+  <g class="fx-in" style="--d:2.30s;--t:0.8s"><rect x="76.56%" y="64" width="10.72%" height="30" rx="4" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-dasharray="4 3"/><text x="81.92%" y="112" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">restart (docs)</text></g>
+<text x="2%" y="326" fill="#A1A1A6" font-size="13">Once runc exits, the shim becomes nginx's parent</text>
+<text x="2%" y="348" fill="#A1A1A6" font-size="13">If containerd stops, the shim and nginx keep running</text>
+</svg>
+</Figure>
+
+When runc exits, the shim adopts the orphaned container process, because it registered itself as a child subreaper (a process that adopts orphans among its descendants) at startup. It then holds the container's I/O and passes its exit code to containerd. Because the container is not a child of containerd, it survives a containerd restart. containerd's docs even recommend `KillMode=process` so systemd kills only containerd.[^restart]
+
+<Quiz id="runc" variants={[
+  {
+    q: 'In Figure 5, which kernel call does runc make for the rootfs field of config.json?',
+    a: 'pivot_root',
+    no: ['unshare', 'execve', 'chroot'],
+    why: 'rootfs is the directory that becomes the container\'s /, and runc pivot_roots into it as the new root. execve comes from process.args and unshare from the namespaces field, and runc uses pivot_root by default because chroot can be escaped.',
+    at: 'making rootfs the new root',
+  },
+  {
+    q: 'On a node where systemd stops only containerd (KillMode=process, as containerd\'s docs suggest), you restart containerd. What happens to the running nginx container?',
+    a: 'It keeps running — its parent is the shim',
+    no: ['It keeps running — runc is holding it', 'It dies too — its parent is containerd', 'It pauses — kubelet starts it again'],
+    why: 'runc exits after creating it, so it isn\'t around, and the container process\'s parent is the shim. When containerd restarts, the shim and container stay as they are.',
+    at: 'the container is not a child of containerd',
+  },
+  {
+    q: 'After runc start finishes, the nginx process has the same PID as the runc init that runc create made.',
+    ox: true,
+    why: 'runc init replaces itself by loading the nginx program with execve, so it\'s the same process with the same PID.',
+    at: 'so its PID never changes',
+  },
+]} />
+
+## A Pod starts with its sandbox
+
+kubelet creates the sandbox before any container. A sandbox is the network and isolation space the Pod's containers share, and inside one `RunPodSandbox` call the netns (network namespace) comes first. Devices and the IP are plugged in by a CNI plugin (CNI is the plugin contract for Pod networking), which is Calico on this cluster.
+
+<Figure caption="The CNI adds an IP to the empty netns containerd created, and pause joins it last">
+<svg width="640" height="346" style="height:346px" role="img" aria-label="1 containerd creates netns 4026532506 and pins it at /var/run/netns/cni-200062ee. 2 the Calico CNI plugs a veth and gives eth0 10.42.0.33. 3 runc starts pause inside that netns" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+  <defs><marker id="sb-en" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#86868B"/></marker></defs>
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">A sandbox starts with its netns</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">The order inside one RunPodSandbox call</text>
+<svg x="56%" y="58" width="42%" height="250" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)" stroke-dasharray="4 3"/><text x="12" y="24" fill="#30D158" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">netns</text><text x="12" y="44" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">4026532506</text></svg>
+  <g class="fx-in" style="--d:0.30s"><svg x="2%" y="104" width="44%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="44" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text><text x="44" y="42" fill="#A1A1A6" font-size="13">creates, pins</text></svg><circle cx="6%" cy="131" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="6%" y="135.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">1</text>  <line x1="46.5%" y1="131" x2="57%" y2="131" stroke="#86868B" stroke-width="1.4" marker-end="url(#sb-en)"/><svg x="58%" y="108" width="38%" height="46" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">netns file</text><text x="10" y="38" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cni-200062ee…</text></svg></g>
+  <g class="fx-in" style="--d:0.80s"><svg x="2%" y="170" width="44%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="44" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">Calico</text><text x="44" y="42" fill="#A1A1A6" font-size="13">adds the IP</text></svg><circle cx="6%" cy="197" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="6%" y="201.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">2</text>  <line x1="46.5%" y1="197" x2="57%" y2="197" stroke="#86868B" stroke-width="1.4" marker-end="url(#sb-en)"/><svg x="58%" y="174" width="38%" height="46" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text><text x="10" y="38" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.33</text></svg></g>
+  <g class="fx-in" style="--d:1.30s"><svg x="2%" y="236" width="44%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="44" y="22" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text><text x="44" y="42" fill="#A1A1A6" font-size="13">starts pause</text></svg><circle cx="6%" cy="263" r="10" fill="none" stroke="#86868B" stroke-width="1.4"/><text x="6%" y="267.5" text-anchor="middle" fill="#86868B" font-size="12.5" font-weight="700">3</text>  <line x1="46.5%" y1="263" x2="57%" y2="263" stroke="#86868B" stroke-width="1.4" marker-end="url(#sb-en)"/><svg x="58%" y="240" width="38%" height="46" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pause</text><text x="10" y="38" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/pause</text></svg></g>
+<text x="2%" y="336" fill="#A1A1A6" font-size="13">pause joins a netns that already exists</text>
+</svg>
+</Figure>
+
+It's often said that "the pause container holds the netns," but in containerd 1.7, containerd creates the netns and pins it with a bind mount to a file under `/var/run/netns/`, and pause just opens that file and joins. pause does create and hold the ipc and uts namespaces, and the app containers find all three, net included, through pause's `/proc` paths. It sleeps and does nothing, but it's the process that holds the place to join.
+
+<Lab title="nginx joined the same netns through pause's /proc path">
+<Shot src="/img/38/sandbox.webp" w={1720} h={949} phone={{ src: '/img/38/sandbox-phone.webp', w: 1170, h: 1632 }} name="lab-node:/run/k3s/containerd/…/k8s.io" alt="pause's config.json has process.args /pause, pid, ipc, uts, and mount as (new), and network as /var/run/netns/cni-200062ee-02f2-ee29-e28f-8b30d1939aa0. nginx's config.json has pid and mount as (new) and ipc, uts, and network as paths under /proc/3913663/ns/. Both processes' /proc/PID/ns/net are net:[4026532506], and the netns file is an nsfs mount of net:[4026532506]" />
+
+pause joined through the netns file path and nginx through pause's `/proc/3913663/ns/net`, and both have the same netns number, `4026532506`. pid and mount are both `(new)`, so each got its own.
+</Lab>
+
+<Figure caption="net, ipc, and uts are shared with pause, while pid and mount are created per container">
+<svg width="640" height="406" style="height:406px" role="img" aria-label="Inside the sandbox of Pod web, pause and nginx share the net, ipc, and uts namespaces. net is net:[4026532506]. nginx joins through /proc/3913663/ns/. pid and mount are separate for each. The netns is also pinned to a file" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Three shared, two separate</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">config.json of pause and nginx · readlink</text>
+<svg x="2%" y="58" width="96%" height="344" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="16" y="24" fill="#F5F5F7" font-size="14" font-weight="700">Sandbox of Pod web</text><text x="95%" y="24" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.33</text></svg>
+<text x="33%" y="104" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pause</text>
+<text x="72%" y="104" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nginx</text>
+<text x="4%" y="141" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">net</text>
+<svg x="17%" y="118" width="75%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/><text x="12" y="22" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">net:[4026532506]</text></svg>
+<text x="4%" y="183" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ipc</text>
+<svg x="17%" y="160" width="75%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/></svg>
+<text x="4%" y="225" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">uts</text>
+<svg x="17%" y="202" width="75%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.10)" stroke="rgba(48,209,88,.55)"/></svg>
+<line x1="72%" y1="246" x2="36%" y2="246" stroke="#30D158" stroke-width="1.4"/><svg x="36%" y="246" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#30D158"/></svg>
+<text x="17%" y="270" fill="#30D158" font-size="13" font-weight="700">nginx joins via /proc/3913663/ns/</text>
+<text x="4%" y="307" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pid</text>
+<svg x="17%" y="284" width="36%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#A1A1A6" font-size="13">its own</text></svg>
+<svg x="56%" y="284" width="36%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#A1A1A6" font-size="13">its own</text></svg>
+<text x="4%" y="349" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">mount</text>
+<svg x="17%" y="326" width="36%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#A1A1A6" font-size="13">its own</text></svg>
+<svg x="56%" y="326" width="36%" height="34" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="22" fill="#A1A1A6" font-size="13">its own</text></svg>
+<text x="5%" y="390" fill="#86868B" font-size="13">The netns is also pinned at /var/run/netns/cni-…</text>
+</svg>
+</Figure>
+
+Because they share net, containers in a Pod reach each other on `localhost`, two of them opening the same port collide, and a sidecar can intercept the app's traffic. The [namespaces post](/en/35) built namespaces by hand with `unshare` and `nsenter`.
+
+### The CRI calls made while one Pod started
+
+Now that we've seen every layer, I pulled this Pod's lines out of the containerd log to see which requests kubelet actually sends, and in what order, to start one Pod.
+
+<Lab title="kubelet started nginx with three CRI calls">
+<Shot src="/img/38/cri.webp" w={1720} h={649} phone={{ src: '/img/38/cri-phone.webp', w: 1170, h: 912 }} name="lab-node:/tmp/jd-k13" alt="crictl version shows RuntimeName containerd, RuntimeVersion v1.7.3-k3s1, RuntimeApiVersion v1. In the log, RunPodSandbox was called at 13:28:08.822 and returned at 13:28:09.631, and in between, at 13:28:09.097, the CNI added 10.42.0.33/32. CreateContainer ran from 09.638 to 09.776 and StartContainer from 09.777 to 10.013" />
+
+`CreateContainer` was called only after `RunPodSandbox` returned, and the line where the CNI added the IP falls inside the sandbox window.
+</Lab>
+
+<Figure caption="Of the three calls, RunPodSandbox was the longest at 809 ms, and the CNI added the IP inside it">
+<svg width="640" height="344" style="height:344px" role="img" aria-label="Time lanes for three CRI calls. RunPodSandbox ran from 0 to 809 ms (the CNI added the IP at 275 ms), CreateContainer from 816 to 954 ms for 138 ms, and StartContainer from 955 to 1191 ms for 236 ms" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">The sandbox took the longest</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">CRI calls in the containerd log · from 13:28:08.822</text>
+<text x="2%" y="76" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RunPodSandbox</text>
+<text x="96%" y="76" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">809ms</text>
+<rect x="2.00%" y="86" width="94.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="2.00%" y="86" width="63.37%" height="26" rx="4" fill="#30D158"/>
+<text x="2%" y="140" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">CreateContainer</text>
+<text x="96%" y="140" text-anchor="end" fill="#A1A1A6" font-size="13" font-weight="700">138ms</text>
+<rect x="2.00%" y="150" width="94.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="65.92%" y="150" width="10.81%" height="26" rx="4" fill="rgba(255,255,255,.28)"/>
+<text x="2%" y="204" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">StartContainer</text>
+<text x="96%" y="204" text-anchor="end" fill="#A1A1A6" font-size="13" font-weight="700">236ms</text>
+<rect x="2.00%" y="214" width="94.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="76.81%" y="214" width="18.49%" height="26" rx="4" fill="rgba(255,255,255,.28)"/>
+  <line x1="23.54%" y1="86" x2="23.54%" y2="112" stroke="#0B0B0D" stroke-width="1.4"/>
+<text x="24.72%" y="104" fill="#0B0B0D" font-size="13" font-weight="700">CNI</text>
+  <line x1="2.00%" y1="256" x2="2.00%" y2="262" stroke="#86868B" stroke-width="1.4"/>
+<text x="2.00%" y="278" text-anchor="middle" fill="#86868B" font-size="13">0</text>
+  <line x1="33.33%" y1="256" x2="33.33%" y2="262" stroke="#86868B" stroke-width="1.4"/>
+<text x="33.33%" y="278" text-anchor="middle" fill="#86868B" font-size="13">400</text>
+  <line x1="64.67%" y1="256" x2="64.67%" y2="262" stroke="#86868B" stroke-width="1.4"/>
+<text x="64.67%" y="278" text-anchor="middle" fill="#86868B" font-size="13">800</text>
+  <line x1="96.00%" y1="256" x2="96.00%" y2="262" stroke="#86868B" stroke-width="1.4"/>
+<text x="96.00%" y="278" text-anchor="end" fill="#86868B" font-size="13">1200ms</text>
+<text x="2%" y="312" fill="#A1A1A6" font-size="13">If the image is missing, PullImage runs next</text>
+<text x="2%" y="334" fill="#86868B" font-size="13">The image was already on the node, so no PullImage</text>
+</svg>
+</Figure>
+
+In the [control plane post](/en/34) I measured the sandbox window at 1.32 seconds, and this time it was 0.81 seconds. Both times the image was already on the node, so when an image has to be pulled, `PullImage` slots in and can become the longest step.
+
+<Quiz id="sandbox" variants={[
+  {
+    q: 'In the lab, what was written in the network namespace field of the pause container\'s config.json?',
+    a: 'A file under /var/run/netns',
+    no: ['A (new) marker for a new one', 'The /proc path of nginx', 'The path of the CNI config'],
+    why: 'containerd creates the netns first and pins it to a /var/run/netns/cni-… file, and pause joins through that file. The one that joined through a /proc path was nginx, not pause.',
+    at: 'pause just opens that file and joins',
+  },
+  {
+    q: 'By default, which namespace does each container in a Pod get on its own?',
+    a: 'pid',
+    no: ['net', 'ipc', 'uts'],
+    why: 'In nginx\'s config.json, ipc, uts, and network were pause\'s /proc paths, while pid and mount were (new). That\'s why ps shows different processes in each container.',
+    at: 'pid and mount are both',
+  },
+  {
+    q: 'If two containers in the same Pod both try to open port 8080, one of them fails.',
+    ox: true,
+    why: 'The two containers share a network namespace, so they share one port space too. Whichever opens it first gets the port.',
+    at: 'two of them opening the same port collide',
+  },
+]} />
+
+## Where Docker fit in this picture
+
+When Kubernetes 1.24 dropped Docker support, many asked whether Docker images would stop working. What was removed was dockershim, a translator inside kubelet. Docker Engine (dockerd) doesn't speak CRI, so kubelet used dockershim to turn CRI calls into Docker API calls.
+
+<Figure caption="Only dockershim and dockerd were removed; containerd, the shim, and runc are the same before and after 1.24">
+<svg width="640" height="434" style="height:434px" role="img" aria-label="Up to 1.23 the path went through kubelet, dockershim, dockerd, containerd, containerd-shim, and runc. From 1.24 dockershim and dockerd are gone and kubelet asks containerd directly over CRI. Everything below containerd is the same" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Version 1.24 removed two boxes</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">kubelet to runc · same box, same row</text>
+<text x="25%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">up to 1.23</text>
+<text x="75%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">1.24 and later</text>
+<svg x="2%" y="88" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text></svg>
+<line x1="25%" y1="126" x2="25%" y2="136" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="135" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.60s"><svg x="52%" y="88" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text></svg></g>
+<svg x="2%" y="142" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)"/><text x="50%" y="24" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">dockershim</text></svg>
+<line x1="25%" y1="180" x2="25%" y2="190" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="189" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:1.10s;--t:0.9s"><svg x="52%" y="142" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="14" y="24" fill="#86868B" font-size="13">removed</text></svg></g>
+<svg x="2%" y="196" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)"/><text x="50%" y="24" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">dockerd</text></svg>
+<line x1="25%" y1="234" x2="25%" y2="244" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="243" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:1.10s;--t:0.9s"><svg x="52%" y="196" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 3"/><text x="14" y="24" fill="#86868B" font-size="13">removed</text></svg></g>
+<svg x="2%" y="250" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></svg>
+<line x1="25%" y1="288" x2="25%" y2="298" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="297" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.60s"><svg x="52%" y="250" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text></svg></g>
+<svg x="2%" y="304" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd-shim</text></svg>
+<line x1="25%" y1="342" x2="25%" y2="352" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="351" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.60s"><svg x="52%" y="304" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd-shim</text></svg></g>
+<svg x="2%" y="358" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text></svg>
+  <g class="fx-in" style="--d:0.60s"><svg x="52%" y="358" width="46%" height="38" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">runc</text></svg></g>
+  <g class="fx-in" style="--d:1.60s"><line x1="75%" y1="126" x2="75%" y2="244" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="243" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="77%" y="191.0" fill="#A1A1A6" font-size="13" font-weight="700">CRI</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="75%" y1="288" x2="75%" y2="298" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="297" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><line x1="75%" y1="342" x2="75%" y2="352" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="351" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+<text x="2%" y="424" fill="#A1A1A6" font-size="13">Nothing below containerd changed</text>
+</svg>
+</Figure>
+
+Docker itself runs containerd and runc underneath, and images use the OCI image format, so images built with Docker run as they are. What changed is the node commands: from 1.24, `docker ps` doesn't show Kubernetes containers, so pick a tool by who it talks to.
+
+| Tool | Talks to | Used for |
+| --- | --- | --- |
+| `crictl` | CRI socket (same as kubelet) | Pods and containers on a node, logs, exec |
+| `ctr` | containerd's own API | Images, snapshots, tasks. Add `-n k8s.io` |
+| `nerdctl` | containerd's own API | When you want docker-style commands |
+| `docker` | dockerd | Can't see Kubernetes containers from 1.24 |
+
+<Quiz id="docker" variants={[
+  {
+    q: 'You upgrade a cluster to 1.24. What happens to the images you built with Docker and pushed to a registry?',
+    a: 'They run as is — they use the OCI format',
+    no: ['They run as is — dockershim stays around', 'Rebuild them — containerd uses another format', 'They fail to pull — registry auth changes'],
+    why: 'Docker images use the OCI image format, so containerd pulls and runs them as they are. What 1.24 removed was dockershim inside kubelet.',
+    at: 'images built with Docker run as they are',
+  },
+  {
+    q: 'On a node in a 1.24 cluster, you want to see the Pod\'s containers and logs. Which tool asks in the same language kubelet uses?',
+    a: 'crictl',
+    no: ['ctr', 'nerdctl', 'docker'],
+    why: 'crictl sends the same requests as kubelet to the CRI socket. ctr and nerdctl use containerd\'s own API, and docker asks dockerd.',
+    at: 'pick a tool by who it talks to',
+  },
+]} />
+
+## Commands used in the lab
+
+Here are the commands from the lab, with what each one shows. `<…>` marks values you fill in. RKE2 keeps its tools in `/var/lib/rancher/rke2/bin` and puts the socket somewhere nonstandard, so I set an environment variable first.
+
+```bash title="Asking over CRI (crictl)"
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/k3s/containerd/containerd.sock
+
+crictl version                                   # runtime name, version, CRI version
+crictl pods --namespace <ns> --name <pod> -q      # print only the sandbox ID (-q)
+crictl ps --pod <sandbox id> --name <container> -q  # container ID inside that sandbox
+crictl inspectp <sandbox id>                     # sandbox details, including the netns path
+```
+
+```bash title="Looking at containerd and runc"
+# containerd's own API. On RKE2 you have to pass the socket with --address
+ctr --address /run/k3s/containerd/containerd.sock namespaces ls
+ctr --address /run/k3s/containerd/containerd.sock -n k8s.io containers ls
+
+# Task directory = OCI bundle: config.json, rootfs, and the process number (init.pid)
+ls /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/<id>
+
+findmnt -no FSTYPE <bundle>/rootfs               # what rootfs is mounted as
+findmnt -f -no SOURCE,FSTYPE /var/run/netns/<name>  # is the netns file pinned as nsfs; -f prints the first match
+```
+
+```bash title="Looking at processes and namespaces"
+ps -o pid,ppid,comm -p <pid>,<pid>               # each process's parent (PPID)
+pgrep -x runc || echo "no runc process"          # processes named exactly runc (-x)
+readlink /proc/<pid>/ns/net                      # that process's netns number
+```
+
+## Lab environment and limits
+
+I ran the lab on a single-node RKE2 v1.28.2 cluster on the lab server (Rocky Linux 8.10, kernel 4.18, x86_64, cgroup v1). containerd was v1.7.3-k3s1 bundled with RKE2, runc was 1.1.8, the shim was `containerd-shim-runc-v2`, the cgroup driver was systemd, and the CNI was Canal (Calico plus Flannel), which shows up as the Calico plugin in the containerd log. The Pod held a single `docker.io/library/nginx:1.27-alpine` container, and since the image was on the node I started it with `imagePullPolicy: Never`. The server has no display, so I recorded the commands and output as they were and rendered them as screenshots.
+
+| What I checked | What it shows | What it doesn't |
+| --- | --- | --- |
+| config.json and process parents | Bundle layout, how namespaces are joined, one shim per Pod | Differences in containerd 2.x or other runtimes (CRI-O) |
+| containerd log | Order of CRI calls and the timing of this one run | Timing when an image has to be pulled |
+| Shim source and docs | Why containers survive a containerd restart | Behavior on an actual restart. It's a shared node, so I didn't restart it |
+
+These are all the helper scripts that appear in the screenshots.
+
+```bash title="/tmp/jd-k13/env.sh · environment read before each command"
+export PATH=$PATH:/var/lib/rancher/rke2/bin:/tmp/jd-k13/bin
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/k3s/containerd/containerd.sock
+cd /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io
+P=$(crictl pods --namespace jd-k13 --name web -q)   # sandbox (pause) ID
+C=$(crictl ps --pod $P --name nginx -q)             # nginx container ID
+```
+
+```python title="/tmp/jd-k13/bin/spec · prints only the config.json fields this post looks at"
+#!/usr/bin/python3
+import json, sys
+d = json.load(open(sys.argv[1]))
+for k in sys.argv[2:]:
+    if k == 'args':
+        print('process.args ', ' '.join(d['process']['args']))
+    elif k == 'root':
+        print('root.path    ', d['root']['path'])
+    elif k == 'cgroup':
+        print('cgroupsPath  ', d['linux']['cgroupsPath'].split(':')[0])
+        print('cpu          ', json.dumps(d['linux']['resources'].get('cpu', {})))
+    elif k == 'ns':
+        for n in d['linux']['namespaces']:
+            print('ns %-8s' % n['type'], n.get('path', '(new)'))
+```
+
+```bash title="/tmp/jd-k13/bin/crilog · picks this Pod's CRI calls out of the containerd log"
+#!/bin/bash
+LOG=/var/lib/rancher/rke2/agent/containerd/containerd.log
+grep -E 'msg="(RunPodSandbox|PullImage|CreateContainer|StartContainer)|Calico CNI using IPs' $LOG |
+grep -E "$1|$2|$3" |
+awk '{ match($0, /[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]/); t = substr($0, RSTART, 12)
+       if (match($0, /using IPs: \[[^]]*\]/)) { print t, "  CNI", substr($0, RSTART + 11, RLENGTH - 11); next }
+       match($0, /msg="[A-Za-z]+/); print t, substr($0, RSTART + 5, RLENGTH - 5), (/returns/ ? "returns" : "called") }'
+```
+
+## Wrap-up
+
+| Layer | What it does | Where to look on a node |
+| --- | --- | --- |
+| kubelet | Asks for its node's Pods over CRI | Socket address in kubelet's flags |
+| containerd | Images, snapshots, container records | `ctr -n k8s.io`, [overlayfs post](/en/37) |
+| containerd-shim | Container's parent, I/O and exit codes | `ps -o ppid` |
+| runc | Builds a process from config.json and exits | `config.json` in the task directory |
+| Kernel | Namespaces, cgroups, overlayfs | [/35](/en/35), [/36](/en/36), [/37](/en/37) |
+
+What I learned while writing this was where pause actually sits. I'd only known "pause holds the netns," but containerd pins the netns to a file, pause is a placeholder that stays inside it, and the app containers join through pause's `/proc` path. The next post goes inside the containerd box in this picture and follows an image from the registry to layers on the node through the OCI image format.
+
+[^restart]: From the systemd configuration notes in containerd's docs (`docs/ops.md`). The lab node is shared, so I didn't actually restart containerd.
+
+## References
+
+- [CRI API · api.proto (release-1.28)](https://github.com/kubernetes/cri-api/blob/release-1.28/pkg/apis/runtime/v1/api.proto)
+- [Kubernetes docs · Container Runtime Interface](https://kubernetes.io/docs/concepts/architecture/cri/)
+- [OCI Runtime Specification · Filesystem Bundle](https://github.com/opencontainers/runtime-spec/blob/main/bundle.md)
+- [containerd v1.7.3 · runtime v2 (shim) README](https://github.com/containerd/containerd/blob/v1.7.3/runtime/v2/README.md)
+- [containerd v1.7.3 · docs/ops.md (KillMode)](https://github.com/containerd/containerd/blob/v1.7.3/docs/ops.md)
+- [containerd v1.7.3 · pkg/cri/server/sandbox_run.go](https://github.com/containerd/containerd/blob/v1.7.3/pkg/cri/server/sandbox_run.go)
+- [runc v1.1.8 · man/runc-create.8.md · runc-start.8.md](https://github.com/opencontainers/runc/blob/v1.1.8/man/runc-create.8.md)
+- [runc v1.1.8 · libcontainer/standard_init_linux.go (waits on the exec fifo, then execve)](https://github.com/opencontainers/runc/blob/v1.1.8/libcontainer/standard_init_linux.go)
+- [containerd v1.7.3 · runtime/v2/shim/shim.go (subreaper)](https://github.com/containerd/containerd/blob/v1.7.3/runtime/v2/shim/shim.go)
+- [Kubernetes blog · Dockershim: The Historical Context (May 3, 2022)](https://kubernetes.io/blog/2022/05/03/dockershim-historical-context/)
