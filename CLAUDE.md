@@ -37,7 +37,7 @@ Done when every post in the commit shows `★ 지정한 표지` in the list, or 
 
 ## Blog skills
 
-The writing rules and checks live in local skills, not in this repo: `blog-post` (the entry point: new post, retrofit, or single fix; rules, shared scripts, checks), `blog-figures` (figures: what to draw, how to draw, figure checks), and `blog-quiz` (quizzes). The originals are in `.claude/skills/`, and `.agents/skills/` links to them. `.claude/skills/README.md` lists each skill's scope and its scripts, and keeps the improvement log. The skills folder has its own local git with no remote. Commit skill changes there, never in this repo.
+The writing rules and checks live in local skills, not in this repo: `blog-post` (the entry point: new post, retrofit, or single fix; rules, shared scripts, checks), `blog-figures` (figures: what to draw, how to draw, figure checks), and `blog-quiz` (quizzes). `.claude/skills/<name>` links to a separate private skills repo, and `.agents/skills/` links on to those. `.claude/skills/README.md` (that repo's README) lists each skill's scope and its scripts, and keeps the improvement log. Commit skill changes in the skills repo (follow the symlink), never in this repo.
 
 When a problem or a user request comes up while writing, sort it before moving on. Fix the post, then improve the skill so it doesn't happen again:
 

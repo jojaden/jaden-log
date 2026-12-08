@@ -2,6 +2,7 @@
 title: "Linux namespaces and container PID 1 — PID 1 inside, 3756479 on the node"
 description: "In the last post the slowest step in starting a pod was the sandbox, and I waved off what happens inside it as an isolated space. So this time I left Kubernetes out and built that isolation piece by piece with plain Linux commands."
 pubDate: 2026-11-24T15:00:00+09:00
+updatedDate: 2026-12-08T10:00:00+09:00
 category: "CS"
 subcategory: "기본기"
 tags: ["namespace", "PID 1", "unshare", "nsenter", "containers"]
@@ -447,7 +448,7 @@ Entering another process's namespaces needs root (strictly, `CAP_SYS_ADMIN`). It
 
 ## Kubernetes pods share some namespaces
 
-In Kubernetes, the kubelet asks containerd, which uses runc, to do what we just did by hand. A pod also has the pause container, which I called the sandbox in the last post, so I compared the two on the node.
+In Kubernetes, the kubelet asks containerd, which uses runc, to do what we just did by hand. A pod also has the pause container, which sits inside the sandbox from the last post, so I compared the two on the node.
 
 <Lab title="pause and nginx shared net, ipc, and uts but had their own pid and mnt">
 <Shot src="/img/35/pod.webp" w={1720} h={905} phone={{ src: '/img/35/pod-phone.webp', w: 1170, h: 1632 }} name="lab-node:/tmp/jd-l1" alt="pause (3756450) and nginx (3756479) share the parent containerd-shim 3756421. net 4026532506, ipc 4026532655, and uts 4026532587 match, while pid is 4026532656 vs 4026532658 and mnt is 4026532585 vs 4026532657. lsns shows six processes in this net namespace, NSFS /run/netns/cni-6fbba02d-..., and /pause as the representative process, and findmnt shows an nsfs mount at the same path" />
