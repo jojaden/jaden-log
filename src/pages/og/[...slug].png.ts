@@ -1,10 +1,10 @@
 // 링크 미리보기 그림(og:image) — 빌드 때 글마다 1200×630 PNG 를 만든다 (/og/30.png, /og/en/30.png, 사이트 기본 /og/site.png)
-// satori 가 글자를 도형으로 바꿔 SVG 를 만들고 resvg 가 PNG 로 굽는다. 글꼴은 사이트가 쓰는 Pretendard 를 빌드 때 한 번 받아 둔다
+// satori 가 글자를 도형으로 바꿔 SVG 를 만들고 resvg 가 PNG 로 굽는다. 글꼴은 설치된 Pretendard 패키지에서 읽는다
 import type { APIRoute } from 'astro';
 import satori from 'satori';
 import { Resvg } from '@resvg/resvg-js';
 import sharp from 'sharp';
-import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { getBuildablePosts, splitTitle, formatDate, type Post } from '../../lib/posts';
 import { catOf, subLabel, siteText, SITE } from '../../lib/site';
 import { LANGS, type Lang } from '../../lib/i18n';
@@ -19,24 +19,8 @@ export async function getStaticPaths() {
   ];
 }
 
-// 글꼴 — 로컬에서는 node_modules/.cache 에 두고 다시 받지 않는다. 받지 못하면 세 번까지 다시 시도한 뒤 빌드를 멈춘다
-const FONT_URL = 'https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/public/static/Pretendard-{w}.otf';
-const CACHE = 'node_modules/.cache/jd-og';
-async function font(weight: 'Bold' | 'SemiBold') {
-  const file = `${CACHE}/Pretendard-${weight}.otf`;
-  if (existsSync(file)) return readFileSync(file);
-  for (let i = 0; ; i++) {
-    try {
-      const r = await fetch(FONT_URL.replace('{w}', weight));
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const buf = Buffer.from(await r.arrayBuffer());
-      mkdirSync(CACHE, { recursive: true });
-      writeFileSync(file, buf);
-      return buf;
-    } catch (e) {
-      if (i >= 2) throw new Error(`OG 글꼴을 받지 못했습니다 (${weight}): ${e}`);
-    }
-  }
+function font(weight: 'Bold' | 'SemiBold') {
+  return readFileSync(`node_modules/pretendard/dist/public/static/Pretendard-${weight}.otf`);
 }
 let assets: Promise<{ fonts: { name: string; data: Buffer; weight: 600 | 700 }[]; avatar: string }> | undefined;
 const load = () =>
