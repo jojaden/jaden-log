@@ -2,6 +2,7 @@
 title: "Linux overlayfs · pivot_root — 레이어 8장이 컨테이너 /가 되기까지"
 description: "지난 두 편은 컨테이너가 무엇을 보는지와 얼마나 쓰는지였고, 이번에는 컨테이너의 /가 어디서 오는지다. nginx 파드의 /는 노드에 풀어 둔 레이어 디렉터리 8개를 overlayfs로 겹친 마운트 하나였다."
 pubDate: 2026-11-30T15:00:00+09:00
+updatedDate: 2026-12-17T15:00:00+09:00
 category: "CS"
 subcategory: "기본기"
 tags: ["overlayfs", "pivot_root", "container image", "copy-up", "whiteout"]
@@ -494,7 +495,7 @@ chroot(2) 매뉴얼도 이 함정을 적어 두었다. chroot는 작업 디렉�
 </svg>
 </Figure>
 
-kubelet이 CRI로 컨테이너를 만들라고 하면 containerd의 snapshotter가 이 디렉터리들로 overlay 마운트를 준비하고, runc가 앞 절에서 본 순서로 pivot_root한다. 파드에 strace를 건 것은 아니고, 같은 runc 1.1.8을 손으로 만든 번들에 돌려 본 결과다. kubelet·CRI·containerd·runc 사이를 오가는 길은 쿠버네티스 구조 시리즈의 「파드가 뜨기까지」 편에서, 레이어를 줄이는 이미지 빌드는 「이미지 레이어: OCI · overlayfs」 편에서 따로 다룰 생각이다.
+kubelet이 CRI로 컨테이너를 만들라고 하면 containerd의 snapshotter가 이 디렉터리들로 overlay 마운트를 준비하고, runc가 앞 절에서 본 순서로 pivot_root한다. 파드에 strace를 건 것은 아니고, 같은 runc 1.1.8을 손으로 만든 번들에 돌려 본 결과다. kubelet·CRI·containerd·runc 사이를 오가는 길은 [CRI · containerd · runc 편](/38)에, 레이어가 레지스트리에서 노드로 오는 길과 이미지 빌드는 [OCI 이미지 편](/39)에 따로 정리했다.
 
 <Lab title="web1이 쓴 파일은 web1의 upper에만 있었다">
 <Shot src="/img/37/k8s-write.webp" w={1720} h={709} phone={{ src: '/img/37/k8s-write-phone.webp', w: 1170, h: 1122 }} name="lab-node:/tmp/jd-l3" alt="kubectl exec web1으로 /tmp/hi.txt를 쓴 뒤 스냅샷 2231/fs의 파일은 ./etc/resolv.conf, ./etc/nginx/conf.d/default.conf, ./run/nginx.pid, ./tmp/hi.txt다. web2의 /tmp는 비어 있다. web1을 지우고 5초 뒤 ls는 2231에 대해 No such file or directory를 찍었다" />

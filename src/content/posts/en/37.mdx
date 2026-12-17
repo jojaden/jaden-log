@@ -2,6 +2,7 @@
 title: "Linux overlayfs and pivot_root — how eight image layers become a container's /"
 description: "The last two posts covered what a container sees and how much it can use. This one is about where its / comes from."
 pubDate: 2026-11-30T15:00:00+09:00
+updatedDate: 2026-12-17T15:00:00+09:00
 category: "CS"
 subcategory: "기본기"
 tags: ["overlayfs", "pivot_root", "container image", "copy-up", "whiteout"]
@@ -494,7 +495,7 @@ The eight image layers became snapshot directories 2135 through 2142. The two po
 </svg>
 </Figure>
 
-When kubelet asks containerd over CRI for a container, containerd's snapshotter prepares an overlay mount from these directories, and runc pivots into it in the order from the previous section. I didn't strace the pod itself; this is the same runc 1.1.8 run on a hand-made bundle. The path between kubelet, CRI, containerd, and runc gets its own post ("How a Pod starts") in the Kubernetes architecture series, and so does building smaller images ("Image layers: OCI and overlayfs").
+When kubelet asks containerd over CRI for a container, containerd's snapshotter prepares an overlay mount from these directories, and runc pivots into it in the order from the previous section. I didn't strace the pod itself; this is the same runc 1.1.8 run on a hand-made bundle. The path between kubelet, CRI, containerd, and runc is in the [CRI, containerd, and runc post](/en/38), and how layers get from a registry to the node, along with image builds, is in the [OCI images post](/en/39).
 
 <Lab title="The file web1 wrote was only in web1's upper">
 <Shot src="/img/37/k8s-write.webp" w={1720} h={709} phone={{ src: '/img/37/k8s-write-phone.webp', w: 1170, h: 1122 }} name="lab-node:/tmp/jd-l3" alt="After kubectl exec web1 wrote /tmp/hi.txt, the files in snapshot 2231/fs are ./etc/resolv.conf, ./etc/nginx/conf.d/default.conf, ./run/nginx.pid, and ./tmp/hi.txt. /tmp in web2 is empty. Five seconds after deleting web1, ls reported No such file or directory for 2231" />
