@@ -1,0 +1,571 @@
+---
+title: "Kubernetes OCI images and digests — a tag is only a label"
+description: "crictl images shows two hashes for one image. I followed nginx from the registry to a node snapshot to see what an OCI image is made of."
+pubDate: 2026-12-17T15:00:00+09:00
+category: "Infra"
+subcategory: "Kubernetes"
+tags: ["OCI image", "digest", "image index", "containerd", "multi-stage build"]
+---
+
+<Lead>
+The [last post](/en/38) covered the side that creates containers; this time I opened up their raw material, the image. On the lab node, `crictl images --digests` shows nginx:1.27-alpine with DIGEST `65645c7bb6a06` and IMAGE ID `6769dc3a703c7`, two different sha256 hashes. The short answer is that an image is a set of files (index, manifest, config, layers) linked by each other's digests; DIGEST hashes the top file the tag points to, and IMAGE ID hashes the config.
+</Lead>
+
+<Note title="Who this is for">
+For readers who have written `image: nginx:1.27-alpine` without looking behind the name. Layer stacking is in the [overlayfs post](/en/37) and containerd's part in the [CRI post](/en/38); this one starts in the registry.
+</Note>
+
+<Quiz id="pre" pre variants={[
+  {
+    q: 'A node has nginx:1.27-alpine (8 layers, about 21 MB compressed). It now pulls nginx:1.27.5-alpine-otel (about 34 MB), which adds one layer on top of the same 8. Roughly how much comes over the network?',
+    a: 'About 13 MB — the top layer and three JSON files',
+    no: ['About 34 MB — all 9 layers come down', 'About 21 MB — the bottom 8 layers again', '0 B — the nginx repository is already there'],
+    why: 'The node recognizes layers by digest. The bottom 8 had the same digests, so containerd reused what was in its content store and fetched only the top layer (13,299,789 bytes) plus the index, manifest, and config.',
+    at: 'What came over the network was one layer and three JSON files',
+  },
+]} />
+
+## An image is three kinds of files
+
+An image in a registry is not a single file. The OCI (Open Container Initiative) image spec splits it into three kinds of files, and following nginx:1.27-alpine, one tag leads to eleven files.
+
+<Figure cover caption="The tag points to a single index, and below it each file links to the next by writing down its digest">
+<svg width="640" height="560" style="height:560px" role="img" aria-label="The nginx:1.27-alpine tag points to an image index, the index to per-platform manifests, and the linux/amd64 manifest (2495 bytes) to a config (10785 bytes) and eight layers by digest. Layer 0 is the base and the largest layer is 15.5 MB" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">One tag pulls in eleven files</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">nginx:1.27-alpine, linux/amd64 · measured sizes</text>
+  <g class="fx-in" style="--d:0.10s"><svg x="2%" y="58" width="52%" height="36" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="23.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nginx:1.27-alpine</text></svg></g>
+  <g class="fx-in" style="--d:0.25s"><line x1="10%" y1="94" x2="10%" y2="122" stroke="#86868B" stroke-width="1.4"/><svg x="10%" y="121" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="14%" y="116" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">index 65645c7bb6a0</text></g>
+  <g class="fx-in" style="--d:0.40s"><svg x="2%" y="130" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700">image index</text><text x="95%" y="23" text-anchor="end" fill="#A1A1A6" font-size="13">16 entries</text><text x="14" y="44" fill="#A1A1A6" font-size="13">one manifest per platform</text></svg></g>
+  <g class="fx-in" style="--d:0.55s"><line x1="10%" y1="186" x2="10%" y2="214" stroke="#30D158" stroke-width="1.4"/><svg x="10%" y="213" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="14%" y="208" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">linux/amd64 → 62223d644fa2</text></g>
+  <g class="fx-in" style="--d:0.70s"><svg x="2%" y="222" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="14" y="23" fill="#30D158" font-size="15" font-weight="700">manifest</text><text x="95%" y="23" text-anchor="end" fill="#A1A1A6" font-size="13">2,495 B</text><text x="14" y="44" fill="#A1A1A6" font-size="13">points to 1 config and 8 layers by digest</text></svg></g>
+  <g class="fx-in" style="--d:0.85s"><line x1="20%" y1="278" x2="20%" y2="304" stroke="#86868B" stroke-width="1.4"/><svg x="20%" y="303" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><line x1="70%" y1="278" x2="70%" y2="304" stroke="#86868B" stroke-width="1.4"/><svg x="70%" y="303" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><svg x="2%" y="312" width="36%" height="236" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700">config</text><text x="14" y="44" fill="#A1A1A6" font-size="13">10,785 B</text><text x="14" y="76" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">Entrypoint</text><text x="14" y="96" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">Cmd · Env</text><text x="14" y="126" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">diff_ids × 8</text></svg></g>
+  <g class="fx-in" style="--d:1.42s"><svg x="42%" y="522" width="56%" height="26" overflow="visible"><rect width="100%" height="100%" rx="5" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">0 base</text><text x="95%" y="18" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">3.6 MB</text></svg></g>
+  <g class="fx-in" style="--d:1.36s"><svg x="42%" y="492" width="56%" height="26" overflow="visible"><rect width="100%" height="100%" rx="5" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1</text><text x="95%" y="18" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.8 MB</text></svg></g>
+  <g class="fx-in" style="--d:1.30s"><svg x="42%" y="462" width="56%" height="26" overflow="visible"><rect width="100%" height="100%" rx="5" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2</text><text x="95%" y="18" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">629 B</text></svg></g>
+  <g class="fx-in" style="--d:1.24s"><svg x="42%" y="432" width="56%" height="26" overflow="visible"><rect width="100%" height="100%" rx="5" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">3</text><text x="95%" y="18" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">955 B</text></svg></g>
+  <g class="fx-in" style="--d:1.18s"><svg x="42%" y="402" width="56%" height="26" overflow="visible"><rect width="100%" height="100%" rx="5" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">4</text><text x="95%" y="18" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">402 B</text></svg></g>
+  <g class="fx-in" style="--d:1.12s"><svg x="42%" y="372" width="56%" height="26" overflow="visible"><rect width="100%" height="100%" rx="5" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">5</text><text x="95%" y="18" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.2 KB</text></svg></g>
+  <g class="fx-in" style="--d:1.06s"><svg x="42%" y="342" width="56%" height="26" overflow="visible"><rect width="100%" height="100%" rx="5" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">6</text><text x="95%" y="18" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.4 KB</text></svg></g>
+  <g class="fx-in" style="--d:1.00s"><svg x="42%" y="312" width="56%" height="26" overflow="visible"><rect width="100%" height="100%" rx="5" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">7</text><text x="95%" y="18" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">15.5 MB</text></svg></g>
+</svg>
+</Figure>
+
+- A **manifest** is a JSON list of the config and layers that make up the image.
+- A **config** is JSON with the command to run (Entrypoint, Cmd), environment variables, and the hashes of the unpacked layers (diff_ids).
+- A **layer** is a tar, usually gzipped, of what changed in the filesystem. Entry 0 in the manifest's layers array is the base, and the rest stack on top in order.
+
+Images built for several CPU architectures add an image index, a list of per-platform manifests.
+
+Files point at each other with descriptors, three-field JSON objects (mediaType, digest, size), like the manifest's config field.
+
+```json title="The config field of the linux/amd64 manifest"
+"config": {
+  "mediaType": "application/vnd.oci.image.config.v1+json",
+  "digest": "sha256:6769dc3a703c719c1d2756bda113659be28ae16cf0da58dd5fd823d6b9a050ea",
+  "size": 10785
+}
+```
+
+The size says how much to expect, and content of the wrong length isn't trusted. containerd's content store ([last post](/en/38)) keeps these files as received, named by digest.
+
+## A digest is the sha256 of the content
+
+<Figure caption="When a layer digest changes, the manifest that lists it changes, and then the index that lists the manifest">
+<svg width="640" height="330" style="height:330px" role="img" aria-label="Left: real nginx:1.27-alpine digests, index 65645c7bb6a0, manifest 62223d644fa2, layer 7 39c2ddfd6010. Right: a worked example with one byte of layer 7 changed. The layer digest changes, so the manifest that lists it changes, and so does the index that lists the manifest" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">One byte changes every digest above</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">left: measured · right: worked example, layer 7 edited</text>
+<text x="2%" y="66" fill="#A1A1A6" font-size="13" font-weight="700">Now</text>
+<text x="52%" y="66" fill="#FF8A80" font-size="13" font-weight="700">One byte in layer 7</text>
+  <svg x="2%" y="76" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700">index</text><text x="14" y="44" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">65645c7bb6a0</text></svg>
+  <svg x="2%" y="170" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700">manifest</text><text x="14" y="44" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">62223d644fa2</text></svg>
+  <svg x="2%" y="264" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700">layer 7</text><text x="14" y="44" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">39c2ddfd6010</text></svg>
+  <g class="fx-in" style="--d:0.30s"><svg x="52%" y="264" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="14" y="23" fill="#FF8A80" font-size="15" font-weight="700">layer 7</text><text x="14" y="44" fill="#FF8A80" font-size="13">new digest</text></svg></g>
+  <g class="fx-in" style="--d:0.75s"><svg x="52%" y="170" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="14" y="23" fill="#FF8A80" font-size="15" font-weight="700">manifest</text><text x="14" y="44" fill="#FF8A80" font-size="13">new digest</text></svg></g>
+  <g class="fx-in" style="--d:1.20s"><svg x="52%" y="76" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="14" y="23" fill="#FF8A80" font-size="15" font-weight="700">index</text><text x="14" y="44" fill="#FF8A80" font-size="13">new digest</text></svg></g>
+<line x1="12%" y1="264" x2="12%" y2="230" stroke="#86868B" stroke-width="1.4"/><svg x="12%" y="224" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#86868B"/></svg>
+<line x1="12%" y1="170" x2="12%" y2="136" stroke="#86868B" stroke-width="1.4"/><svg x="12%" y="130" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.55s"><line x1="62%" y1="264" x2="62%" y2="230" stroke="#FF8A80" stroke-width="1.4"/><svg x="62%" y="224" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#FF8A80"/></svg><text x="64%" y="249.0" fill="#FF8A80" font-size="13">list changes</text></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="62%" y1="170" x2="62%" y2="136" stroke="#FF8A80" stroke-width="1.4"/><svg x="62%" y="130" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#FF8A80"/></svg><text x="64%" y="155.0" fill="#FF8A80" font-size="13">list changes</text></g>
+</svg>
+</Figure>
+
+A digest is the 64-character `sha256:` hash of the content, used as its name, so the same content has the same name anywhere and a receiver checks a download by hashing it again. The naming carries upward: the manifest lists layer digests, and the index lists manifest digests. So editing one byte in a layer changes the manifest and index digests too, as the figure shows.
+
+That's why pinning one index digest pins everything below it. The config lists diff_ids, so it changes with the layer too, while layer 0 lists nothing above it, so editing layer 7 leaves it alone.
+
+<Quiz id="struct" variants={[
+  {
+    q: 'When a container starts from nginx:1.27-alpine, which file in Figure 1 holds the command to run (Entrypoint and Cmd)?',
+    a: 'Config — 10,785 bytes of JSON',
+    no: ['Manifest — 2,495 bytes of JSON', 'Image index — JSON list of platforms', 'Layer 7 — a tar of 15.5 MB'],
+    why: 'Run settings live in the config. The manifest only lists the config and layers by digest, so it carries no command.',
+    at: 'the command to run (Entrypoint, Cmd), environment variables',
+  },
+  {
+    q: 'As in Figure 2, someone edits one byte of a file inside layer 7 and pushes again under the same tag. Which of these files keeps its digest?',
+    a: 'Layer 0 — it lists no digest from above',
+    no: ['Manifest — it only keeps the layer order', 'Index — it only keeps platform names and sizes', 'Config — it only keeps the run settings'],
+    why: 'Each file lists the digests of the files below it, so a new layer 7 changes the manifest and the index, and the config changes too because it lists diff_ids. Layer 0 lists nobody else, so it stays the same.',
+    at: 'editing layer 7 leaves it alone',
+  },
+]} />
+
+## A tag is a label on a digest
+
+A tag (`1.27-alpine`) is a name the registry attaches to one digest in a repository. Several tags can share a digest, and a push moves only the tag. I checked three nginx tags with HEAD requests to Docker Hub.
+
+<Figure caption="1.27-alpine and 1.27.5-alpine share a digest, and the alpine tag currently points somewhere else">
+<svg width="640" height="310" style="height:310px" role="img" aria-label="Tags 1.27-alpine and 1.27.5-alpine both point to digest 65645c7bb6a0, built 2025-04-16. The alpine tag points to 25a0ee122bb0 today and moves to the next digest on the next push" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+  <defs><marker id="tg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#86868B"/></marker></defs>
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">A tag is a label on a digest</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">Docker Hub nginx · HEAD requests on 2026-12-17</text>
+  <svg x="2%" y="66" width="38%" height="34" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="22.0" fill="#F5F5F7" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.27-alpine</text></svg>
+  <svg x="2%" y="116" width="38%" height="34" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="22.0" fill="#F5F5F7" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.27.5-alpine</text></svg>
+  <svg x="2%" y="196" width="38%" height="34" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="22.0" fill="#F5F5F7" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">alpine</text></svg>
+  <g class="fx-in" style="--d:0.15s"><svg x="56%" y="66" width="42%" height="84" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="14" y="23" fill="#30D158" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">65645c7bb6a0</text><text x="14" y="44" fill="#A1A1A6" font-size="13">built 2025-04-16</text></svg></g>
+  <g class="fx-in" style="--d:0.35s"><svg x="56%" y="186" width="42%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">25a0ee122bb0</text><text x="14" y="44" fill="#A1A1A6" font-size="13">alpine today</text></svg></g>
+  <g class="fx-in" style="--d:0.25s"><line x1="40%" y1="83" x2="56%" y2="98" stroke="#30D158" stroke-width="1.4" marker-end="url(#tg)"/><line x1="40%" y1="133" x2="56%" y2="118" stroke="#30D158" stroke-width="1.4" marker-end="url(#tg)"/></g>
+  <g class="fx-in" style="--d:0.45s"><line x1="40%" y1="213" x2="56%" y2="213" stroke="#86868B" stroke-width="1.4"/><svg x="56%" y="213" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="20%" y1="230" x2="56%" y2="276" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#tg)"/>  <svg x="56%" y="262" width="42%" height="34" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-dasharray="4 3"/><text x="10" y="22.0" fill="#86868B" font-size="13.5">next digest</text></svg><text x="2%" y="290" fill="#86868B" font-size="13">moves on the next push</text></g>
+</svg>
+</Figure>
+
+The alpine tag moves with every nginx release, so alpine pulled today and three months from now can differ. The Kubernetes docs say the same: tags can move, digests can't[^img]. Writing `nginx@sha256:65645c…` removes that worry. If you write both a tag and a digest, only the digest is used for the pull; on the lab node a nonexistent tag in front of the digest still pulled fine.
+
+The top file a tag points to turned out to be an index. So what does a node pick inside it?
+
+<Figure caption="Of the 16 index entries, a linux/amd64 node follows only the amd64 manifest">
+<svg width="640" height="400" style="height:400px" role="img" aria-label="The nginx:1.27-alpine index lists 8 platforms (arm64/v8, arm/v6, arm/v7, 386, ppc64le, riscv64, s390x, amd64) and 8 unknown/unknown attestations. A linux/amd64 node picks only the amd64 entry and fetches manifest 62223d644fa2" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">A node follows only its own platform</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">the nginx:1.27-alpine index · this node is linux/amd64</text>
+<rect x="2%" y="58" width="96%" height="236" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="5%" y="82" fill="#F5F5F7" font-size="15" font-weight="700">image index</text>
+  <svg x="5%" y="96" width="90%" height="30" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-dasharray="4 3"/><text x="10" y="20.0" fill="#86868B" font-size="13.5">unknown/unknown × 8 · attestations</text></svg>
+  <svg x="5%" y="136" width="43%" height="30" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20.0" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">arm64/v8</text></svg>
+  <svg x="52%" y="136" width="43%" height="30" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20.0" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">arm/v6</text></svg>
+  <svg x="5%" y="174" width="43%" height="30" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20.0" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">arm/v7</text></svg>
+  <svg x="52%" y="174" width="43%" height="30" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20.0" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">386</text></svg>
+  <svg x="5%" y="212" width="43%" height="30" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20.0" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ppc64le</text></svg>
+  <svg x="52%" y="212" width="43%" height="30" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20.0" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">riscv64</text></svg>
+  <svg x="5%" y="250" width="43%" height="30" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="20.0" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">s390x</text></svg>
+  <g class="fx-in" style="--d:0.20s"><svg x="52%" y="250" width="43%" height="30" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="10" y="20.0" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">amd64</text></svg></g>
+  <g class="fx-in" style="--d:0.45s"><line x1="73%" y1="280" x2="73%" y2="330" stroke="#30D158" stroke-width="1.4"/><svg x="73%" y="329" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="71%" y="316" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">picks</text></g>
+  <g class="fx-in" style="--d:0.65s"><svg x="2%" y="338" width="96%" height="56" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="14" y="23" fill="#30D158" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">manifest 62223d644fa2</text><text x="14" y="44" fill="#A1A1A6" font-size="13">the other 7 platforms are never fetched</text></svg></g>
+</svg>
+</Figure>
+
+Eight of the 16 entries are per-platform manifests, and the other eight, with unknown os and architecture, are attestations of how the image was built. containerd follows only the entry for the node's platform, so arm64 and amd64 nodes get different manifests from the same tag. Whether a node pulls at all when it already has the image (imagePullPolicy) is in the [ErrImagePull post](/en/31).
+
+<Lab title="Resolving a tag to a digest and re-hashing what came back">
+<Shot src="/img/39/registry.webp" w={1720} h={1354} phone={{ src: '/img/39/registry-phone.webp', w: 1170, h: 2622 }} name="lab-node:/tmp/jd-k14" alt="HEAD requests show that the docker-content-digest of nginx 1.27-alpine and 1.27.5-alpine both start with sha256:65645c7bb6a0661892a8, while alpine starts with sha256:25a0ee122bb000ec1286. All three have content-type application/vnd.oci.image.index.v1. Hashing the downloaded 1.27-alpine index with sha256sum gives 65645c7bb6a0 as the first 12 characters. plat.py prints linux/amd64 62223d644fa2 2495, arm/v6, arm/v7, arm64/v8, 386, ppc64le, riscv64, s390x, and unknown/unknown × 8 (attestation). Downloading the config blob sha256:6769dc3a… and hashing it also gives 6769dc3a703c. crictl pull with no-such-tag in front of the digest printed Image is up to date for sha256:6769dc3a7" />
+
+`docker-content-digest` is the digest the registry reports. The downloaded index and the config blob both hashed to their own names, and the last line pulled by digest despite a nonexistent tag (`no-such-tag`).
+</Lab>
+
+<Quiz id="tag" variants={[
+  {
+    q: 'A Deployment uses image nginx:1.27-alpine@sha256:65645c… (tag and digest). Later the 1.27-alpine tag moves to a different image. What does a new Pod pull?',
+    a: 'The old image — the pull uses only the digest',
+    no: ['The new image — the pull follows the tag first', 'Nothing — the tag and digest now disagree', 'It varies by node — whichever is cached wins'],
+    why: 'With both a tag and a digest, only the digest is used for the pull. In the lab a tag that did not exist was attached and the image still came by digest.',
+    at: 'only the digest is used for the pull',
+  },
+  {
+    q: 'A linux/arm64 node pulls the same tag whose index is shown in Figure 4. Which manifest does it follow?',
+    a: 'The arm64/v8 entry — it matches the node platform',
+    no: ['The amd64 entry — the most common platform wins', 'All 16 entries — the node chooses after download', 'An unknown entry — no platform means it runs anywhere'],
+    why: 'containerd follows the one index entry that matches the node os and architecture. The unknown/unknown entries are build attestations, not images to run.',
+    at: 'get different manifests from the same tag',
+  },
+]} />
+
+## One layer carries three hashes
+
+I opened the nginx:1.27-alpine image on the node through containerd. The DIGEST from the lead (`65645c…`) was the index digest and the IMAGE ID (`6769dc…`) was the config digest. Each layer carries three hashes.
+
+<Figure caption="The digest of the gzip that arrives, the diff_id of the unpacked tar, and the chainID computed up through the lower layers each live in a different place">
+<svg width="640" height="486" style="height:486px" role="img" aria-label="nginx:1.27-alpine layer 1. The fetched gzip blob is 1791436 bytes with digest 61ca4f733c80, listed in manifest.layers. The gunzipped tar is 4511232 bytes with diff_id d71eae0084c1, listed in config.diff_ids. Joining the lower chainID 08000c18d16d, a space and the diff_id and hashing gives chainID 7e255aea49cf, which containerd uses as the snapshot name" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">One layer carries three hashes</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">nginx:1.27-alpine layer 1 · measured</text>
+  <g class="fx-in" style="--d:0.10s"><svg x="2%" y="58" width="96%" height="74" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700">Fetched blob (gzip)</text><text x="95%" y="23" text-anchor="end" fill="#A1A1A6" font-size="13">1,791,436 B</text><text x="14" y="45" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">digest 61ca4f733c80</text><text x="14" y="65" fill="#86868B" font-size="13">listed in manifest layers</text></svg></g>
+  <g class="fx-in" style="--d:0.30s"><line x1="10%" y1="132" x2="10%" y2="162" stroke="#86868B" stroke-width="1.4"/><svg x="10%" y="161" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="14%" y="155" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">gunzip</text></g>
+  <g class="fx-in" style="--d:0.45s"><svg x="2%" y="170" width="96%" height="74" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700">Unpacked tar</text><text x="95%" y="23" text-anchor="end" fill="#A1A1A6" font-size="13">4,511,232 B</text><text x="14" y="45" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">diff_id d71eae0084c1</text><text x="14" y="65" fill="#86868B" font-size="13">listed in config diff_ids</text></svg></g>
+  <g class="fx-in" style="--d:0.65s"><line x1="10%" y1="244" x2="10%" y2="314" stroke="#30D158" stroke-width="1.4"/><svg x="10%" y="313" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="14%" y="268" fill="#A1A1A6" font-size="13">chainID below: 08000c18d16d</text><text x="14%" y="288" fill="#A1A1A6" font-size="13">+ space + diff_id</text><text x="14%" y="308" fill="#A1A1A6" font-size="13">→ sha256 of the joined string</text></g>
+  <g class="fx-in" style="--d:0.85s"><svg x="2%" y="322" width="96%" height="74" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="14" y="23" fill="#30D158" font-size="15" font-weight="700">chainID</text><text x="95%" y="23" text-anchor="end" fill="#A1A1A6" font-size="13"></text><text x="14" y="45" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">7e255aea49cf</text><text x="14" y="65" fill="#86868B" font-size="13">the containerd snapshot name</text></svg></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="10%" y1="396" x2="10%" y2="432" stroke="#86868B" stroke-width="1.4"/><svg x="10%" y="431" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="14%" y="422" fill="#86868B" font-size="13">skip unpacking if the name exists</text></g>
+  <g class="fx-in" style="--d:1.10s"><svg x="2%" y="440" width="96%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700">snapshot = one overlayfs lowerdir</text></svg></g>
+</svg>
+</Figure>
+
+- The `digest` (in manifest layers) hashes the gzip file from the registry and checks the download.
+- The `diff_id` (in config `rootfs.diff_ids`) hashes the uncompressed tar. Compress the same tar a different way and the digest changes while the diff_id stays the same.
+- The `chainID` is the sha256 of the lower chainID and this diff_id joined by a space (the bottom one equals its diff_id), naming everything stacked up to that layer.
+
+Why a chainID too? The same tar gives a different result on a different base. containerd names each snapshot (one lowerdir from the [overlayfs post](/en/37)) by its chainID, so images with the same lower layers share snapshots.
+
+<Figure caption="The bottom eight chainIDs match, so the otel image fetched and unpacked only the top layer">
+<svg width="640" height="492" style="height:492px" role="img" aria-label="nginx:1.27-alpine uses eight snapshots with chainIDs 08000c, 7e255a, 737f98, 4033c2, eb85f3, 8f43be, 018d9d, 61b1a4 for layers 0 to 7. The newly pulled nginx:1.27.5-alpine-otel uses the same eight snapshots and fetches only layer 8 (chainID d02279, 13.3 MB) to stack on top" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Only the top layer was fetched</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">same node · first 6 hex of chainID · measured</text>
+  <g class="fx-in" style="--d:0.10s"><svg x="2%" y="58" width="46%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#F5F5F7" font-size="15" font-weight="700">nginx</text><text x="14" y="44" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.27-alpine</text></svg></g>
+  <g class="fx-in" style="--d:0.20s"><svg x="52%" y="58" width="46%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="14" y="23" fill="#30D158" font-size="15" font-weight="700">nginx · new</text><text x="14" y="44" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…-alpine-otel</text></svg></g>
+  <g class="fx-in" style="--d:0.95s"><svg x="52%" y="146" width="46%" height="28" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="10" y="19.0" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">8  d02279</text><text x="95%" y="19.0" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">13.3 MB</text></svg></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="75%" y1="108" x2="75%" y2="140" stroke="#30D158" stroke-width="1.4"/><svg x="75%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="77%" y="132" fill="#30D158" font-size="13" font-weight="700">fetch</text></g>
+  <g class="fx-in" style="--d:0.35s"><line x1="25%" y1="108" x2="25%" y2="194" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="193" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg><text x="27%" y="158" fill="#86868B" font-size="13">uses</text></g>
+  <g class="fx-in" style="--d:1.10s"><line x1="75%" y1="174" x2="75%" y2="194" stroke="#30D158" stroke-width="1.4"/><svg x="75%" y="193" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="77%" y="192" fill="#30D158" font-size="13" font-weight="700">stacks on</text></g>
+  <g class="fx-in" style="--d:0.45s"><rect x="2%" y="202" width="96%" height="284" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="5%" y="226" fill="#F5F5F7" font-size="14.5" font-weight="700">8 snapshots shared by both images</text></g>
+  <g class="fx-in" style="--d:0.85s"><svg x="5%" y="448" width="90%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">0  08000c</text></svg></g>
+  <g class="fx-in" style="--d:0.80s"><svg x="5%" y="418" width="90%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1  7e255a</text></svg></g>
+  <g class="fx-in" style="--d:0.75s"><svg x="5%" y="388" width="90%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2  737f98</text></svg></g>
+  <g class="fx-in" style="--d:0.70s"><svg x="5%" y="358" width="90%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">3  4033c2</text></svg></g>
+  <g class="fx-in" style="--d:0.65s"><svg x="5%" y="328" width="90%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">4  eb85f3</text></svg></g>
+  <g class="fx-in" style="--d:0.60s"><svg x="5%" y="298" width="90%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">5  8f43be</text></svg></g>
+  <g class="fx-in" style="--d:0.55s"><svg x="5%" y="268" width="90%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">6  018d9d</text></svg></g>
+  <g class="fx-in" style="--d:0.50s"><svg x="5%" y="238" width="90%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">7  61b1a4</text></svg></g>
+</svg>
+</Figure>
+
+<Lab title="Computing all three hashes and pulling a similar image for the first time">
+<Shot src="/img/39/hashes.webp" w={1720} h={1467} phone={{ src: '/img/39/hashes-phone.webp', w: 1170, h: 2352 }} name="lab-node:/tmp/jd-k14" alt="In crictl images, nginx 1.27-alpine has DIGEST 65645c7bb6a06 and IMAGE_ID 6769dc3a703c7. hashes.py finds manifest 62223d64 and config 6769dc3a, and for layers 0 through 7 every blob and diff_id has a check mark and the snapshots for chainIDs 08000c18, 7e255aea, 737f9853, 4033c2b5, eb85f39a, 8f43be8a, 018d9d54, and 61b1a486 are all yes. Pulling nginx:1.27.5-alpine-otel shows done only for index ed26fd278bb0, manifest 28201c157e6d, layer ba223a5251f2, and config 91271e296630, with layer 8 x exists, elapsed 3.7 s total 11.0 M, done 449.4ms. A diff of hashes.py output for the two images shows only the manifest line (28201c15, config 91271e29) and a new line 8 ba223a52 eeae8aa2 d02279ce yes" />
+
+`hashes.py` hashes each blob before and after gunzip (✓ means a match) and looks up the chained chainIDs among the snapshots; all three hashes matched on all 8 layers. On the first otel pull, 8 layers were `exists`. What came over the network was one layer and three JSON files. The manifest lists it as 13,299,789 bytes; ctr's `total: 11.0 M` is off, as its source admits[^ctrd]. Layers 0 through 7 had the same chainIDs as nginx:1.27-alpine, so the diff showed only the manifest line and layer 8.
+</Lab>
+
+### What one pull fetches, in order
+
+Here is what containerd does for one pull, step by step.
+
+<Figure caption="Steps 1 and 2 are small JSON, and the large bytes move only for blobs missing from the content store">
+<svg width="640" height="412" style="height:412px" role="img" aria-label="First pull of nginx:1.27.5-alpine-otel: 1 a HEAD resolves the tag to index ed26fd278bb0, 2 a GET fetches the amd64 manifest 28201c157e6d. 3 The config and 9 layers the manifest lists are fetched together; 8 layers are already in the content store and skipped, so only the config and one layer come down. 4 Eight snapshots already exist under their chainIDs and one is unpacked. Fetch 3.7 s, unpack 0.45 s" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Manifests first, then only what is missing</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">first otel pull · order per containerd 1.7.3</text>
+  <g class="fx-in" style="--d:0.10s"><svg x="2%" y="58" width="96%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><circle cx="4.5%" cy="25" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="29.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">1</text><text x="10%" y="22" fill="#F5F5F7" font-size="14.5" font-weight="700">Resolve the tag</text><text x="10%" y="41" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">HEAD</text><text x="95%" y="41" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">index ed26fd278bb0</text></svg></g>
+  <g class="fx-in" style="--d:0.20s"><line x1="8%" y1="108" x2="8%" y2="118" stroke="#86868B" stroke-width="1.4"/><svg x="8%" y="117" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.35s"><svg x="2%" y="126" width="96%" height="50" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><circle cx="4.5%" cy="25" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="29.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">2</text><text x="10%" y="22" fill="#F5F5F7" font-size="14.5" font-weight="700">Platform manifest</text><text x="10%" y="41" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">GET</text><text x="95%" y="41" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">amd64 28201c157e6d</text></svg></g>
+  <g class="fx-in" style="--d:0.45s"><line x1="8%" y1="176" x2="8%" y2="186" stroke="#86868B" stroke-width="1.4"/><svg x="8%" y="185" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.60s"><svg x="2%" y="194" width="96%" height="84" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><circle cx="4.5%" cy="25" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="29.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">3</text><text x="10%" y="22" fill="#F5F5F7" font-size="14.5" font-weight="700">Config + 9 layers</text><text x="10%" y="41" fill="#86868B" font-size="13">fetched together · in the store?</text></svg></g>
+  <g class="fx-in" style="--d:0.75s"><svg x="10%" y="246" width="42%" height="24" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="10" y="17.0" fill="#30D158" font-size="13" font-weight="700">yes 8 → skip</text></svg></g>
+  <g class="fx-in" style="--d:0.85s"><svg x="54%" y="246" width="40%" height="24" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="17.0" fill="#F5F5F7" font-size="13">no 2 → fetch</text></svg></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="8%" y1="278" x2="8%" y2="288" stroke="#86868B" stroke-width="1.4"/><svg x="8%" y="287" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><svg x="2%" y="296" width="96%" height="84" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><circle cx="4.5%" cy="25" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="29.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">4</text><text x="10%" y="22" fill="#F5F5F7" font-size="14.5" font-weight="700">Unpack snapshots</text><text x="10%" y="41" fill="#86868B" font-size="13">chainID name already there?</text></svg></g>
+  <g class="fx-in" style="--d:1.15s"><svg x="10%" y="348" width="42%" height="24" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="10" y="17.0" fill="#30D158" font-size="13" font-weight="700">yes 8 → reuse</text></svg></g>
+  <g class="fx-in" style="--d:1.25s"><svg x="54%" y="348" width="40%" height="24" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="17.0" fill="#F5F5F7" font-size="13">no 1 → unpack</text></svg></g>
+  <g class="fx-in" style="--d:1.40s"><text x="95%" y="404" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">fetch 3.7 s · unpack 0.45 s</text></g>
+</svg>
+</Figure>
+
+The registry API (the OCI distribution spec) serves manifests by tag or digest and blobs by digest only[^dist]. containerd v1.7.3 resolves the tag with HEAD and fetches the config and layers together[^ctrd], so a layer can print before the config. The writable layer on top was in the [last post](/en/38).
+
+<Quiz id="hash" variants={[
+  {
+    q: 'The exact tar of layer 1 in Figure 5 is gzipped again at a different compression level and pushed. Which of the three hashes changes?',
+    a: 'The blob digest — it hashes the compressed bytes',
+    no: ['The diff_id — the compression is recorded in the config', 'The chainID — the name of the stacked result changes', 'All three — they all come from the same file'],
+    why: 'The digest is the hash of the gzip bytes that travel, so new compression means a new digest. The diff_id hashes the unpacked tar and stays the same, and so does the chainID built from it.',
+    at: 'Compress the same tar a different way and the digest changes while the diff_id stays the same',
+  },
+  {
+    q: 'In Figure 6, a node that has nginx:1.27-alpine pulls the otel image, which adds one layer on the same 8, for the first time. How many layers get unpacked into new snapshots?',
+    a: 'One — only layer 8 had no chainID yet',
+    no: ['Nine — every image keeps its own snapshots', 'Eight — the bottom 8 are unpacked again for otel', 'Zero — the same repository already had them all'],
+    why: 'Snapshots are named by chainID, so the bottom 8 reused the snapshots nginx:1.27-alpine already had. Only layer 8 had a new chainID and needed unpacking.',
+    at: 'Layers 0 through 7 had the same chainIDs as nginx:1.27-alpine',
+  },
+]} />
+
+## One Containerfile line becomes one layer
+
+The same rule applies to builds. Each `RUN` or `COPY` line in a Containerfile (Dockerfile) becomes one layer, and the build tool reuses last time's layer if the layer below, the command, and any `COPY` files are unchanged (the build cache). Docker's docs say that once a layer changes, every layer after it has to be rebuilt[^cache]. I built one Go server two ways, changed one line in main.go, and built again.
+
+```dockerfile title="/tmp/jd-k14/app/Containerfile.multi"
+FROM docker.io/library/golang:1.26 AS build
+WORKDIR /src
+COPY go.mod ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -o /server .
+
+FROM scratch
+COPY --from=build /server /server
+ENTRYPOINT ["/server"]
+```
+
+The single-stage build (`Containerfile.single`) runs `COPY . .` first on the same golang image, then `go mod download` and `go build`, and ships the result.
+
+<Figure caption="With COPY . . first, a source change reruns the dependency download too; copying go.mod first keeps the cache through that step">
+<svg width="640" height="488" style="height:488px" role="img" aria-label="After editing one line of main.go: the single-stage build with COPY . . first used the cache only for WORKDIR and rebuilt COPY . ., go mod download and go build. The multi-stage build that copies go.mod first reused WORKDIR, COPY go.mod and go mod download, and rebuilt only COPY . . and go build" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Rebuilt from the first changed line</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">one line of main.go edited · red lines were rebuilt</text>
+  <g class="fx-in" style="--d:0.10s"><text x="2%" y="68" fill="#F5F5F7" font-size="13.5" font-weight="700">COPY . . first (single stage)</text></g>
+  <g class="fx-in" style="--d:0.15s"><svg x="12%" y="80" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#86868B" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">FROM golang:1.26</text></svg></g>
+  <g class="fx-in" style="--d:0.27s"><svg x="12%" y="114" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#F5F5F7" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">WORKDIR /src</text></svg><text x="80%" y="132" fill="#30D158" font-size="13" font-weight="700">cache</text></g>
+  <g class="fx-in" style="--d:0.39s"><svg x="12%" y="148" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="10" y="18.0" fill="#FF8A80" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">COPY . .</text></svg><text x="80%" y="166" fill="#FF8A80" font-size="13" font-weight="700">rebuild</text></g>
+  <g class="fx-in" style="--d:0.51s"><svg x="12%" y="182" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="10" y="18.0" fill="#FF8A80" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RUN go mod download</text></svg><text x="80%" y="200" fill="#FF8A80" font-size="13" font-weight="700">rebuild</text></g>
+  <g class="fx-in" style="--d:0.63s"><svg x="12%" y="216" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="10" y="18.0" fill="#FF8A80" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RUN go build</text></svg><text x="80%" y="234" fill="#FF8A80" font-size="13" font-weight="700">rebuild</text></g>
+  <g class="fx-in" style="--d:0.44s"><line x1="6%" y1="161" x2="6%" y2="236" stroke="#FF8A80" stroke-width="2"/><svg x="6%" y="235" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg><circle cx="6%" cy="161" r="4" fill="#FF8A80"/></g>
+  <g class="fx-in" style="--d:0.80s"><text x="2%" y="268" fill="#F5F5F7" font-size="13.5" font-weight="700">go.mod first (multi-stage)</text></g>
+  <g class="fx-in" style="--d:0.85s"><svg x="12%" y="280" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#86868B" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">FROM golang:1.26 AS build</text></svg></g>
+  <g class="fx-in" style="--d:0.97s"><svg x="12%" y="314" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#F5F5F7" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">WORKDIR /src</text></svg><text x="80%" y="332" fill="#30D158" font-size="13" font-weight="700">cache</text></g>
+  <g class="fx-in" style="--d:1.09s"><svg x="12%" y="348" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#F5F5F7" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">COPY go.mod ./</text></svg><text x="80%" y="366" fill="#30D158" font-size="13" font-weight="700">cache</text></g>
+  <g class="fx-in" style="--d:1.21s"><svg x="12%" y="382" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="10" y="18.0" fill="#F5F5F7" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RUN go mod download</text></svg><text x="80%" y="400" fill="#30D158" font-size="13" font-weight="700">cache</text></g>
+  <g class="fx-in" style="--d:1.33s"><svg x="12%" y="416" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="10" y="18.0" fill="#FF8A80" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">COPY . .</text></svg><text x="80%" y="434" fill="#FF8A80" font-size="13" font-weight="700">rebuild</text></g>
+  <g class="fx-in" style="--d:1.45s"><svg x="12%" y="450" width="86%" height="26" overflow="visible"><rect width="100%" height="100%" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="10" y="18.0" fill="#FF8A80" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RUN go build</text></svg><text x="80%" y="468" fill="#FF8A80" font-size="13" font-weight="700">rebuild</text></g>
+  <g class="fx-in" style="--d:1.38s"><line x1="6%" y1="429" x2="6%" y2="470" stroke="#FF8A80" stroke-width="2"/><svg x="6%" y="469" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg><circle cx="6%" cy="429" r="4" fill="#FF8A80"/></g>
+</svg>
+</Figure>
+
+In the top build `COPY . .` comes first, so once main.go changed, that line and everything after it ran again. The bottom build copies go.mod first, so a source change still hit the cache through `go mod download`. With no dependencies the rerun was instant here, but a service with many would download them all again on every build.
+
+The size difference was even larger.
+
+<Figure caption="The single-stage build ships the 901 MB golang layers, and the multi-stage build carries over only /server">
+<svg width="640" height="340" style="height:340px" role="img" aria-label="The 996 MB single-stage image is the golang:1.26 layers (901 MB: Go toolchain, shell, apt tools) plus a 94.8 MB go build layer that includes an 87M build cache. The multi-stage image copies only /server (8.0 MB) onto an empty scratch image with COPY --from=build, giving 8.37 MB" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">Build tools stay out of the final image</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">podman images · built on golang:1.26</text>
+<text x="2%" y="68" fill="#FF8A80" font-size="13.5" font-weight="700">Single stage · 996 MB</text>
+<text x="52%" y="68" fill="#30D158" font-size="13.5" font-weight="700">Multi-stage · 8.37 MB</text>
+  <g class="fx-in" style="--d:0.10s"><svg x="2%" y="80" width="46%" height="196" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="23" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">golang:1.26</text><text x="12" y="44" fill="#A1A1A6" font-size="13">901 MB</text><text x="12" y="76" fill="#86868B" font-size="13">Go toolchain</text><text x="12" y="96" fill="#86868B" font-size="13">shell · apt tools</text></svg></g>
+  <g class="fx-in" style="--d:0.30s"><svg x="2%" y="280" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="12" y="22" fill="#FF8A80" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">RUN go build</text><text x="12" y="42" fill="#FF8A80" font-size="13">94.8 MB · cache 87M</text></svg></g>
+  <g class="fx-in" style="--d:0.60s"><svg x="52%" y="196" width="46%" height="80" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="12" y="23" fill="#86868B" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">FROM scratch</text><text x="12" y="44" fill="#86868B" font-size="13">empty image · 0 B</text></svg></g>
+  <g class="fx-in" style="--d:0.85s"><svg x="52%" y="280" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="12" y="22" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/server</text><text x="12" y="42" fill="#30D158" font-size="13">8.0 MB</text></svg></g>
+  <g class="fx-in" style="--d:0.75s"><line x1="48%" y1="307" x2="52%" y2="307" stroke="#30D158" stroke-width="1.4"/><svg x="52%" y="307" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg><text x="75%" y="186" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">COPY &#45;&#45;from=build</text></g>
+</svg>
+</Figure>
+
+The single-stage build shipped the 901 MB golang image it compiled with, plus the build cache. A multi-stage build uses `FROM` twice and takes only the first stage's output with `COPY --from=build`, so the final image is one /server file on scratch (an empty image), 8.37 MB, with no shell or package manager. A secret added and deleted during a build stays in a lower layer, as the [overlayfs post](/en/37) showed.
+
+<Lab title="Changing one line of main.go and rebuilding both ways">
+<Shot src="/img/39/build.webp" w={1720} h={1208} phone={{ src: '/img/39/build-phone.webp', w: 1170, h: 2112 }} name="lab-node:/tmp/jd-k14" alt="podman images shows localhost/jd-k14/app multi at 8.37 MB and single at 996 MB. After sed changes hello v2 to hello v3 in main.go, the single-stage build has Using cache only after STEP 2/6 WORKDIR, and COPY . ., RUN go mod download, and RUN go build run again. The multi-stage build has Using cache after WORKDIR, COPY go.mod ./, and RUN go mod download, and only COPY . . and go build run again" />
+
+Both images had been built once; then main.go went from `hello v2` to `hello v3` and both were rebuilt. The single-stage build hit the cache only for `WORKDIR`, the multi-stage build through `go mod download`.
+</Lab>
+
+<Quiz id="build" variants={[
+  {
+    q: 'The bottom Containerfile of Figure 8 runs FROM, WORKDIR, COPY go.mod, RUN go mod download, COPY . ., RUN go build. You add a dependency to go.mod and rebuild. Up to which line is the cache used?',
+    a: 'Through WORKDIR — COPY go.mod onward reruns',
+    no: ['Through go mod download — only source is copied again', 'Through COPY go.mod — only the download reruns', 'No line at all — any file change means a full rebuild'],
+    why: 'The first changed line is COPY go.mod, which brings in the new go.mod, and everything from there down is rebuilt. WORKDIR above it has the same layer below and the same command, so it comes from the cache.',
+    at: 'once a layer changes, every layer after it has to be rebuilt',
+  },
+  {
+    q: 'In Figure 9, what is the main reason the single-stage image is 996 MB?',
+    a: 'The golang layers — the compiler came along',
+    no: ['The build cache — go build left it behind', 'The binary — static linking makes it large', 'The source COPY — the whole repo went in'],
+    why: 'Of the 996 MB, 901 MB is the FROM golang:1.26 layers. The 87M build cache is in there too but is a small share, and the multi-stage build leaves the golang layers out of the final image, which is why it is 8.37 MB.',
+    at: 'shipped the 901 MB golang image it compiled with, plus the build cache',
+  },
+]} />
+
+## The kubelet deletes images that pile up on a node
+
+<Figure caption="This node is at 76%, still short of both the GC line (85%) and the eviction line (95%)">
+<svg width="640" height="336" style="height:336px" role="img" aria-label="This RKE2 node image disk is at 76%. At 85% the kubelet starts image GC and deletes down to 80%; RKE2 evicts pods below 5% free (95%). With upstream defaults the eviction line is below 15% free, i.e. 85%, the same point where GC starts" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">At 85%, delete down to 80%</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">image disk usage · kubelet config, measured</text>
+<text x="2%" y="70" fill="#F5F5F7" font-size="13.5" font-weight="700">This node (RKE2)</text>
+<rect x="4.00%" y="82" width="92%" height="30" rx="5" fill="rgba(255,255,255,.04)" stroke="rgba(255,255,255,.16)"/>
+  <g class="fx-in" style="--d:0.20s;--t:0.9s"><rect x="4.00%" y="82" width="69.92%" height="30" rx="5" fill="rgba(48,209,88,.35)"/><text x="72.92%" y="102" text-anchor="end" fill="#F5F5F7" font-size="13" font-weight="700">76%</text></g>
+  <line x1="77.60%" y1="76" x2="77.60%" y2="118" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+<line x1="82.20%" y1="76" x2="82.20%" y2="118" stroke="#FFB340" stroke-width="2"/>
+<line x1="91.40%" y1="76" x2="91.40%" y2="118" stroke="#FF8A80" stroke-width="2"/>
+<text x="82.20%" y="136" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">85 GC starts</text>
+<text x="77.60%" y="156" text-anchor="end" fill="#86868B" font-size="13">delete to 80</text>
+<text x="96%" y="176" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">95 evict</text>
+<text x="2%" y="206" fill="#F5F5F7" font-size="13.5" font-weight="700">Upstream defaults</text>
+<rect x="4.00%" y="218" width="92%" height="30" rx="5" fill="rgba(255,255,255,.04)" stroke="rgba(255,255,255,.16)"/>
+  <line x1="77.60%" y1="212" x2="77.60%" y2="254" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+<line x1="82.20%" y1="212" x2="82.20%" y2="254" stroke="#FFB340" stroke-width="2"/>
+<line x1="82.20%" y1="212" x2="82.20%" y2="254" stroke="#FF8A80" stroke-width="2"/>
+<text x="82.20%" y="272" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">85 GC starts</text>
+<text x="77.60%" y="292" text-anchor="end" fill="#86868B" font-size="13">delete to 80</text>
+<text x="96%" y="312" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">85 evict (15% free)</text>
+</svg>
+</Figure>
+
+Pulled images stay on the node disk, and the kubelet deletes them, running image GC every five minutes[^gc]. At `imageGCHighThresholdPercent` (default 85) usage or more, it deletes images no container uses, least recently used first, down to `imageGCLowThresholdPercent` (default 80). Images first seen less than `imageMinimumGCAge` (default 2 minutes) ago are skipped. If free space still drops below the eviction line, the kubelet evicts Pods.
+
+Here are the values on the lab node.
+
+<Shot src="/img/39/gc.webp" w={1720} h={497} phone={{ src: '/img/39/gc-phone.webp', w: 1170, h: 1122 }} name="lab-node:/tmp/jd-k14" alt="The kubelet process arguments include eviction-hard=imagefs.available<5%,nodefs.available<5%. configz shows imageMinimumGCAge 2m0s, imageGCHighThresholdPercent 85, imageGCLowThresholdPercent 80, and evictionHard with only imagefs.available 5% and nodefs.available 5%. df reports 76% usage for /, which holds /var/lib/rancher/rke2/agent/containerd" />
+
+RKE2 was passing `imagefs.available<5%,nodefs.available<5%` to the kubelet. Upstream defaults to `imagefs.available<15%`, the same 85% where GC starts[^ev].
+
+configz `evictionHard` held only those two values; per the Kubernetes docs, values you leave out become zero rather than defaults.
+
+<Quiz id="gc" variants={[
+  {
+    q: 'On the RKE2 node in Figure 10 (eviction at 95%), image filesystem usage reaches 88% and there are plenty of unused images. Down to what usage does the next GC delete?',
+    a: '80% — oldest-used images go first',
+    no: ['85% — just under the line where GC starts', '0% — every unused image is deleted', 'No change — Pod eviction happens first'],
+    why: 'GC starts at 85% and deletes down to imageGCLowThresholdPercent, 80%. Stopping just under the start line would cross it again soon, so there is a separate lower line, and with eviction at 95% no Pod is evicted.',
+    at: '(default 80)',
+  },
+  {
+    q: 'The RKE2 node in Figure 10 sits at 91% image disk usage, and every image is used by a running container. What happens?',
+    a: 'GC runs but nothing is evicted — eviction is at 95%',
+    no: ['Pods get evicted — usage is above the 85% GC line', 'GC stops — usage is still above the 80% low line', 'Pulls are blocked — the disk is above 90% used'],
+    why: 'RKE2 evicts at imagefs.available<5%, which is 95%. At 91% GC runs, but it cannot delete images in use, and the eviction line has not been reached.',
+    at: 'RKE2 was passing',
+  },
+]} />
+
+## Commands used in the lab
+
+These are the lab commands with what each one looks at; `<…>` marks a value you fill in. RKE2 keeps its tools and containerd socket in nonstandard places, so `env.sh` (below) sets them up first.
+
+```bash title="Asking the registry (reg.sh, read-only against Docker Hub)"
+./reg.sh head <repo> <tag>               # only the digest and mediaType the tag points to (HEAD)
+./reg.sh get <repo> <tag|digest>         # index or manifest JSON
+./reg.sh blob <repo> <digest> | sha256sum  # download a blob and check its hash matches the name
+```
+
+```bash title="Looking at images on the node"
+crictl images --digests                    # DIGEST (what the tag pointed to) and IMAGE ID (config digest)
+crictl pull <name>:<tag>@sha256:<digest>   # pull with both a tag and a digest
+$C content get <digest>                    # dump a blob from the content store as is
+$C snapshots ls                            # snapshot list; KEY is the chainID
+python3 hashes.py <image name>             # check digest, diff_id, and chainID per layer
+python3 pull.py <image name>               # keep only the final state of ctr images pull
+```
+
+```bash title="Builds and image GC"
+podman build --pull=never -t <name> -f <Containerfile> <dir> 2>&1 | grep -E 'STEP [1-6]/6|cache'
+podman images <repo>                       # image sizes
+pgrep -a kubelet | grep -o 'eviction-hard=[^ ]*'   # eviction lines passed to the kubelet
+kubectl get --raw /api/v1/nodes/<node>/proxy/configz | python3 kc.py   # current kubelet config
+```
+
+## Lab setup and limits
+
+The lab ran on a single RKE2 v1.28.2 node (Rocky Linux 8.10, kernel 4.18, x86_64) with its bundled containerd v1.7.3-k3s1 and the overlayfs snapshotter. Builds used podman 4.9.4 and the golang:1.26 image (go1.26.10) already on the server, and registry requests went to Docker Hub anonymously. The digests are from December 17, 2026 and will differ if the tags have moved.
+
+| What I checked | What it shows | What it doesn't show |
+| --- | --- | --- |
+| HEAD/GET and sha256sum | Tag → index → manifest → config; digests are content hashes | Tag handling in other registries (Harbor, etc.) |
+| Content store, snapshots | Where the three hashes live; snapshots are named by chainID | Naming in containerd 2.x or CRI-O |
+| Two podman builds | Where the cache breaks; multi-stage size | BuildKit caching (same rule per the docs, not run) |
+| kubelet configz, df | This node's GC and eviction values | Real GC or eviction (shared node, disk not filled) |
+
+These are all the helper scripts that appear on screen.
+
+```bash title="/tmp/jd-k14/env.sh · read before every command"
+export PATH=$PATH:/var/lib/rancher/rke2/bin
+export KUBECONFIG=/etc/rancher/rke2/rke2.yaml
+export GOTOOLCHAIN=local
+C="ctr -a /run/k3s/containerd/containerd.sock -n k8s.io"
+alias crictl="crictl --runtime-endpoint unix:///run/k3s/containerd/containerd.sock"
+shopt -s expand_aliases
+cd /tmp/jd-k14
+```
+
+```bash title="/tmp/jd-k14/reg.sh · read Docker Hub library images"
+#!/bin/sh
+# reg.sh <head|get|blob> <repo> <tag or digest>
+set -e
+repo=library/$2
+tok=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$repo:pull" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+acc="application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json"
+u=https://registry-1.docker.io/v2/$repo
+case $1 in
+  head) curl -sI -H "Authorization: Bearer $tok" -H "Accept: $acc" $u/manifests/$3 | grep -iE '^(content-type|docker-content-digest)' ;;
+  get)  curl -s -H "Authorization: Bearer $tok" -H "Accept: $acc" $u/manifests/$3 ;;
+  blob) curl -sL -H "Authorization: Bearer $tok" $u/blobs/$3 ;;
+esac
+```
+
+```python title="/tmp/jd-k14/hashes.py · three hashes per layer (✓ means the hash matched)"
+import sys, json, gzip, hashlib, subprocess
+C = ["ctr", "-a", "/run/k3s/containerd/containerd.sock", "-n", "k8s.io"]
+def ctr(*a): return subprocess.run(C + list(a), capture_output=True, check=True).stdout
+sha = lambda b: "sha256:" + hashlib.sha256(b).hexdigest()
+top = [l.split() for l in ctr("images", "ls").decode().splitlines() if l.split()[0] == sys.argv[1]][0][2]
+idx = json.loads(ctr("content", "get", top))
+man_d = [m["digest"] for m in idx["manifests"] if m["platform"]["architecture"] == "amd64"][0]
+man = json.loads(ctr("content", "get", man_d))
+cfg = json.loads(ctr("content", "get", man["config"]["digest"]))
+snaps = ctr("snapshots", "ls").decode()
+print(f'manifest {man_d[7:15]} config {man["config"]["digest"][7:15]}')
+print(" # blob      diff_id   chainID   snap")
+chain = None
+for i, (l, d) in enumerate(zip(man["layers"], cfg["rootfs"]["diff_ids"])):
+    blob = ctr("content", "get", l["digest"])
+    chain = d if chain is None else sha((chain + " " + d).encode())  # ChainID as defined in OCI config.md
+    ok1 = "✓" if sha(blob) == l["digest"] else "✗"
+    ok2 = "✓" if sha(gzip.decompress(blob)) == d else "✗"
+    print(f'{i:2} {l["digest"][7:15]}{ok1} {d[7:15]}{ok2} {chain[7:15]}  {"yes" if chain in snaps else "no"}')
+```
+
+```python title="/tmp/jd-k14/plat.py · platform entries and attestation count of an index"
+import sys, json
+att = 0
+for m in json.load(sys.stdin)["manifests"]:
+    p = m["platform"]
+    if p["os"] == "unknown":
+        att += 1
+        continue
+    name = f'{p["os"]}/{p["architecture"]}' + (f'/{p["variant"]}' if "variant" in p else "")
+    print(f'{name:<15} {m["digest"][7:19]}  {m["size"]}')
+print(f"unknown/unknown × {att} (attestation)")
+```
+
+```python title="/tmp/jd-k14/pull.py · final state of ctr images pull (colors and bars stripped)"
+import re, subprocess, sys
+out = subprocess.run(["ctr", "-a", "/run/k3s/containerd/containerd.sock", "-n", "k8s.io", "images", "pull",
+                      "--platform", "linux/amd64", sys.argv[1]], capture_output=True, text=True).stdout
+last, tail = {}, []
+for l in re.split(r"[\r\n]+", re.sub(r"\x1b\[[0-9;]*m", "", out)):
+    m = re.match(r"(index|manifest|config|layer)-sha256:([0-9a-f]{12})[0-9a-f]*:\s+(\w+)", l)
+    if m:
+        last[(m[1], m[2])] = m[3]
+    elif l.startswith(("elapsed", "done")):
+        tail.append(" ".join(l.split()))
+exists = [k for k, v in last.items() if k[0] == "layer" and v == "exists"]
+for (kind, d), v in last.items():
+    if (kind, d) not in exists:
+        print(f"{kind:8} {d} {v}")
+print(f"layer    {len(exists)} x exists")
+print(*[x for x in tail if x.startswith("elapsed")][-1:], sep="\n")
+print(*[x for x in tail if x.startswith("done")][-1:], sep="\n")
+```
+
+```python title="/tmp/jd-k14/kc.py · image GC and eviction values from configz"
+import sys, json
+c = json.load(sys.stdin)["kubeletconfig"]
+for k in ["imageMinimumGCAge", "imageGCHighThresholdPercent", "imageGCLowThresholdPercent", "evictionHard"]:
+    print(f"{k:28}", c.get(k))
+```
+
+## Wrapping up
+
+| File or hash | Hash of what | Where it's written |
+| --- | --- | --- |
+| index digest | JSON list of platforms | What the tag points to; DIGEST in `crictl images` |
+| manifest digest | JSON list of config and layers | The index `manifests` |
+| config digest | JSON with run settings and diff_ids | The manifest `config`; IMAGE ID in `crictl images` |
+| layer digest | The gzip file that is downloaded | The manifest `layers` |
+| diff_id | The uncompressed tar | The config `rootfs.diff_ids` |
+| chainID | Everything stacked up to that layer | The containerd snapshot name |
+
+I assumed the two hashes in `crictl images` were unrelated, but they led to the index and config digests, and each layer's digest, diff_id, and chainID had its own job. The next post goes up to etcd, where the control plane writes down its state.
+
+[^img]: [Kubernetes docs · Images](https://kubernetes.io/docs/concepts/containers/images/). It says tags can move while digests are fixed, and that when both are given, the pull uses just the digest.
+[^dist]: The Pull section of the OCI Distribution Spec. Manifests come from `/v2/<name>/manifests/<tag or digest>` and blobs from `/v2/<name>/blobs/<digest>`, and a HEAD response carries the digest in `Docker-Content-Digest`.
+[^ctrd]: containerd v1.7.3 `remotes/docker/resolver.go` (asks for the manifest with HEAD first), `Children` in `images/image.go` (a manifest's children are the config and layers), and `cmd/ctr/commands/images/pull.go` (`done:` is the unpack time, and the `total` calculation carries the comment "These calculations are actually way off").
+[^cache]: [Docker docs · Docker build cache](https://docs.docker.com/build/cache/). The lab used podman (buildah), and the screen above shows the cache breaking by the same ordering rule.
+[^gc]: The container images section of [Kubernetes docs · Garbage Collection](https://kubernetes.io/docs/concepts/architecture/garbage-collection/). Defaults are in the [KubeletConfiguration](https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/) reference.
+[^ev]: [Kubernetes docs · Node-pressure Eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/). The default hard eviction lines on Linux include `memory.available<100Mi`, `nodefs.available<10%`, and `imagefs.available<15%`.
+
+## References
+
+- [OCI Image Format Specification · manifest.md](https://github.com/opencontainers/image-spec/blob/main/manifest.md)
+- [OCI Image Format Specification · config.md (diff_ids, ChainID)](https://github.com/opencontainers/image-spec/blob/main/config.md)
+- [OCI Image Format Specification · image-index.md](https://github.com/opencontainers/image-spec/blob/main/image-index.md)
+- [OCI Image Format Specification · descriptor.md](https://github.com/opencontainers/image-spec/blob/main/descriptor.md)
+- [OCI Distribution Specification · spec.md](https://github.com/opencontainers/distribution-spec/blob/main/spec.md)
+- [containerd v1.7.3 · docs/content-flow.md](https://github.com/containerd/containerd/blob/v1.7.3/docs/content-flow.md)
+- [Kubernetes docs · Images](https://kubernetes.io/docs/concepts/containers/images/)
+- [Kubernetes docs · Garbage Collection](https://kubernetes.io/docs/concepts/architecture/garbage-collection/)
+- [Kubernetes docs · Node-pressure Eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/)
+- [Docker docs · Multi-stage builds](https://docs.docker.com/build/building/multi-stage/)
