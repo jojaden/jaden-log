@@ -68,7 +68,6 @@ export const SERIES: Series[] = [
       { label: { ko: 'etcd: quorum과 리더 선출', en: 'etcd: quorum and leader election' } },
       { id: '38', label: { ko: '컨테이너 런타임: kubelet · CRI · containerd · runc', en: 'Container runtimes: kubelet, CRI, containerd, runc' } },
       { id: '39', label: { ko: '이미지: OCI manifest · config · 레이어와 digest', en: 'Images: OCI manifests, configs, layers, and digests' } },
-      { id: '31', label: { ko: 'ErrImagePull: 이미지가 있는데 pull한다', en: 'ErrImagePull: pulling an image that is already there' } },
       { label: { ko: '쿠버네티스 늘리기: CRD · Operator · Admission Webhook', en: 'Extending Kubernetes: CRDs, Operators, admission webhooks' } },
     ],
   },
