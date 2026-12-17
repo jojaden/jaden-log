@@ -32,12 +32,17 @@ export const NAV = [
   { href: '/tag', key: 'tags' },
 ] as const;
 
+function topic(ko: string, en = ko, tags?: string[]) {
+  return { ko, en, slug: en.toLowerCase().replaceAll(' ', '-'), tags };
+}
+
 export type Category = {
   name: string;
   slug: string; // 주소용 (/category/go)
   subSlugs: Record<string, string>; // 소분류 이름 → 주소용
   desc: string;
   subs: string[];
+  topics?: Record<string, ReturnType<typeof topic>[]>;
   en: { desc: string; subs: Record<string, string> }; // 영어판 설명 · 소분류 이름
   tint: string; // 카드 타일 배경
   acc: string; // 카드 머리말 색
@@ -62,6 +67,14 @@ export const CATEGORIES: Category[] = [
     subSlugs: { Kubernetes: 'kubernetes' },
     desc: '쿠버네티스 자원 설정과 온프레미스 설치에서 만난 문제를, 원인부터 직접 따라가 본 기록',
     subs: ['Kubernetes'],
+    topics: {
+      Kubernetes: [
+        topic('리소스 관리', 'Resources', ['requests', 'limits']),
+        topic('컨트롤 플레인', 'Control plane', ['kube-apiserver', 'etcd']),
+        topic('이미지', 'Images', ['OCI image', 'imagePullPolicy']),
+        topic('컨테이너 런타임', 'Container runtime', ['containerd', 'CRI', 'runc']),
+      ],
+    },
     en: { desc: 'Problems from Kubernetes resource settings and on-premise installs, traced back to the cause', subs: { Kubernetes: 'Kubernetes' } },
     tint: 'rgba(48,209,88,.16)',
     acc: '#30D158',
@@ -72,6 +85,14 @@ export const CATEGORIES: Category[] = [
     subSlugs: { '개념 정리': 'concepts', '실전 · 트러블슈팅': 'troubleshooting' },
     desc: '슬라이스·인터페이스·context가 실제로 무엇을 들고 있는지, 그리고 실전에서 만난 타임아웃과 최적화 기록',
     subs: ['개념 정리', '실전 · 트러블슈팅'],
+    topics: {
+      '개념 정리': [
+        topic('인터페이스', 'interfaces'), topic('슬라이스', 'slices'), topic('값 복사', 'value copying'),
+        topic('에러 처리', 'error handling'), topic('context'), topic('고루틴', 'goroutines'),
+        topic('Go 런타임', 'Go runtime'), topic('GC'), topic('sync.Pool'),
+      ],
+      '실전 · 트러블슈팅': [topic('성능 최적화', 'performance'), topic('HTTP 클라이언트', 'HTTP client'), topic('타임아웃', 'timeouts')],
+    },
     en: { desc: 'What slices, interfaces, and context really hold, plus timeouts and optimizations met in production', subs: { '개념 정리': 'Concepts', '실전 · 트러블슈팅': 'Troubleshooting' } },
     tint: 'rgba(100,210,255,.16)',
     acc: '#64D2FF',
@@ -82,6 +103,10 @@ export const CATEGORIES: Category[] = [
     subSlugs: { '개념 정리': 'concepts', '실전 · 트러블슈팅': 'troubleshooting' },
     desc: '트랜잭션·락·정규화를 개념으로 정리하고, 인덱스와 다중 Pod 동시성을 실전에서 다시 보기',
     subs: ['개념 정리', '실전 · 트러블슈팅'],
+    topics: {
+      '개념 정리': [topic('트랜잭션', 'transactions'), topic('락', 'locking'), topic('정규화', 'normalization'), topic('ORM')],
+      '실전 · 트러블슈팅': [topic('동시성', 'concurrency'), topic('인덱스', 'indexes'), topic('실행계획', 'query plans')],
+    },
     en: { desc: 'Transactions, locks, and normalization as concepts, then indexes and multi-pod concurrency in practice', subs: { '개념 정리': 'Concepts', '실전 · 트러블슈팅': 'Troubleshooting' } },
     tint: 'rgba(255,159,10,.16)',
     acc: '#FFB340',
@@ -89,10 +114,15 @@ export const CATEGORIES: Category[] = [
   {
     name: 'CS',
     slug: 'cs',
-    subSlugs: { 기본기: 'fundamentals' },
-    desc: '요청 하나가 서버 안팎을 지나가는 길을 따라 CS 기본기를 다시 정리하고, Go와 쿠버네티스에서 직접 확인한 기록',
-    subs: ['기본기'],
-    en: { desc: 'CS fundamentals revisited along the path of a single request, checked against how Go and Kubernetes actually behave', subs: { 기본기: 'Fundamentals' } },
+    subSlugs: { Linux: 'linux', 네트워크: 'network', 스토리지: 'storage', 하드웨어: 'hardware' },
+    desc: '리눅스가 프로세스를 격리하는 방식부터 네트워크 연결과 파일시스템의 동작까지 직접 실험한 기록',
+    subs: ['Linux', '네트워크', '스토리지', '하드웨어'],
+    topics: {
+      Linux: [topic('namespace'), topic('cgroup')],
+      네트워크: [topic('DNS'), topic('TCP'), topic('TLS'), topic('HTTP')],
+      스토리지: [topic('overlayfs'), topic('pivot_root')],
+    },
+    en: { desc: 'Experiments with process isolation on Linux, network connections, and filesystems', subs: { Linux: 'Linux', 네트워크: 'Networking', 스토리지: 'Storage', 하드웨어: 'Hardware' } },
     tint: 'rgba(94,92,230,.18)',
     acc: '#7D7AFF',
   },

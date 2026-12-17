@@ -1,0 +1,44 @@
+---
+import ListPage from '../../../../components/ListPage.astro';
+import SubNav from '../../../../components/SubNav.astro';
+import { getPosts, countBy } from '../../../../lib/posts';
+import { CATEGORIES, catHref, subLabel } from '../../../../lib/site';
+import { LANGS, langOf, langParam, localize, ui } from '../../../../lib/i18n';
+export function getStaticPaths() {
+  return LANGS.flatMap((l) => CATEGORIES.flatMap((cat) => cat.subs.flatMap((sub) =>
+    [undefined, ...(cat.topics?.[sub] ?? [])].map((topic) => ({
+      params: { lang: langParam(l), cat: cat.slug, sub: [cat.subSlugs[sub], topic?.slug].filter(Boolean).join('/') },
+      props: { cat, sub, topic },
+    }))
+  )));
+}
+const { cat, sub, topic } = Astro.props;
+const lang = langOf(Astro.url);
+const t = ui(lang);
+const all = await getPosts(lang);
+const group = all.filter((p) => p.data.category === cat.name && p.data.subcategory === sub);
+const tags = topic && (topic.tags ?? [topic[lang]]);
+const posts = tags ? group.filter((p) => p.data.tags.some((tag) => tags.includes(tag))) : group;
+const name = subLabel(cat.name, sub, lang);
+const href = catHref(cat.name, sub, lang);
+const counts = countBy(all).sub;
+---
+<ListPage title={topic ? `${name} · ${topic[lang]}` : name} noindex={!posts.length} acc={cat.acc} eyebrow={cat.name} cardEyebrow="none" posts={posts} crumbs={[{ href: localize('/category', lang), label: t.allPosts }, { href: catHref(cat.name, undefined, lang), label: cat.name }]}>
+  <Fragment slot="after-title">
+    <SubNav cat={cat} current={sub} counts={counts} />
+    {cat.topics?.[sub] && (
+      <nav class="jd-topics-nav" aria-label={t.subNav(name)}>
+        <a href={href} aria-current={!topic ? 'page' : undefined}>{t.subAll}</a>
+        {cat.topics[sub].map((key) => (
+          <a href={`${href}/${key.slug}`} aria-current={topic?.slug === key.slug ? 'page' : undefined}>{key[lang]}</a>
+        ))}
+      </nav>
+    )}
+    {!posts.length && <p>{t.noPosts}</p>}
+  </Fragment>
+</ListPage>
+<style>
+  .jd-topics-nav { display: flex; flex-wrap: wrap; gap: 0 20px; margin-top: 12px; }
+  .jd-topics-nav a { padding: 10px 0; color: var(--jd-text-2); font-size: 15px; }
+  .jd-topics-nav a[aria-current='page'] { color: var(--jd-text); font-weight: 600; border-bottom: 2px solid var(--jd-acc); }
+</style>
