@@ -46,3 +46,19 @@ When a problem or a user request comes up while writing, sort it before moving o
 - **Automation**: something that must happen every time without being asked, such as a hook or a bundled command. Ask the user before adding it, and list candidates in the README until then.
 
 When a new rule would change posts that are already published, ask the user which posts to retrofit and in what order before touching them (2026-11-25: /36 first, then /35 → /34 → /30 → /31, one commit per post). Prefer a check over a rule when a script can catch the problem. Add each item to the top of the README improvement log (date · problem · type · where it went), then commit in the skills repo.
+
+## Deploy
+
+Pushing to `main` is the deploy. Cloudflare Workers Builds watches the repo, runs `npm run build`, then `wrangler deploy` (build settings live in the Cloudflare dashboard, not in this repo). Push only when the user asks to deploy.
+
+1. Commit on `main`. `npm run build` passes locally first.
+2. `git push origin main`.
+3. Wait for the commit's check `Workers Builds: jaden-log` to finish: `gh api repos/jojaden/jaden-log/commits/<sha>/check-runs --jq '.check_runs[] | .status + "/" + .conclusion'`.
+4. Request the changed pages on https://jaden-log.jhg7856.workers.dev with `curl`.
+
+Done when the check is `completed/success` and every changed URL answers 200 (or the 301 you meant).
+
+- **Work on `main` directly.** Branches and PRs run a different final command (`wrangler preview`), and that build fails for this Worker even when the same commit deploys fine from `main` (PR #1, 2026-12-17; likely the `VIEWS` Durable Object with no `previews` block in `wrangler.jsonc`). A red check on a branch is no sign the code is broken. When the user hands you a PR, fast-forward `main` to it and push (`git merge --ff-only`).
+- **Renamed or removed URLs** get a 301 in `public/_redirects` in the same commit. The site is registered with search engines on its `workers.dev` address.
+- **Build logs** are only in the dashboard: the local wrangler token gets 403 from the Builds API. When a build fails, reproduce it in a clean clone (`npm ci && npm run build`) and ask the user to paste the log's last lines.
+- **Deploy only through the push.** The local wrangler token can write to the production Worker, so `wrangler deploy`, `versions upload`, and `preview` would change the live site. Use `--dry-run` to check a config.
