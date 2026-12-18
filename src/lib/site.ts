@@ -91,7 +91,7 @@ export const CATEGORIES: Category[] = [
         topic('에러 처리', 'error handling'), topic('context'), topic('고루틴', 'goroutines'),
         topic('Go 런타임', 'Go runtime'), topic('GC'), topic('sync.Pool'),
       ],
-      '실전 · 트러블슈팅': [topic('성능 최적화', 'performance'), topic('HTTP 클라이언트', 'HTTP client'), topic('타임아웃', 'timeouts')],
+      '실전 · 트러블슈팅': [topic('성능 최적화', 'performance'), topic('HTTP 클라이언트', 'HTTP client'), topic('타임아웃', 'timeouts'), topic('동시성', 'concurrency')],
     },
     en: { desc: 'What slices, interfaces, and context really hold, plus timeouts and optimizations met in production', subs: { '개념 정리': 'Concepts', '실전 · 트러블슈팅': 'Troubleshooting' } },
     tint: 'rgba(100,210,255,.16)',
