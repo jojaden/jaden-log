@@ -1,0 +1,213 @@
+---
+title: "Linux veth와 netns — 파드의 eth0는 어디에 연결될까?"
+description: "두 네트워크 네임스페이스를 veth로 연결했다. veth 양 끝을 찾고 ping 한 번에 오간 네 프레임을 tcpdump로 읽어 본다."
+pubDate: 2026-12-18T20:30:00+09:00
+category: "CS"
+subcategory: "네트워크"
+tags: ["Linux", "veth", "netns", "ARP", "tcpdump"]
+---
+
+<Lead>
+[컨테이너 런타임 편](/38)에서 nginx 파드에 10.42.0.33이 붙는 순간까지 봤다. 파드를 하나 더 띄우면 그 안에도 `eth0`가 생긴다. 서버에 랜카드를 더 꽂은 적이 없는데, 두 `eth0`에서 내보낸 패킷은 각각 어디로 갈까?
+</Lead>
+
+[네임스페이스 편](/35)에서 파드 안의 프로세스들이 같은 네트워크 공간을 쓰는 이유를 살펴봤다. 이번엔 밖으로 나가 보자. 한쪽만 끊으면 어떻게 될까? 두 공간을 연결하고 한쪽을 내린 뒤 다시 복구해 보자. 그다음 파드의 `eth0`와 짝을 이루는 인터페이스를 노드에서 찾는 법까지 따라간다.
+
+<Quiz id="pre" pre variants={[{"q":"jd-a와 jd-b에 veth 한 쌍을 나눠 넣었다. 양쪽 인터페이스 번호가 모두 2일 수 있을까?","a":"있다","no":["없다"],"why":"번호는 네임스페이스마다 매긴다. 같은 숫자만 보고 같은 장치라고 판단할 수 없다.","at":"인터페이스 번호는 네임스페이스마다"}]} />
+
+## 파드가 늘어날 때마다 랜카드가 필요할까?
+
+<Figure caption="한 커널 안에서 veth로 연결한 두 공간은 물리 랜카드를 거치지 않는다">
+<svg width="640" height="432" style="height:432px" role="img" aria-labelledby="veth-ko-1-title veth-ko-1-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-ko-1-title">물리 연결과 가상 연결</title><desc id="veth-ko-1-desc">한 커널 안에서는 veth가 두 네임스페이스를 잇는다.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">두 서버를 케이블로 연결하면</text><rect x="2%" y="44" width="36%" height="108" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="20%" y="76" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Host A</text><text x="20%" y="121" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">물리 NIC</text><rect x="62%" y="44" width="36%" height="108" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="80%" y="76" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Host B</text><text x="80%" y="121" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">물리 NIC</text><line x1="38%" y1="116" x2="62%" y2="116" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="none"/><circle cx="38%" cy="116" r="4" fill="#A1A1A6"/><circle cx="62%" cy="116" r="4" fill="#A1A1A6"/><text x="50%" y="99" fill="#A1A1A6" font-size="13" font-weight="500" text-anchor="middle">케이블</text><rect x="1%" y="196" width="98%" height="224" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="228" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">서버 한 대의 리눅스 커널</text><rect x="4%" y="252" width="34%" height="100" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="21%" y="282" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-a</text><text x="21%" y="328" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">va</text><rect x="62%" y="252" width="34%" height="100" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="79%" y="282" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-b</text><text x="79%" y="328" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">vb</text><line x1="38%" y1="322" x2="62%" y2="322" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="62%" y="322" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#30D158"/></svg><text x="50%" y="305" fill="#30D158" font-size="14" font-weight="600" text-anchor="middle">veth</text><text x="50%" y="390" fill="#30D158" font-size="14" font-weight="500" text-anchor="middle">물리 NIC를 거치지 않는다</text></svg>
+</Figure>
+
+네트워크 인터페이스(network interface)는 커널이 데이터를 주고받는 통로다. 물리 랜카드(NIC)도 그중 하나다. 리눅스는 소프트웨어로도 인터페이스를 만들 수 있다. 이름이 `eth0`라는 것만으로는 그 뒤에 물리 장치가 있는지 알 수 없다.
+
+네트워크 네임스페이스(network namespace, netns)마다 인터페이스 목록과 라우팅 테이블이 따로 있다. 같은 커널을 써도 옆 공간의 인터페이스는 내 목록에 없다. 두 공간을 잇기 전에 새로 만든 `jd-a` 안에서 자기 자신에게 먼저 ping을 보내 봤다.
+
+<Lab title="lo 활성화 전후의 ping">
+<Shot src="/img/41/lo.webp" w={1720} h={198} phone={{ src: '/img/41/lo-phone.webp', w: 1170, h: 402 }} name="lo" alt="lo 활성화 전후의 ping" />
+</Lab>
+
+처음 보인 장치는 루프백 인터페이스(`lo`) 하나였다. 상태는 `DOWN`이었다. 127.0.0.1로 보낸 첫 ping은 경로가 없다는 오류로 끝났다. `ip -n jd-a link set lo up`으로 켜자 응답이 왔다. 이 주소로 보낸 데이터는 `jd-a` 안에서 돌아온다. 같은 파드의 컨테이너가 localhost로 통신할 수 있는 것도 같은 netns를 쓰기 때문이다.
+
+## 두 인터페이스의 번호가 모두 2인 이유
+
+<Figure cover caption="va에서 내보낸 프레임은 짝인 vb로 들어온다">
+<svg width="640" height="400" style="height:400px" role="img" aria-labelledby="veth-ko-2-title veth-ko-2-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-ko-2-title">veth의 두 끝</title><desc id="veth-ko-2-desc">jd-a의 va에서 보낸 프레임을 jd-b의 vb가 받으며 양쪽 장치 번호는 각각 2다.</desc><text x="50%" y="21" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">한 커널, 두 네트워크 공간</text><rect x="2%" y="44" width="46%" height="120" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="25%" y="72" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-a</text><text x="25%" y="108" fill="#F5F5F7" font-size="23" font-weight="700" text-anchor="middle">va</text><text x="25%" y="139" fill="#64D2FF" font-size="14" font-weight="500" text-anchor="middle">192.0.2.1</text><line x1="25%" y1="164" x2="25%" y2="258" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><rect x="52%" y="44" width="46%" height="120" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="75%" y="72" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-b</text><text x="75%" y="108" fill="#F5F5F7" font-size="23" font-weight="700" text-anchor="middle">vb</text><text x="75%" y="139" fill="#64D2FF" font-size="14" font-weight="500" text-anchor="middle">192.0.2.2</text><line x1="75%" y1="164" x2="75%" y2="258" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="199" fill="#30D158" font-size="13" font-weight="700" text-anchor="middle">프레임 전송</text><line x1="25%" y1="212" x2="75%" y2="212" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="75%" y="212" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#30D158"/></svg><circle cx="25%" cy="212" r="4" fill="#30D158"/><line x1="75%" y1="254" x2="25%" y2="254" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="25%" y="254" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#A1A1A6"/></svg><text x="50%" y="280" fill="#A1A1A6" font-size="13" font-weight="500" text-anchor="middle">응답</text><rect x="2%" y="304" width="96%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="25%" y="337" fill="#F5F5F7" font-size="16" font-weight="600" text-anchor="middle">2: va@if2</text><text x="75%" y="337" fill="#F5F5F7" font-size="16" font-weight="600" text-anchor="middle">2: vb@if2</text><text x="50%" y="371" fill="#64D2FF" font-size="13" font-weight="500" text-anchor="middle">각 공간에서 2번이 서로의 짝이다</text></svg>
+</Figure>
+
+가상 이더넷 장치(veth)는 한 쌍으로 생긴다. 이더넷에서 한 번에 건네는 데이터 단위가 프레임이다. 한쪽 `va`가 프레임을 내보내면 커널이 다른 쪽 `vb`에 넘긴다. 그 사이에 물리 랜카드를 거치지 않는다. 이름만 바꿔도 짝은 그대로다.
+
+```bash
+ip link add va netns jd-a type veth peer name vb netns jd-b
+```
+
+이 명령 하나로 `va`는 `jd-a`에, `vb`는 `jd-b`에 들어간다. 두 인터페이스에 각각 주소를 주고 켠 뒤 `ip -o link`로 읽었다. 글 끝의 스크립트에서 이 과정을 한 번에 재현할 수 있다.
+
+<Lab title="양쪽 모두 2번인 va와 vb">
+<Shot src="/img/41/peer.webp" w={1720} h={241} phone={{ src: '/img/41/peer-phone.webp', w: 1170, h: 702 }} name="peer" alt="양쪽 모두 2번인 va와 vb" />
+</Lab>
+
+인터페이스 번호는 네임스페이스마다 독립적으로 매긴다. 이 번호를 인터페이스 인덱스(`ifindex`)라고 한다. `2: va@if2`를 읽을 때 앞의 2는 `jd-a` 안에서 `va`의 번호다. `@if2`는 짝의 번호이고 `link-netns jd-b`는 짝이 있는 네임스페이스를 알려 준다. `jd-b`의 2번을 보니 `vb`도 `jd-a`의 2번을 가리켰다.
+
+<Quiz id="peer" variants={[{"q":"그림 2에서 va만 eth0로 이름을 바꾸고 양쪽을 켰다. 그 장치에서 내보낸 프레임은 어디로 들어올까?","a":"jd-b의 vb","no":["jd-a의 lo"],"why":"이름을 바꿔도 쌍은 유지된다. lo는 같은 공간 안에서 통신할 때 쓴다.","at":"이름만 바꿔도"},{"q":"노드와 jd-b 모두에 2번 장치가 있다. va의 출력이 @if2, link-netns jd-b라면 어디를 확인할까?","a":"jd-b의 2번","no":["노드의 2번"],"why":"@if2는 번호만 알려 준다. link-netns가 가리키는 공간에서 찾아야 한다.","at":"짝이 있는 네임스페이스"}]} />
+
+## IP 주소를 붙였는데 경로도 생겼다
+
+<Figure caption="같은 대역에 속하는 192.0.2.2로 가는 출구는 va다">
+<svg width="640" height="432" style="height:432px" role="img" aria-labelledby="veth-ko-3-title veth-ko-3-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-ko-3-title">주소에서 경로까지</title><desc id="veth-ko-3-desc">주소를 붙이고 인터페이스를 올리면 같은 대역으로 나가는 경로가 생긴다.</desc><text x="50%" y="24" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">192.0.2.2로 가는 길</text><rect x="8%" y="48" width="84%" height="84" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="78" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">va에 할당</text><text x="50%" y="110" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">192.0.2.1/24</text><line x1="28%" y1="132" x2="28%" y2="192" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="none"/><svg x="28%" y="192" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#A1A1A6"/></svg><text x="61%" y="168" fill="#64D2FF" font-size="13" font-weight="500" text-anchor="middle">경로 생성</text><rect x="8%" y="192" width="84%" height="84" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="222" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">커널이 추가한 경로</text><text x="50%" y="254" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">192.0.2.0/24 dev va</text><line x1="28%" y1="276" x2="28%" y2="336" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="none"/><svg x="28%" y="336" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#A1A1A6"/></svg><text x="61%" y="312" fill="#64D2FF" font-size="13" font-weight="500" text-anchor="middle">대역 일치</text><rect x="8%" y="336" width="84%" height="84" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#30D158"/><text x="50%" y="366" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">목적지 192.0.2.2</text><text x="50%" y="398" fill="#30D158" font-size="16" font-weight="700" text-anchor="middle">va로 직접 전송</text></svg>
+</Figure>
+
+`va`에 192.0.2.1/24를 설정했다. /24는 앞 24비트가 네트워크 부분이라는 뜻이다. 두 주소에서 앞 세 옥텟인 192.0.2가 같다. 커널은 이 설정으로 어떤 경로를 만들었을까?
+
+<Lab title="경로표와 목적지 조회 결과">
+<Shot src="/img/41/route.webp" w={1720} h={198} phone={{ src: '/img/41/route-phone.webp', w: 1170, h: 342 }} name="route" alt="경로표와 목적지 조회 결과" />
+</Lab>
+
+첫 줄은 `ip -n jd-a route`로 읽은 라우팅 테이블이다. `proto kernel`은 커널이 이 경로를 만들었다는 뜻이다. `scope link`를 보자. 192.0.2.0/24 대역은 게이트웨이를 거치지 않고 `va`로 직접 닿는다.
+
+둘째 줄은 `ip -n jd-a route get 192.0.2.2`의 결과다. 커널은 목적지에 맞는 경로를 찾아 출력 인터페이스를 고른다. 여기서는 `dev va`가 출구이고 `src 192.0.2.1`이 이 요청에 쓸 출발지 주소다. 이제 어디로 보낼지는 정해졌다.
+
+## 목적지 IP를 아는데 MAC 주소는 왜 필요할까?
+
+<Figure caption="ARP로 알아낸 vb의 MAC을 이더넷 헤더에 쓴다">
+<svg width="640" height="424" style="height:424px" role="img" aria-labelledby="veth-ko-4-title veth-ko-4-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-ko-4-title">이더넷 프레임의 주요 필드</title><desc id="veth-ko-4-desc">IPv4 패킷에 담긴 ICMP 요청을 vb의 MAC 주소로 보낸다.</desc><text x="50%" y="21" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">Echo 요청을 실은 프레임</text><rect x="1%" y="44" width="98%" height="368" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="76" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">Ethernet · IPv4 (0x0800)</text><text x="50%" y="110" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">출발지 MAC · va</text><text x="50%" y="134" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">5a:1d:9d:35:cd:f6</text><text x="50%" y="168" fill="#64D2FF" font-size="14" font-weight="600" text-anchor="middle">ARP로 알아낸 목적지 MAC · vb</text><text x="50%" y="192" fill="#64D2FF" font-size="16" font-weight="700" text-anchor="middle">ee:0d:0e:4c:fb:39</text><line x1="8%" y1="150" x2="92%" y2="150" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><line x1="8%" y1="88" x2="92%" y2="88" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><rect x="5%" y="216" width="90%" height="176" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="249" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">IPv4</text><text x="50%" y="278" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">192.0.2.1 → 192.0.2.2</text><rect x="10%" y="304" width="80%" height="64" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="343" fill="#F5F5F7" font-size="15" font-weight="600" text-anchor="middle">ICMP · Echo Request</text></svg>
+</Figure>
+
+ping이 보내는 ICMP Echo 요청은 IPv4 패킷 안에 들어간다. `va`는 이 패킷을 이더넷 프레임에 담아 보낸다. IP 헤더에는 최종 목적지 주소가, 이더넷 헤더에는 이번 링크에서 프레임을 받을 인터페이스의 MAC 주소가 들어간다. 그림은 실습에서 읽은 주소로 주요 필드만 복원했다.
+
+다음 홉은 바로 옆에 있다. 이 경로에서는 목적지인 `vb`의 MAC 주소를 찾는다. 다른 대역으로 가는 경로가 게이트웨이를 거친다면 어떨까? 그때 이 링크에서 필요한 주소는 게이트웨이의 MAC이다. 커널은 다음 홉의 IPv4 주소에 대응하는 MAC을 이웃 테이블에서 찾는다. 해당 항목이 없다면? 이때 주소 결정 프로토콜(ARP)을 써서 같은 링크의 다른 장치들에 묻는다.
+
+## 첫 ping은 네 프레임, 다음 ping은 두 프레임
+
+<Figure caption="유효한 이웃 항목이 있으면 첫 왕복이 줄어든다">
+<svg width="640" height="532" style="height:532px" role="img" aria-labelledby="veth-ko-5-title veth-ko-5-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-ko-5-title">ARP와 ICMP 순서</title><desc id="veth-ko-5-desc">주소를 묻고 답한 뒤 Echo 요청과 응답이 오간다. 간격은 소요 시간을 나타내지 않는다.</desc><text x="50%" y="20" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">첫 ping · 이웃 표가 비어 있을 때</text><rect x="2%" y="40" width="28%" height="44" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="16%" y="67" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">va · .1</text><line x1="16%" y1="84" x2="16%" y2="424" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><rect x="70%" y="40" width="28%" height="44" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="84%" y="67" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">vb · .2</text><line x1="84%" y1="84" x2="84%" y2="424" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="116" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">01   ARP</text><text x="50%" y="139" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">192.0.2.2는 누구인가?</text><line x1="16%" y1="150" x2="84%" y2="150" stroke="#64D2FF" stroke-width="1.6" stroke-dasharray="none"/><svg x="84%" y="150" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#64D2FF"/></svg><circle cx="16%" cy="150" r="4" fill="#64D2FF"/><text x="50%" y="200" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">02   ARP</text><text x="50%" y="223" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">192.0.2.2 → ee:0d:…</text><line x1="84%" y1="234" x2="16%" y2="234" stroke="#64D2FF" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="16%" y="234" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#64D2FF"/></svg><circle cx="84%" cy="234" r="4" fill="#64D2FF"/><text x="50%" y="284" fill="#F5F5F7" font-size="14" font-weight="700" text-anchor="middle">03   ICMP</text><text x="50%" y="307" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Echo request · seq 1</text><line x1="16%" y1="318" x2="84%" y2="318" stroke="#F5F5F7" stroke-width="1.6" stroke-dasharray="none"/><svg x="84%" y="318" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#F5F5F7"/></svg><circle cx="16%" cy="318" r="4" fill="#F5F5F7"/><text x="50%" y="368" fill="#F5F5F7" font-size="14" font-weight="700" text-anchor="middle">04   ICMP</text><text x="50%" y="391" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Echo reply · seq 1</text><line x1="84%" y1="402" x2="16%" y2="402" stroke="#F5F5F7" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="16%" y="402" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#F5F5F7"/></svg><circle cx="84%" cy="402" r="4" fill="#F5F5F7"/><rect x="2%" y="444" width="96%" height="76" rx="12" fill="#64D2FF" fill-opacity=".05" stroke="#64D2FF"/><text x="50%" y="475" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">이웃 정보가 유효하다면?</text><text x="50%" y="500" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">01·02를 건너뛰고 03부터 시작한다</text></svg>
+</Figure>
+
+`va`에서 tcpdump로 ARP와 ICMP만 골라 잡았다. 처음 `ip -n jd-a neigh show dev va`를 실행했을 때는 출력이 없었다. 아래 두 화면은 같은 실험에서 필요한 줄만 뽑았다.
+
+<Lab title="첫 ping에서 ARP 두 개와 ICMP 두 개">
+<Shot src="/img/41/cold.webp" w={1720} h={284} phone={{ src: '/img/41/cold-phone.webp', w: 1170, h: 642 }} name="cold" alt="첫 ping에서 ARP 두 개와 ICMP 두 개" />
+</Lab>
+
+첫 줄을 보자. who-has 요청은 이더넷 브로드캐스트로 나간다. 같은 링크에 192.0.2.2를 가진 쪽을 묻는다. 둘째 줄의 is-at 뒤에 나온 ee:0d:0e:4c:fb:39는 앞서 `vb`에서 읽은 MAC과 같다. 그제야 `va`에서 Echo 요청이 나가고 같은 id와 seq를 달고 응답이 돌아왔다.
+
+<Lab title="이웃 항목과 두 번째 ping">
+<Shot src="/img/41/warm.webp" w={1720} h={241} phone={{ src: '/img/41/warm-phone.webp', w: 1170, h: 462 }} name="warm" alt="이웃 항목과 두 번째 ping" />
+</Lab>
+
+방금 얻은 주소가 이웃 테이블에 남았다. 첫 줄의 `REACHABLE`이 그 항목의 상태다. 곧바로 보낸 두 번째 ping에서는 ARP 두 줄이 빠졌다. 캡처를 끝내는 기준도 `tcpdump -c 4`에서 `tcpdump -c 2`로 바꿨다. ping은 그대로다. 두 번 모두 `-c 1`이다.
+
+<Quiz id="arp" variants={[{"q":"그림 3처럼 192.0.2.0/24 dev va 경로가 있다. 192.0.2.2로 보낼 인터페이스를 정할 때 무엇을 조회할까?","a":"라우팅 테이블","no":["이웃 테이블"],"why":"차례가 다르다. 경로를 고른 뒤 이웃 테이블에서 다음 홉의 MAC을 찾는다.","at":"출력 인터페이스를 고른다"},{"q":"이웃 항목이 여전히 유효하다. 두 번째 ping이 생략할 수 있는 왕복은?","a":"ARP 질의와 응답","no":["ICMP 요청과 응답"],"why":"이미 얻은 주소를 재사용할 수 있다. ping으로 응답을 확인하려면 Echo 요청은 보내야 한다.","at":"이웃 테이블에 남았다"}]} />
+
+## `va`는 `UP`인데 왜 통신이 끊겼을까?
+
+<Figure caption="vb를 내리면 va는 켜진 채로 캐리어를 잃는다">
+<svg width="640" height="512" style="height:512px" role="img" aria-labelledby="veth-ko-6-title veth-ko-6-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-ko-6-title">설정과 링크 상태</title><desc id="veth-ko-6-desc">va는 켜 둔 채로 vb를 내리면 va가 신호를 잃는다.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">vb만 내리면 va는 어떻게 될까?</text><text x="24%" y="60" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">변경 전</text><rect x="2%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="76%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><line x1="46%" y1="120" x2="54%" y2="120" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><text x="50%" y="192" fill="#30D158" font-size="15" font-weight="700" text-anchor="middle">va   ·   LOWER_UP</text><text x="50%" y="216" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state UP</text><text x="24%" y="264" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">변경 후</text><rect x="2%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="344" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#FFB340"/><text x="76%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="344" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">DOWN</text><line x1="46%" y1="324" x2="54%" y2="324" stroke="#FFB340" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="396" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">va   ·   NO-CARRIER</text><text x="50%" y="420" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state DOWN</text><line x1="2%" y1="234" x2="98%" y2="234" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><line x1="50%" y1="432" x2="50%" y2="468" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="50%" y="468" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="50%" y="498" fill="#30D158" font-size="14" font-weight="700" text-anchor="middle">vb 복구 → va에 LOWER_UP</text></svg>
+</Figure>
+
+`vb`만 내렸다. `va`의 출력에는 관리자가 사용하도록 켜 둔 상태를 뜻하는 `UP`이 남았다. 드라이버가 하위 링크의 신호인 캐리어를 감지하면 표시되는 `LOWER_UP`은 사라졌다. 이때 ip 명령은 캐리어가 없다는 뜻으로 `NO-CARRIER`를 표시한다. `state DOWN`은 이 인터페이스의 현재 동작 상태다.
+
+<Lab title="캐리어 복구와 ping 응답">
+<Shot src="/img/41/restore.webp" w={1720} h={284} phone={{ src: '/img/41/restore-phone.webp', w: 1170, h: 822 }} name="restore" alt="캐리어 복구와 ping 응답" />
+</Lab>
+
+복구는 간단했다. `vb`를 다시 올리자 `va`에 `LOWER_UP`과 `state UP`이 돌아왔다. 마지막 줄에서 ping 응답까지 확인했다. `va`의 IP나 경로는 건드리지 않았다.
+
+<Quiz id="carrier" variants={[{"q":"그림 6에서 둘 다 켜져 있다가 vb에만 ip link set vb down을 실행했다. va에서 어떤 설정이 유지될까?","a":"관리 상태 UP","no":["링크 상태 UP"],"why":"va를 끄지 않았으므로 관리 상태는 유지된다. 상대편이 내려가면 캐리어는 사라진다.","at":"관리자가 사용하도록"},{"q":"그림 6에서 va에는 UP과 NO-CARRIER가, vb에는 state DOWN만 보이고 UP 플래그가 없다. 원래대로 복구할 첫 조치는?","a":"vb를 다시 켠다","no":["va를 다시 켠다"],"why":"이미 켜져 있는 va를 다시 설정해도 vb가 내려가 있다. vb를 올려 양쪽을 활성화한다.","at":"vb를 다시 올리자"}]} />
+
+## 파드의 `eth0` 반대편을 노드에서 찾기
+
+<Figure caption="이 구성에서는 파드마다 별도의 veth 한 쌍이 필요하다">
+<svg width="640" height="520" style="height:520px" role="img" aria-labelledby="veth-ko-7-title veth-ko-7-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-ko-7-title">파드에서 호스트로</title><desc id="veth-ko-7-desc">두 파드는 각자 veth 한 쌍으로 노드와 연결된다. 번호는 예시다.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">노드 하나에 파드 두 개 · 구성 예</text><rect x="1%" y="220" width="98%" height="208" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="401" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">노드의 네트워크 공간</text><rect x="2%" y="48" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="81" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Pod A</text><text x="24%" y="111" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">eth0</text><text x="24%" y="191" fill="#64D2FF" font-size="13" font-weight="600" text-anchor="middle">veth A</text><line x1="24%" y1="136" x2="24%" y2="168" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="168" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><line x1="24%" y1="204" x2="24%" y2="248" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="248" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="24%" y="272" fill="#F5F5F7" font-size="15" font-weight="600" text-anchor="middle">vethA</text><line x1="24%" y1="284" x2="24%" y2="316" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="316" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><rect x="54%" y="48" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="76%" y="81" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Pod B</text><text x="76%" y="111" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">eth0</text><text x="76%" y="191" fill="#64D2FF" font-size="13" font-weight="600" text-anchor="middle">veth B</text><line x1="76%" y1="168" x2="76%" y2="136" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="76%" y="136" width="12" height="12" overflow="visible"><path d="M-5 9L0 0L5 9Z" fill="#30D158"/></svg><line x1="76%" y1="248" x2="76%" y2="204" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="76%" y="204" width="12" height="12" overflow="visible"><path d="M-5 9L0 0L5 9Z" fill="#30D158"/></svg><text x="76%" y="272" fill="#F5F5F7" font-size="15" font-weight="600" text-anchor="middle">vethB</text><line x1="76%" y1="316" x2="76%" y2="284" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="76%" y="284" width="12" height="12" overflow="visible"><path d="M-5 9L0 0L5 9Z" fill="#30D158"/></svg><rect x="8%" y="316" width="84%" height="56" rx="12" fill="#30D158" fill-opacity=".06" stroke="#30D158"/><text x="50%" y="349" fill="#30D158" font-size="14" font-weight="700" text-anchor="middle">노드의 라우팅 또는 브리지</text><text x="50%" y="468" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">A의 eth0@if17 → 노드의 17: vethA</text><text x="50%" y="500" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">노드의 vethA@if2 → A의 2: eth0</text></svg>
+</Figure>
+
+첫 실험은 한 쌍의 양 끝을 `jd-a`와 `jd-b`에 넣었다. 그림 7은 각 파드에 veth 한 쌍씩을 쓰는 예다. 파드 안쪽 끝은 둘 다 `eth0`다. 각각 다른 netns에 있으니 같은 이름을 쓸 수 있다. 반대편 두 끝은 노드에 남는다. 파드 A에서 B로 보내려면 노드가 두 쌍 사이에서 프레임을 브리지로 넘기거나 패킷을 라우팅해야 한다.
+
+모든 파드가 이 모양일까? CNI 구성에 따라 장치와 전달 방식이 다르다. `hostNetwork: true`인 파드는 노드의 네트워크 공간을 공유한다. 아래 절차는 일반 파드의 `eth0`가 veth이고 짝이 호스트에 있는 경우에만 쓴다.
+
+```bash
+nsenter -t "$PID" -n ip -d link show eth0
+peer=$(nsenter -t "$PID" -n ip -o link show eth0 | sed -n 's/.*eth0@if\([0-9]*\):.*/\1/p')
+test -n "$peer" && ip -o link show | awk -v n="$peer:" '$1 == n'
+```
+
+노드에서 보이는 파드 프로세스의 번호를 셸 변수 `PID`에 넣고 실행한다. 첫 명령으로 장치 종류가 veth인지 확인한다. 다음 두 줄은 `eth0@if17`처럼 표시될 때 노드의 17번을 찾는 예다. 짝 번호가 비어 있으면 여기서 멈춘다. 찾은 장치가 파드의 인터페이스 번호를 거꾸로 가리키는지, CNI가 이 파드에 연결한 장치인지도 확인한다.
+
+이 절차는 별도 리눅스 netns에 `eth0`를 둔 모형에서 시험했다. `eth0@if4`를 따라가니 호스트의 4번 `jd-host41@if2`가 나왔다. 그림의 번호는 설명용이다. 실제 쿠버네티스 노드에서는 아직 확인하지 못했다.
+
+## 정리
+
+<Figure caption="목적지 MAC을 배운 브리지는 해당 포트로만 유니캐스트를 보낸다">
+<svg width="640" height="464" style="height:464px" role="img" aria-labelledby="veth-ko-8-title veth-ko-8-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-ko-8-title">브리지의 출구 선택</title><desc id="veth-ko-8-desc">브리지는 목적지 MAC을 배운 포트 2로만 이 유니캐스트 프레임을 전달한다.</desc><text x="50%" y="21" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">다음 실습 · B의 MAC을 배운 뒤</text><rect x="25%" y="44" width="50%" height="64" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="83" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">jd-a   ·   va</text><line x1="50%" y1="108" x2="50%" y2="184" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="50%" y="184" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="74%" y="151" fill="#30D158" font-size="13" font-weight="700" text-anchor="middle">B로 전송</text><rect x="2%" y="184" width="96%" height="108" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="217" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">Linux bridge</text><text x="50%" y="251" fill="#30D158" font-size="14" font-weight="600" text-anchor="middle">FDB   ·   B의 MAC → 포트 2</text><text x="24%" y="279" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">포트 2</text><text x="76%" y="279" fill="#A1A1A6" font-size="13" font-weight="500" text-anchor="middle">포트 3</text><line x1="24%" y1="292" x2="24%" y2="372" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="372" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><line x1="76%" y1="292" x2="76%" y2="372" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><rect x="2%" y="372" width="44%" height="80" rx="12" fill="#30D158" fill-opacity=".06" stroke="#30D158"/><rect x="54%" y="372" width="44%" height="80" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="403" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">jd-b   ·   vb</text><text x="76%" y="403" fill="#A1A1A6" font-size="15" font-weight="600" text-anchor="middle">jd-c   ·   vc</text><text x="24%" y="432" fill="#30D158" font-size="14" font-weight="500" text-anchor="middle">수신</text><text x="76%" y="432" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">전달 안 함</text></svg>
+</Figure>
+
+인터페이스의 짝을 찾을 때는 어느 네트워크 공간의 몇 번인지 함께 읽는다. 한 쌍의 veth는 두 끝을 직접 잇는다. 세 번째 공간을 추가하고 각 공간을 별도의 veth 쌍으로 브리지에 연결하면 이제 출구가 두 곳이다. 다음 편에서는 B로 보낸 프레임이 언제 C에서도 보이고, 언제 B에만 도착하는지 살펴본다.
+
+## 실습에서 쓴 명령
+
+실습용 리눅스에서 Bash, iproute2, iputils의 ping, tcpdump, GNU timeout을 준비한다. 아래를 `veth-lab.sh`로 저장하고 `sudo bash veth-lab.sh`로 실행한다. 별도 셸을 써야 현재 셸에 `set -e`나 종료 처리가 남지 않는다. `jd-a`와 `jd-b`는 사용하지 않는 이름이어야 한다.
+
+```bash
+#!/usr/bin/env bash
+set -eu
+ip netns add jd-a
+trap 'ip netns del jd-a' EXIT
+ip netns add jd-b
+trap 'ip netns del jd-a; ip netns del jd-b' EXIT
+
+ip -n jd-a -br link
+if ! ip netns exec jd-a ping -c 1 -W 1 127.0.0.1; then
+  ip -n jd-a link set lo up
+fi
+ip netns exec jd-a ping -c 1 -W 1 127.0.0.1
+ip -n jd-b link set lo up
+
+ip link add va netns jd-a type veth peer name vb netns jd-b
+ip -n jd-a addr add 192.0.2.1/24 dev va
+ip -n jd-b addr add 192.0.2.2/24 dev vb
+ip -n jd-a link set va up
+ip -n jd-b link set vb up
+ip -n jd-a -o link show va
+ip -n jd-b -o link show vb
+ip -n jd-a route
+ip -n jd-a route get 192.0.2.2
+
+capture() {
+  ip -n jd-a neigh show dev va
+  timeout 5s ip netns exec jd-a tcpdump -lnt -i va \
+    -c "$1" 'arp or icmp' &
+  cap=$!
+  sleep 1
+  ip netns exec jd-a ping -c 1 -W 2 192.0.2.2 || {
+    wait "$cap" || true
+    return 1
+  }
+  wait "$cap" || {
+    echo "Capture incomplete" >&2
+    return 1
+  }
+}
+capture 4
+capture 2
+
+ip -n jd-b link set vb down
+ip -n jd-a -o link show va
+ip -n jd-b link set vb up
+ip -n jd-a -o link show va
+ip netns exec jd-a ping -c 1 -W 2 192.0.2.2
+```
+
+첫 루프백 통신 실패는 의도한 관찰이다. 캡처가 시작될 시간을 1초 준다. 프레임이 모자라거나 캡처를 놓치면 5초 뒤 실패로 끝난다. 수집 개수는 종료 조건이다. 어떤 프레임이 잡혔는지는 출력에서 직접 확인한다. 셸이 끝나면 `EXIT` 트랩이 이번에 만든 netns를 지운다. `sudo ip netns list`로 두 이름이 사라졌는지 확인한다. 다시 실험할 때는 전체 스크립트를 실행한다.
+
+## 실습 환경과 참고 자료
+
+Ubuntu 24.04 · WSL2 · Linux 6.18.58.1-microsoft-standard-WSL2 · tcpdump 4.99.4
+
+- [veth(4)](https://man7.org/linux/man-pages/man4/veth.4.html)
+- [network_namespaces(7)](https://man7.org/linux/man-pages/man7/network_namespaces.7.html)
+- [ip-route(8)](https://man7.org/linux/man-pages/man8/ip-route.8.html)
+- [arp(7)](https://man7.org/linux/man-pages/man7/arp.7.html)
+- [Linux operational states](https://docs.kernel.org/networking/operstates.html)
+- [Kubernetes networking](https://kubernetes.io/docs/concepts/services-networking/)

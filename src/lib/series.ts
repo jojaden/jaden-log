@@ -84,6 +84,55 @@ export const SERIES: Series[] = [
       { label: { ko: '패키징: Helm · Kustomize', en: 'Packaging: Helm and Kustomize' } },
     ],
   },
+  {
+    title: { ko: '리눅스 네트워크 기본기 시리즈', en: 'Linux networking fundamentals' },
+    parts: [
+      { id: '41', label: { ko: '파드의 eth0와 veth 쌍', en: 'Tracing a Pod\'s eth0 to its veth peer' } },
+      { label: { ko: '리눅스 브리지와 ARP·FDB', en: 'Linux bridges, ARP and the FDB' } },
+      { label: { ko: '서브넷과 라우팅·IP 포워딩', en: 'Subnets, routing and IP forwarding' } },
+      { label: { ko: '커널 패킷 경로와 Netfilter', en: 'Kernel packet paths and Netfilter' } },
+      { label: { ko: '주소 변환과 conntrack', en: 'NAT and connection tracking' } },
+      { label: { ko: 'VXLAN 터널과 MTU', en: 'VXLAN tunnels and MTU' } },
+    ],
+  },
+  {
+    title: { ko: '쿠버네티스 네트워킹 시리즈', en: 'Kubernetes networking' },
+    parts: [
+      { label: { ko: '파드 IP 할당과 CNI·IPAM', en: 'How CNI and IPAM assign Pod addresses' } },
+      { label: { ko: '같은 노드와 다른 노드의 파드 통신', en: 'Pod traffic within and across nodes' } },
+      { label: { ko: 'ClusterIP와 EndpointSlice', en: 'ClusterIP and EndpointSlices' } },
+      { label: { ko: 'kube-proxy와 iptables·IPVS·nftables', en: 'kube-proxy with iptables, IPVS and nftables' } },
+      { label: { ko: 'CoreDNS와 서비스 탐색', en: 'Service discovery with CoreDNS' } },
+      { label: { ko: '외부 요청과 NodePort·LoadBalancer·Ingress·Gateway API', en: 'External traffic through NodePort, LoadBalancer, Ingress and Gateway API' } },
+    ],
+  },
+  {
+    title: { ko: 'Calico와 클러스터 네트워크 시리즈', en: 'Calico and cluster networking' },
+    parts: [
+      { label: { ko: 'Calico의 L3 라우팅과 Felix', en: 'Layer 3 routing and Felix' } },
+      { label: { ko: 'BGP와 경로 전파', en: 'Distributing routes with BGP' } },
+      { label: { ko: 'VXLAN·IP-in-IP·직접 라우팅', en: 'VXLAN, IP-in-IP and direct routing' } },
+      { label: { ko: 'NetworkPolicy 적용 지점', en: 'Where NetworkPolicy takes effect' } },
+    ],
+  },
+  {
+    title: { ko: 'eBPF와 Cilium 시리즈', en: 'eBPF and Cilium' },
+    parts: [
+      { label: { ko: 'eBPF 프로그램과 검증기·맵', en: 'eBPF programs, the verifier and maps' } },
+      { label: { ko: 'XDP와 TC에서 패킷 처리하기', en: 'Processing packets with XDP and TC' } },
+      { label: { ko: 'Cilium의 파드 패킷 경로', en: 'Pod traffic through Cilium' } },
+      { label: { ko: 'kube-proxy 대체와 소켓 부하 분산', en: 'Replacing kube-proxy and balancing at the socket' } },
+      { label: { ko: 'Hubble로 정책 차단 찾기', en: 'Diagnosing policy drops with Hubble' } },
+    ],
+  },
+  {
+    title: { ko: '네트워크 성능과 커널 트레이싱 시리즈', en: 'Network performance and kernel tracing' },
+    parts: [
+      { label: { ko: 'iptables와 Cilium의 서비스 성능 비교', en: 'Benchmarking Services with iptables and Cilium' } },
+      { label: { ko: 'bpftrace로 tcp_sendmsg 추적하기', en: 'Tracing tcp_sendmsg with bpftrace' } },
+      { label: { ko: 'perf와 플레임 그래프로 CPU 비용 찾기', en: 'Profiling CPU costs with perf and flame graphs' } },
+    ],
+  },
 ];
 
 /** 이 글이 속한 시리즈 */

@@ -1,0 +1,213 @@
+---
+title: "Linux veth — What connects a Pod’s eth0 to the host?"
+description: "Connect two Linux namespaces with a veth pair. Follow one ping across the pair and see what happens when one end goes down."
+pubDate: 2026-12-18T20:30:00+09:00
+category: "CS"
+subcategory: "네트워크"
+tags: ["Linux", "veth", "netns", "ARP", "tcpdump"]
+---
+
+<Lead>
+[The runtime trace](/en/38) showed nginx getting 10.42.0.33. How can two Pods each have an `eth0` on a host with one network card?
+</Lead>
+
+We’ll connect two [network namespaces](/en/35), break and restore the link, then trace a Pod’s interface to the host.
+
+<Quiz id="pre" pre variants={[{"q":"A veth pair spans jd-a and jd-b. Can both ends have index 2?","a":"Yes","no":["No"],"why":"Indices are local to each namespace. Equal indices need not identify the same device.","at":"Interface indices are local"}]} />
+
+## Does every Pod need a network card?
+
+<Figure caption="A veth pair links namespaces without a physical NIC">
+<svg width="640" height="432" style="height:432px" role="img" aria-labelledby="veth-en-1-title veth-en-1-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-1-title">Physical and virtual links</title><desc id="veth-en-1-desc">A veth pair joins two network namespaces inside one kernel.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">Two hosts, one cable</text><rect x="2%" y="44" width="36%" height="108" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="20%" y="76" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Host A</text><text x="20%" y="121" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">Physical NIC</text><rect x="62%" y="44" width="36%" height="108" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="80%" y="76" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Host B</text><text x="80%" y="121" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">Physical NIC</text><line x1="38%" y1="116" x2="62%" y2="116" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="none"/><circle cx="38%" cy="116" r="4" fill="#A1A1A6"/><circle cx="62%" cy="116" r="4" fill="#A1A1A6"/><text x="50%" y="99" fill="#A1A1A6" font-size="13" font-weight="500" text-anchor="middle">Cable</text><rect x="1%" y="196" width="98%" height="224" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="228" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">One Linux kernel</text><rect x="4%" y="252" width="34%" height="100" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="21%" y="282" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-a</text><text x="21%" y="328" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">va</text><rect x="62%" y="252" width="34%" height="100" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="79%" y="282" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-b</text><text x="79%" y="328" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">vb</text><line x1="38%" y1="322" x2="62%" y2="322" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="62%" y="322" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#30D158"/></svg><text x="50%" y="305" fill="#30D158" font-size="14" font-weight="600" text-anchor="middle">veth</text><text x="50%" y="390" fill="#30D158" font-size="14" font-weight="500" text-anchor="middle">No physical NIC on this path</text></svg>
+</Figure>
+
+Linux can send traffic through a physical network card (NIC) or a software interface. Either can be called `eth0`.
+
+Each network namespace (netns) has its own interfaces and routes. Can a fresh `jd-a` even ping itself?
+
+<Lab title="Loopback before and after enabling lo">
+<Shot src="/img/41/lo.webp" w={1720} h={198} phone={{ src: '/img/41/lo-phone.webp', w: 1170, h: 402 }} name="lo" alt="Loopback before and after enabling lo" />
+</Lab>
+
+Its only interface, loopback (`lo`), was down. Ping to 127.0.0.1 failed until I ran `ip -n jd-a link set lo up`. Loopback stays within one netns, so containers sharing a Pod’s netns can use localhost to reach each other.
+
+## How both interfaces got index 2
+
+<Figure cover caption="Frames sent on va arrive at vb">
+<svg width="640" height="400" style="height:400px" role="img" aria-labelledby="veth-en-2-title veth-en-2-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-2-title">The two ends of a veth pair</title><desc id="veth-en-2-desc">A frame leaves va in jd-a and arrives at vb in jd-b, each with local index 2.</desc><text x="50%" y="21" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">One kernel, two namespaces</text><rect x="2%" y="44" width="46%" height="120" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="25%" y="72" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-a</text><text x="25%" y="108" fill="#F5F5F7" font-size="23" font-weight="700" text-anchor="middle">va</text><text x="25%" y="139" fill="#64D2FF" font-size="14" font-weight="500" text-anchor="middle">192.0.2.1</text><line x1="25%" y1="164" x2="25%" y2="258" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><rect x="52%" y="44" width="46%" height="120" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="75%" y="72" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-b</text><text x="75%" y="108" fill="#F5F5F7" font-size="23" font-weight="700" text-anchor="middle">vb</text><text x="75%" y="139" fill="#64D2FF" font-size="14" font-weight="500" text-anchor="middle">192.0.2.2</text><line x1="75%" y1="164" x2="75%" y2="258" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="199" fill="#30D158" font-size="13" font-weight="700" text-anchor="middle">SEND FRAME</text><line x1="25%" y1="212" x2="75%" y2="212" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="75%" y="212" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#30D158"/></svg><circle cx="25%" cy="212" r="4" fill="#30D158"/><line x1="75%" y1="254" x2="25%" y2="254" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="25%" y="254" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#A1A1A6"/></svg><text x="50%" y="280" fill="#A1A1A6" font-size="13" font-weight="500" text-anchor="middle">REPLY</text><rect x="2%" y="304" width="96%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="25%" y="337" fill="#F5F5F7" font-size="16" font-weight="600" text-anchor="middle">2: va@if2</text><text x="75%" y="337" fill="#F5F5F7" font-size="16" font-weight="600" text-anchor="middle">2: vb@if2</text><text x="50%" y="371" fill="#64D2FF" font-size="13" font-weight="500" text-anchor="middle">Each local index 2 points to the other</text></svg>
+</Figure>
+
+Linux creates virtual Ethernet (veth) devices in pairs. The kernel passes each Ethernet frame from `va` to `vb` without a physical NIC. Renaming one end preserves this link.
+
+```bash
+ip link add va netns jd-a type veth peer name vb netns jd-b
+```
+
+After assigning addresses and enabling both ends, I ran `ip -o link`. The full script is below.
+
+<Lab title="Both va and vb have index 2">
+<Shot src="/img/41/peer.webp" w={1720} h={241} phone={{ src: '/img/41/peer-phone.webp', w: 1170, h: 702 }} name="peer" alt="Both va and vb have index 2" />
+</Lab>
+
+Interface indices are local to a namespace. In `2: va@if2`, the first 2 identifies `va` in `jd-a` (its ifindex). Read `@if2` with `link-netns jd-b`, the namespace of the peer. Index 2 in `jd-b` is `vb`, which points back to `va`.
+
+<Quiz id="peer" variants={[{"q":"In Figure 2, rename only va to eth0 and enable both ends. Which interface receives frames sent out of eth0?","a":"vb in jd-b","no":["lo in jd-a"],"why":"Renaming preserves the pair. Loopback would keep traffic inside jd-a.","at":"Renaming one end"},{"q":"Both the node and jd-b have index 2. Where does @if2 with link-netns jd-b point?","a":"Index 2 in jd-b","no":["Index 2 on the node"],"why":"The suffix gives the number. The namespace field tells you where to look.","at":"namespace of the peer"}]} />
+
+## Adding an address also installed a route
+
+<Figure caption="The connected route selects va for 192.0.2.2">
+<svg width="640" height="432" style="height:432px" role="img" aria-labelledby="veth-en-3-title veth-en-3-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-3-title">From address to route</title><desc id="veth-en-3-desc">The connected prefix selects va for this destination.</desc><text x="50%" y="24" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">Reaching 192.0.2.2</text><rect x="8%" y="48" width="84%" height="84" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="78" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Address on va</text><text x="50%" y="110" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">192.0.2.1/24</text><line x1="28%" y1="132" x2="28%" y2="192" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="none"/><svg x="28%" y="192" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#A1A1A6"/></svg><text x="61%" y="168" fill="#64D2FF" font-size="13" font-weight="500" text-anchor="middle">ADD ROUTE</text><rect x="8%" y="192" width="84%" height="84" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="222" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Connected route</text><text x="50%" y="254" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">192.0.2.0/24 dev va</text><line x1="28%" y1="276" x2="28%" y2="336" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="none"/><svg x="28%" y="336" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#A1A1A6"/></svg><text x="61%" y="312" fill="#64D2FF" font-size="13" font-weight="500" text-anchor="middle">MATCH /24</text><rect x="8%" y="336" width="84%" height="84" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#30D158"/><text x="50%" y="366" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Destination 192.0.2.2</text><text x="50%" y="398" fill="#30D158" font-size="16" font-weight="700" text-anchor="middle">Directly via va</text></svg>
+</Figure>
+
+The /24 in 192.0.2.1/24 puts the first 24 bits (192.0.2) in the network prefix. The destination shares that prefix.
+
+<Lab title="Connected route and lookup result">
+<Shot src="/img/41/route.webp" w={1720} h={198} phone={{ src: '/img/41/route-phone.webp', w: 1170, h: 342 }} name="route" alt="Connected route and lookup result" />
+</Lab>
+
+In `ip -n jd-a route`, `proto kernel` identifies a kernel-installed route. With `scope link`, no gateway is needed here.
+
+The matching route selects the outgoing interface. For 192.0.2.2, `ip route get` shows `dev va` and source address 192.0.2.1.
+
+## Why look up a MAC address when we have an IP?
+
+<Figure caption="ARP supplies the destination MAC for this frame">
+<svg width="640" height="424" style="height:424px" role="img" aria-labelledby="veth-en-4-title veth-en-4-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-4-title">Selected Ethernet fields</title><desc id="veth-en-4-desc">The Ethernet header addresses vb while IPv4 carries the ICMP request.</desc><text x="50%" y="21" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">Frame carrying the echo request</text><rect x="1%" y="44" width="98%" height="368" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="76" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">Ethernet · IPv4 (0x0800)</text><text x="50%" y="110" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Source MAC · va</text><text x="50%" y="134" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">5a:1d:9d:35:cd:f6</text><text x="50%" y="168" fill="#64D2FF" font-size="14" font-weight="600" text-anchor="middle">Destination MAC from ARP · vb</text><text x="50%" y="192" fill="#64D2FF" font-size="16" font-weight="700" text-anchor="middle">ee:0d:0e:4c:fb:39</text><line x1="8%" y1="150" x2="92%" y2="150" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><line x1="8%" y1="88" x2="92%" y2="88" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><rect x="5%" y="216" width="90%" height="176" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="249" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">IPv4</text><text x="50%" y="278" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">192.0.2.1 → 192.0.2.2</text><rect x="10%" y="304" width="80%" height="64" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="343" fill="#F5F5F7" font-size="15" font-weight="600" text-anchor="middle">ICMP · Echo Request</text></svg>
+</Figure>
+
+An Ethernet frame carries the IPv4 packet containing the ICMP echo request. The IP header names the final destination. The frame needs the next hop’s MAC. Figure 4 reconstructs key fields from the lab.
+
+Here the next hop is `vb`. For a route via a gateway, we’d need the gateway’s MAC instead. If the neighbor table lacks the mapping, Linux uses the Address Resolution Protocol (ARP) to ask for it.
+
+## Four frames on the first ping, two on the next
+
+<Figure caption="A valid entry saves the first round trip">
+<svg width="640" height="532" style="height:532px" role="img" aria-labelledby="veth-en-5-title veth-en-5-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-5-title">ARP and ICMP in order</title><desc id="veth-en-5-desc">ARP resolution precedes the echo exchange. Spacing shows order only.</desc><text x="50%" y="20" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">First ping · empty neighbor cache</text><rect x="2%" y="40" width="28%" height="44" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="16%" y="67" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">va · .1</text><line x1="16%" y1="84" x2="16%" y2="424" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><rect x="70%" y="40" width="28%" height="44" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="84%" y="67" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">vb · .2</text><line x1="84%" y1="84" x2="84%" y2="424" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="116" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">01   ARP</text><text x="50%" y="139" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Who has 192.0.2.2?</text><line x1="16%" y1="150" x2="84%" y2="150" stroke="#64D2FF" stroke-width="1.6" stroke-dasharray="none"/><svg x="84%" y="150" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#64D2FF"/></svg><circle cx="16%" cy="150" r="4" fill="#64D2FF"/><text x="50%" y="200" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">02   ARP</text><text x="50%" y="223" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">192.0.2.2 → ee:0d:…</text><line x1="84%" y1="234" x2="16%" y2="234" stroke="#64D2FF" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="16%" y="234" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#64D2FF"/></svg><circle cx="84%" cy="234" r="4" fill="#64D2FF"/><text x="50%" y="284" fill="#F5F5F7" font-size="14" font-weight="700" text-anchor="middle">03   ICMP</text><text x="50%" y="307" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Echo request · seq 1</text><line x1="16%" y1="318" x2="84%" y2="318" stroke="#F5F5F7" stroke-width="1.6" stroke-dasharray="none"/><svg x="84%" y="318" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#F5F5F7"/></svg><circle cx="16%" cy="318" r="4" fill="#F5F5F7"/><text x="50%" y="368" fill="#F5F5F7" font-size="14" font-weight="700" text-anchor="middle">04   ICMP</text><text x="50%" y="391" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Echo reply · seq 1</text><line x1="84%" y1="402" x2="16%" y2="402" stroke="#F5F5F7" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="16%" y="402" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#F5F5F7"/></svg><circle cx="84%" cy="402" r="4" fill="#F5F5F7"/><rect x="2%" y="444" width="96%" height="76" rx="12" fill="#64D2FF" fill-opacity=".05" stroke="#64D2FF"/><text x="50%" y="475" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">With a valid neighbor entry?</text><text x="50%" y="500" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">Skip 01 and 02. Start at 03.</text></svg>
+</Figure>
+
+Before the first ping, `ip -n jd-a neigh show dev va` returned nothing. Here are excerpts from the capture on `va`.
+
+<Lab title="First ping with two ARP and two ICMP frames">
+<Shot src="/img/41/cold.webp" w={1720} h={284} phone={{ src: '/img/41/cold-phone.webp', w: 1170, h: 642 }} name="cold" alt="First ping with two ARP and two ICMP frames" />
+</Lab>
+
+The ARP broadcast asks who owns 192.0.2.2. The reply matches `vb`’s MAC. Next come the echo request and reply with matching IDs and sequence numbers.
+
+<Lab title="Neighbor entry and second ping">
+<Shot src="/img/41/warm.webp" w={1720} h={241} phone={{ src: '/img/41/warm-phone.webp', w: 1170, h: 462 }} name="warm" alt="Neighbor entry and second ping" />
+</Lab>
+
+The neighbor table retained a `REACHABLE` entry. The next ping skipped ARP. I changed `tcpdump -c 4` to `tcpdump -c 2`, keeping `ping -c 1` both times.
+
+<Quiz id="arp" variants={[{"q":"In Figure 3, the route is 192.0.2.0/24 dev va. Which table determines the outgoing interface for 192.0.2.2?","a":"Routing table","no":["Neighbor table"],"why":"The route selects an interface. The neighbor lookup then supplies the next hop’s MAC.","at":"selects the outgoing interface"},{"q":"The neighbor entry is still valid. Which round trip can the next ping skip?","a":"ARP resolution","no":["ICMP exchange"],"why":"The cached mapping can replace the ARP exchange. Testing for an echo reply still takes a request.","at":"neighbor table retained"}]} />
+
+## Why does `va` still say `UP` after the link fails?
+
+<Figure caption="Disabling vb makes va lose carrier while it stays enabled">
+<svg width="640" height="512" style="height:512px" role="img" aria-labelledby="veth-en-6-title veth-en-6-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-6-title">Administrative and link states</title><desc id="veth-en-6-desc">The local UP flag stays set while taking vb down removes carrier on va.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">What changes on va when vb stops?</text><text x="24%" y="60" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">BEFORE</text><rect x="2%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="76%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><line x1="46%" y1="120" x2="54%" y2="120" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><text x="50%" y="192" fill="#30D158" font-size="15" font-weight="700" text-anchor="middle">va   ·   LOWER_UP</text><text x="50%" y="216" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state UP</text><text x="24%" y="264" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">AFTER</text><rect x="2%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="344" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#FFB340"/><text x="76%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="344" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">DOWN</text><line x1="46%" y1="324" x2="54%" y2="324" stroke="#FFB340" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="396" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">va   ·   NO-CARRIER</text><text x="50%" y="420" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state DOWN</text><line x1="2%" y1="234" x2="98%" y2="234" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><line x1="50%" y1="432" x2="50%" y2="468" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="50%" y="468" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="50%" y="498" fill="#30D158" font-size="14" font-weight="700" text-anchor="middle">Enable vb → LOWER_UP on va</text></svg>
+</Figure>
+
+I disabled only `vb`. The `UP` flag says `va` is administratively enabled. `LOWER_UP` means the driver reports carrier, and that flag disappeared. The ip tool prints `NO-CARRIER` to describe the loss of carrier. The operational state now reads `state DOWN`.
+
+<Lab title="Carrier restored and echo reply received">
+<Shot src="/img/41/restore.webp" w={1720} h={284} phone={{ src: '/img/41/restore-phone.webp', w: 1170, h: 822 }} name="restore" alt="Carrier restored and echo reply received" />
+</Lab>
+
+Bringing `vb` back up restored `LOWER_UP` and `state UP` on `va`. Ping succeeded without changing the address or route.
+
+<Quiz id="carrier" variants={[{"q":"Both ends are up in Figure 6. Run ip link set vb down on vb’s side. What stays up on va?","a":"Admin state","no":["Link state"],"why":"The administrator left va enabled. The link lost carrier when the peer went down.","at":"administratively enabled"},{"q":"In Figure 6, va has UP and NO-CARRIER. The UP flag is absent on vb. Which action restores this link?","a":"Bring vb up","no":["Bring va up"],"why":"Enabling va again leaves its peer down. Both ends must be up.","at":"Bringing vb back up"}]} />
+
+## Finding the host end of a Pod’s `eth0`
+
+<Figure caption="In this topology each Pod has its own veth pair">
+<svg width="640" height="520" style="height:520px" role="img" aria-labelledby="veth-en-7-title veth-en-7-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-7-title">From Pod to host</title><desc id="veth-en-7-desc">Each Pod connects to the host through its own pair. Indices are illustrative.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">Two Pods on one node · example</text><rect x="1%" y="220" width="98%" height="208" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="401" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Host network namespace</text><rect x="2%" y="48" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="81" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Pod A</text><text x="24%" y="111" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">eth0</text><text x="24%" y="191" fill="#64D2FF" font-size="13" font-weight="600" text-anchor="middle">veth A</text><line x1="24%" y1="136" x2="24%" y2="168" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="168" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><line x1="24%" y1="204" x2="24%" y2="248" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="248" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="24%" y="272" fill="#F5F5F7" font-size="15" font-weight="600" text-anchor="middle">vethA</text><line x1="24%" y1="284" x2="24%" y2="316" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="316" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><rect x="54%" y="48" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="76%" y="81" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Pod B</text><text x="76%" y="111" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">eth0</text><text x="76%" y="191" fill="#64D2FF" font-size="13" font-weight="600" text-anchor="middle">veth B</text><line x1="76%" y1="168" x2="76%" y2="136" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="76%" y="136" width="12" height="12" overflow="visible"><path d="M-5 9L0 0L5 9Z" fill="#30D158"/></svg><line x1="76%" y1="248" x2="76%" y2="204" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="76%" y="204" width="12" height="12" overflow="visible"><path d="M-5 9L0 0L5 9Z" fill="#30D158"/></svg><text x="76%" y="272" fill="#F5F5F7" font-size="15" font-weight="600" text-anchor="middle">vethB</text><line x1="76%" y1="316" x2="76%" y2="284" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="76%" y="284" width="12" height="12" overflow="visible"><path d="M-5 9L0 0L5 9Z" fill="#30D158"/></svg><rect x="8%" y="316" width="84%" height="56" rx="12" fill="#30D158" fill-opacity=".06" stroke="#30D158"/><text x="50%" y="349" fill="#30D158" font-size="14" font-weight="700" text-anchor="middle">Host routing or bridging</text><text x="50%" y="468" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">A: eth0@if17 → host: 17: vethA</text><text x="50%" y="500" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">Host: vethA@if2 → A: 2: eth0</text></svg>
+</Figure>
+
+Our lab used one pair. Figure 7 uses two. Each Pod has its own `eth0` in a separate namespace. The host bridges frames or routes packets between its ends of the two pairs.
+
+CNI configurations vary. Pods with `hostNetwork: true` share the host namespace. For this lookup, `eth0` must be a veth with a host-side peer.
+
+```bash
+nsenter -t "$PID" -n ip -d link show eth0
+peer=$(nsenter -t "$PID" -n ip -o link show eth0 | sed -n 's/.*eth0@if\([0-9]*\):.*/\1/p')
+test -n "$peer" && ip -o link show | awk -v n="$peer:" '$1 == n'
+```
+
+Set `PID` to a Pod process’s host PID. Verify the type is veth. For `eth0@if17`, look for host index 17. Stop if no index appears. Cross-check the reverse index and CNI attachment.
+
+In a Linux namespace model, `eth0@if4` led to `4: jd-host41@if2`. Figure 7 uses example numbers. I haven’t tested this on a Kubernetes node.
+
+## Summary
+
+<Figure caption="A known unicast goes to the learned port">
+<svg width="640" height="464" style="height:464px" role="img" aria-labelledby="veth-en-8-title veth-en-8-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-8-title">Bridge port selection</title><desc id="veth-en-8-desc">The bridge forwards this known unicast to B on port 2 and skips C.</desc><text x="50%" y="21" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Next lab · after learning B’s MAC</text><rect x="25%" y="44" width="50%" height="64" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="83" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">jd-a   ·   va</text><line x1="50%" y1="108" x2="50%" y2="184" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="50%" y="184" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="74%" y="151" fill="#30D158" font-size="13" font-weight="700" text-anchor="middle">TO B</text><rect x="2%" y="184" width="96%" height="108" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="217" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">Linux bridge</text><text x="50%" y="251" fill="#30D158" font-size="14" font-weight="600" text-anchor="middle">FDB   ·   B’s MAC → port 2</text><text x="24%" y="279" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Port 2</text><text x="76%" y="279" fill="#A1A1A6" font-size="13" font-weight="500" text-anchor="middle">Port 3</text><line x1="24%" y1="292" x2="24%" y2="372" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="372" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><line x1="76%" y1="292" x2="76%" y2="372" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><rect x="2%" y="372" width="44%" height="80" rx="12" fill="#30D158" fill-opacity=".06" stroke="#30D158"/><rect x="54%" y="372" width="44%" height="80" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="403" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">jd-b   ·   vb</text><text x="76%" y="403" fill="#A1A1A6" font-size="15" font-weight="600" text-anchor="middle">jd-c   ·   vc</text><text x="24%" y="432" fill="#30D158" font-size="14" font-weight="500" text-anchor="middle">Received</text><text x="76%" y="432" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Not forwarded</text></svg>
+</Figure>
+
+To identify a peer, read the namespace and interface index together. A veth pair has two ends. Give three namespaces one pair each and plug the host ends into a bridge. Now traffic from A has two possible exits. Next we’ll see when C can observe a frame from A and when only B receives it.
+
+## Commands used in the lab
+
+Use a disposable Linux system with Bash, iproute2, iputils ping, tcpdump and GNU timeout. Save this as `veth-lab.sh` and run `sudo bash veth-lab.sh`. A separate shell keeps the error handling and exit traps local. Start with unused names `jd-a` and `jd-b`.
+
+```bash
+#!/usr/bin/env bash
+set -eu
+ip netns add jd-a
+trap 'ip netns del jd-a' EXIT
+ip netns add jd-b
+trap 'ip netns del jd-a; ip netns del jd-b' EXIT
+
+ip -n jd-a -br link
+if ! ip netns exec jd-a ping -c 1 -W 1 127.0.0.1; then
+  ip -n jd-a link set lo up
+fi
+ip netns exec jd-a ping -c 1 -W 1 127.0.0.1
+ip -n jd-b link set lo up
+
+ip link add va netns jd-a type veth peer name vb netns jd-b
+ip -n jd-a addr add 192.0.2.1/24 dev va
+ip -n jd-b addr add 192.0.2.2/24 dev vb
+ip -n jd-a link set va up
+ip -n jd-b link set vb up
+ip -n jd-a -o link show va
+ip -n jd-b -o link show vb
+ip -n jd-a route
+ip -n jd-a route get 192.0.2.2
+
+capture() {
+  ip -n jd-a neigh show dev va
+  timeout 5s ip netns exec jd-a tcpdump -lnt -i va \
+    -c "$1" 'arp or icmp' &
+  cap=$!
+  sleep 1
+  ip netns exec jd-a ping -c 1 -W 2 192.0.2.2 || {
+    wait "$cap" || true
+    return 1
+  }
+  wait "$cap" || {
+    echo "Capture incomplete" >&2
+    return 1
+  }
+}
+capture 4
+capture 2
+
+ip -n jd-b link set vb down
+ip -n jd-a -o link show va
+ip -n jd-b link set vb up
+ip -n jd-a -o link show va
+ip netns exec jd-a ping -c 1 -W 2 192.0.2.2
+```
+
+The first loopback failure is intentional. The script gives tcpdump a second to start and limits each capture to five seconds. A short capture fails instead of waiting indefinitely. The count only stops the capture, so inspect the actual frame types. The `EXIT` trap removes the namespaces this run created. Check `sudo ip netns list` afterward. Rerun the whole script for a fresh neighbor table.
+
+## Lab environment and references
+
+Ubuntu 24.04 · WSL2 · Linux 6.18.58.1-microsoft-standard-WSL2 · tcpdump 4.99.4
+
+- [veth(4)](https://man7.org/linux/man-pages/man4/veth.4.html)
+- [network_namespaces(7)](https://man7.org/linux/man-pages/man7/network_namespaces.7.html)
+- [ip-route(8)](https://man7.org/linux/man-pages/man8/ip-route.8.html)
+- [arp(7)](https://man7.org/linux/man-pages/man7/arp.7.html)
+- [Linux operational states](https://docs.kernel.org/networking/operstates.html)
+- [Kubernetes networking](https://kubernetes.io/docs/concepts/services-networking/)
