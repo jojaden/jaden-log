@@ -103,7 +103,10 @@ export const SERIES: Series[] = [
       { label: { ko: 'ClusterIP와 EndpointSlice', en: 'ClusterIP and EndpointSlices' } },
       { label: { ko: 'kube-proxy와 iptables·IPVS·nftables', en: 'kube-proxy with iptables, IPVS and nftables' } },
       { label: { ko: 'CoreDNS와 서비스 탐색', en: 'Service discovery with CoreDNS' } },
-      { label: { ko: '외부 요청과 NodePort·LoadBalancer·Ingress·Gateway API', en: 'External traffic through NodePort, LoadBalancer, Ingress and Gateway API' } },
+      { label: { ko: '외부 요청 L4: NodePort·LoadBalancer·externalTrafficPolicy', en: 'External traffic at L4: NodePort, LoadBalancer and externalTrafficPolicy' } },
+      { label: { ko: '외부 요청 L7: Ingress·Gateway API', en: 'External traffic at L7: Ingress and Gateway API' } },
+      { label: { ko: '서비스 메시: 사이드카와 gRPC 트래픽 쏠림', en: 'Service mesh: sidecars and skewed gRPC traffic' } },
+      { label: { ko: '서비스 메시 운영: 재시도·타임아웃·mTLS', en: 'Running a service mesh: retries, timeouts and mTLS' } },
     ],
   },
   {
@@ -128,9 +131,10 @@ export const SERIES: Series[] = [
   {
     title: { ko: '네트워크 성능과 커널 트레이싱 시리즈', en: 'Network performance and kernel tracing' },
     parts: [
+      { label: { ko: '커널 수신 경로와 패킷 드롭', en: 'The kernel receive path and packet drops' } },
       { label: { ko: 'iptables와 Cilium의 서비스 성능 비교', en: 'Benchmarking Services with iptables and Cilium' } },
-      { label: { ko: 'bpftrace로 tcp_sendmsg 추적하기', en: 'Tracing tcp_sendmsg with bpftrace' } },
-      { label: { ko: 'perf와 플레임 그래프로 CPU 비용 찾기', en: 'Profiling CPU costs with perf and flame graphs' } },
+      { label: { ko: '송신이 느릴 때 커널은 어디서 시간을 쓰나', en: 'Where the kernel spends time when sends are slow' } },
+      { label: { ko: 'softirq가 CPU를 먹는 이유', en: 'Why softirq eats CPU' } },
     ],
   },
 ];
