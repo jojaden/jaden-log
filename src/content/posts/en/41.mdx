@@ -11,7 +11,7 @@ tags: ["Linux", "veth", "netns", "ARP", "tcpdump"]
 [The runtime trace](/en/38) showed nginx getting 10.42.0.33. How can two Pods each have an `eth0` on a host with one network card?
 </Lead>
 
-We’ll connect two [network namespaces](/en/35), break and restore the link, then trace a Pod’s interface to the host.
+We’ll connect two [network namespaces](/en/35), read the frames of one ping, then break and restore the link. Finally we’ll trace a real Pod’s `eth0` to the host and follow its packets out.
 
 <Quiz id="pre" pre variants={[{"q":"A veth pair spans jd-a and jd-b. Can both ends have index 2?","a":"Yes","no":["No"],"why":"Indices are local to each namespace. Equal indices need not identify the same device.","at":"Interface indices are local"}]} />
 
@@ -79,7 +79,7 @@ An Ethernet frame carries the IPv4 packet containing the ICMP echo request. The 
 
 Here the next hop is `vb`. For a route via a gateway, we’d need the gateway’s MAC instead. If the neighbor table lacks the mapping, Linux uses the Address Resolution Protocol (ARP) to ask for it.
 
-## Four frames on the first ping, two on the next
+### Four frames on the first ping, two on the next
 
 <Figure caption="A valid entry saves the first round trip">
 <svg width="640" height="532" style="height:532px" role="img" aria-labelledby="veth-en-5-title veth-en-5-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-5-title">ARP and ICMP in order</title><desc id="veth-en-5-desc">ARP resolution precedes the echo exchange. Spacing shows order only.</desc><text x="50%" y="20" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">First ping · empty neighbor cache</text><rect x="2%" y="40" width="28%" height="44" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="16%" y="67" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">va · .1</text><line x1="16%" y1="84" x2="16%" y2="424" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><rect x="70%" y="40" width="28%" height="44" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="84%" y="67" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">vb · .2</text><line x1="84%" y1="84" x2="84%" y2="424" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="116" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">01   ARP</text><text x="50%" y="139" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Who has 192.0.2.2?</text><line x1="16%" y1="150" x2="84%" y2="150" stroke="#64D2FF" stroke-width="1.6" stroke-dasharray="none"/><svg x="84%" y="150" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#64D2FF"/></svg><circle cx="16%" cy="150" r="4" fill="#64D2FF"/><text x="50%" y="200" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">02   ARP</text><text x="50%" y="223" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">192.0.2.2 → ee:0d:…</text><line x1="84%" y1="234" x2="16%" y2="234" stroke="#64D2FF" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="16%" y="234" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#64D2FF"/></svg><circle cx="84%" cy="234" r="4" fill="#64D2FF"/><text x="50%" y="284" fill="#F5F5F7" font-size="14" font-weight="700" text-anchor="middle">03   ICMP</text><text x="50%" y="307" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Echo request · seq 1</text><line x1="16%" y1="318" x2="84%" y2="318" stroke="#F5F5F7" stroke-width="1.6" stroke-dasharray="none"/><svg x="84%" y="318" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#F5F5F7"/></svg><circle cx="16%" cy="318" r="4" fill="#F5F5F7"/><text x="50%" y="368" fill="#F5F5F7" font-size="14" font-weight="700" text-anchor="middle">04   ICMP</text><text x="50%" y="391" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Echo reply · seq 1</text><line x1="84%" y1="402" x2="16%" y2="402" stroke="#F5F5F7" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="16%" y="402" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#F5F5F7"/></svg><circle cx="84%" cy="402" r="4" fill="#F5F5F7"/><rect x="2%" y="444" width="96%" height="76" rx="12" fill="#64D2FF" fill-opacity=".05" stroke="#64D2FF"/><text x="50%" y="475" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">With a valid neighbor entry?</text><text x="50%" y="500" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">Skip 01 and 02. Start at 03.</text></svg>
@@ -104,10 +104,18 @@ The neighbor table retained a `REACHABLE` entry. The next ping skipped ARP. I ch
 ## Why does `va` still say `UP` after the link fails?
 
 <Figure caption="Disabling vb makes va lose carrier while it stays enabled">
-<svg width="640" height="512" style="height:512px" role="img" aria-labelledby="veth-en-6-title veth-en-6-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-6-title">Administrative and link states</title><desc id="veth-en-6-desc">The local UP flag stays set while taking vb down removes carrier on va.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">What changes on va when vb stops?</text><text x="24%" y="60" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">BEFORE</text><rect x="2%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="76%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><line x1="46%" y1="120" x2="54%" y2="120" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><text x="50%" y="192" fill="#30D158" font-size="15" font-weight="700" text-anchor="middle">va   ·   LOWER_UP</text><text x="50%" y="216" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state UP</text><text x="24%" y="264" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">AFTER</text><rect x="2%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="344" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#FFB340"/><text x="76%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="344" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">DOWN</text><line x1="46%" y1="324" x2="54%" y2="324" stroke="#FFB340" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="396" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">va   ·   NO-CARRIER</text><text x="50%" y="420" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state DOWN</text><line x1="2%" y1="234" x2="98%" y2="234" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><line x1="50%" y1="432" x2="50%" y2="468" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="50%" y="468" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="50%" y="498" fill="#30D158" font-size="14" font-weight="700" text-anchor="middle">Enable vb → LOWER_UP on va</text></svg>
+<svg width="640" height="512" style="height:512px" role="img" aria-labelledby="veth-en-6-title veth-en-6-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-6-title">Administrative and link states</title><desc id="veth-en-6-desc">The local UP flag stays set while taking vb down removes carrier on va.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">What changes on va when vb stops?</text><text x="24%" y="60" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">BEFORE</text><rect x="2%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="76%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><line x1="46%" y1="120" x2="54%" y2="120" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><text x="50%" y="192" fill="#30D158" font-size="15" font-weight="700" text-anchor="middle">va   ·   LOWER_UP</text><text x="50%" y="216" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state UP</text><text x="24%" y="264" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">AFTER</text><rect x="2%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="344" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#FFB340"/><text x="76%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="344" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">DOWN</text><line x1="46%" y1="324" x2="54%" y2="324" stroke="#FFB340" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="396" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">va   ·   NO-CARRIER</text><text x="50%" y="420" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state DOWN (varies by kernel)</text><line x1="2%" y1="234" x2="98%" y2="234" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><line x1="50%" y1="432" x2="50%" y2="468" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="50%" y="468" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="50%" y="498" fill="#30D158" font-size="14" font-weight="700" text-anchor="middle">Enable vb → LOWER_UP on va</text></svg>
 </Figure>
 
 I disabled only `vb`. The `UP` flag says `va` is administratively enabled. `LOWER_UP` means the driver reports carrier, and that flag disappeared. The ip tool prints `NO-CARRIER` to describe the loss of carrier. The operational state now reads `state DOWN`.
+
+That value depends on the kernel. I repeated the test on the lab server (kernel 4.18) with `va` at index 3.
+
+<Lab title="Kernel 4.18 reports LOWERLAYERDOWN">
+<Shot src="/img/41/lowerdown.webp" w={1720} h={518} phone={{ src: '/img/41/lowerdown-phone.webp', w: 1170, h: 1092 }} name="lowerdown" alt="On kernel 4.18, va showed NO-CARRIER and state LOWERLAYERDOWN after vb went down" />
+</Lab>
+
+Up to kernel 6.1, a device without carrier whose peer index (`@if2`) differed from its own got `LOWERLAYERDOWN`, meaning a lower device was down. A late-2022 change looks up that index in the same namespace and reports `LOWERLAYERDOWN` only if that device is really down. A veth peer lives in another namespace, so the 6.18 kernel in the first lab printed `DOWN`. Either way, `NO-CARRIER` is the sign that the peer went down.
 
 <Lab title="Carrier restored and echo reply received">
 <Shot src="/img/41/restore.webp" w={1720} h={284} phone={{ src: '/img/41/restore-phone.webp', w: 1170, h: 822 }} name="restore" alt="Carrier restored and echo reply received" />
@@ -117,33 +125,77 @@ Bringing `vb` back up restored `LOWER_UP` and `state UP` on `va`. Ping succeeded
 
 <Quiz id="carrier" variants={[{"q":"Both ends are up in Figure 6. Run ip link set vb down on vb’s side. What stays up on va?","a":"Admin state","no":["Link state"],"why":"The administrator left va enabled. The link lost carrier when the peer went down.","at":"administratively enabled"},{"q":"In Figure 6, va has UP and NO-CARRIER. The UP flag is absent on vb. Which action restores this link?","a":"Bring vb up","no":["Bring va up"],"why":"Enabling va again leaves its peer down. Both ends must be up.","at":"Bringing vb back up"}]} />
 
-## Finding the host end of a Pod’s `eth0`
+## Where does a Pod’s `eth0` lead on the host?
 
-<Figure caption="In this topology each Pod has its own veth pair">
-<svg width="640" height="520" style="height:520px" role="img" aria-labelledby="veth-en-7-title veth-en-7-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-7-title">From Pod to host</title><desc id="veth-en-7-desc">Each Pod connects to the host through its own pair. Indices are illustrative.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">Two Pods on one node · example</text><rect x="1%" y="220" width="98%" height="208" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="401" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Host network namespace</text><rect x="2%" y="48" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="81" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Pod A</text><text x="24%" y="111" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">eth0</text><text x="24%" y="191" fill="#64D2FF" font-size="13" font-weight="600" text-anchor="middle">veth A</text><line x1="24%" y1="136" x2="24%" y2="168" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="168" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><line x1="24%" y1="204" x2="24%" y2="248" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="248" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="24%" y="272" fill="#F5F5F7" font-size="15" font-weight="600" text-anchor="middle">vethA</text><line x1="24%" y1="284" x2="24%" y2="316" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="316" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><rect x="54%" y="48" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="76%" y="81" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Pod B</text><text x="76%" y="111" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">eth0</text><text x="76%" y="191" fill="#64D2FF" font-size="13" font-weight="600" text-anchor="middle">veth B</text><line x1="76%" y1="168" x2="76%" y2="136" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="76%" y="136" width="12" height="12" overflow="visible"><path d="M-5 9L0 0L5 9Z" fill="#30D158"/></svg><line x1="76%" y1="248" x2="76%" y2="204" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="76%" y="204" width="12" height="12" overflow="visible"><path d="M-5 9L0 0L5 9Z" fill="#30D158"/></svg><text x="76%" y="272" fill="#F5F5F7" font-size="15" font-weight="600" text-anchor="middle">vethB</text><line x1="76%" y1="316" x2="76%" y2="284" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="76%" y="284" width="12" height="12" overflow="visible"><path d="M-5 9L0 0L5 9Z" fill="#30D158"/></svg><rect x="8%" y="316" width="84%" height="56" rx="12" fill="#30D158" fill-opacity=".06" stroke="#30D158"/><text x="50%" y="349" fill="#30D158" font-size="14" font-weight="700" text-anchor="middle">Host routing or bridging</text><text x="50%" y="468" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">A: eth0@if17 → host: 17: vethA</text><text x="50%" y="500" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">Host: vethA@if2 → A: 2: eth0</text></svg>
+### Its peer is a host cali device
+
+<Figure caption="Pod A’s eth0 pairs with cali89c6e148d50, and /32 routes pick each exit">
+<svg width="640" height="462" style="height:462px" role="img" aria-label="One node, two Pods (measured)" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="50%" y="22" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700">One node, two Pods (measured)</text>
+  <svg x="3%" y="40" width="44%" height="86" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="26" text-anchor="middle" fill="#A1A1A6" font-size="13">Pod A · coredns</text><text x="50%" y="52" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0@if12</text><text x="50%" y="74" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.8/32</text></svg>
+  <svg x="53%" y="40" width="44%" height="86" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="26" text-anchor="middle" fill="#A1A1A6" font-size="13">Pod B</text><text x="50%" y="52" text-anchor="middle" fill="#A1A1A6" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text><text x="50%" y="74" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.3/32</text></svg>
+<rect x="1%" y="160" width="98%" height="290" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <line x1="25%" y1="126" x2="25%" y2="172" stroke="#30D158" stroke-width="1.4"/>
+<text x="27%" y="148" fill="#30D158" font-size="13" font-weight="700">peer</text>
+  <line x1="75%" y1="126" x2="75%" y2="172" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="77%" y="148" fill="#86868B" font-size="13">peer</text>
+  <svg x="5%" y="172" width="40%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="26" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali89c6e148d50</text><text x="50%" y="48" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">12 · @if3</text></svg>
+  <svg x="55%" y="172" width="40%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="36" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali647b1f108f6</text></svg>
+<line x1="25%" y1="300" x2="25%" y2="240" stroke="#30D158" stroke-width="1.4"/><svg x="25%" y="234" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#30D158"/></svg>
+<text x="27%" y="272" fill="#30D158" font-size="13" font-weight="700">selects</text>
+<line x1="75%" y1="300" x2="75%" y2="240" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="234" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#86868B"/></svg>
+<text x="77%" y="272" fill="#86868B" font-size="13">selects</text>
+  <svg x="5%" y="300" width="90%" height="100" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="28" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Node routes · cali on no bridge</text><text x="50%" y="58" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.8 dev cali89c6e148d50</text><text x="50%" y="82" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.3 dev cali647b1f108f6</text></svg>
+<text x="50%" y="434" text-anchor="middle" fill="#86868B" font-size="13">Node network namespace</text>
+</svg>
 </Figure>
 
-Our lab used one pair. Figure 7 uses two. Each Pod has its own `eth0` in a separate namespace. The host bridges frames or routes packets between its ends of the two pairs.
+Our first lab put both ends in namespaces. A Pod keeps only one end inside. Each Pod’s end is named `eth0`, which works because each lives in its own namespace. The other end stays on the host. Pods with `hostNetwork: true` share the host namespace and have no such pair.
 
-CNI configurations vary. Pods with `hostNetwork: true` share the host namespace. For this lookup, `eth0` must be a veth with a host-side peer.
+I traced the coredns Pod on the lab server (RKE2 with the Canal CNI). The shell variable `PID` holds the container’s host PID. Entering the Pod’s namespace, I read `eth0`.
 
-```bash
-nsenter -t "$PID" -n ip -d link show eth0
-peer=$(nsenter -t "$PID" -n ip -o link show eth0 | sed -n 's/.*eth0@if\([0-9]*\):.*/\1/p')
-test -n "$peer" && ip -o link show | awk -v n="$peer:" '$1 == n'
-```
+<Lab title="The Pod’s eth0@if12 pairs with host index 12">
+<Shot src="/img/41/podpeer.webp" w={1720} h={646} phone={{ src: '/img/41/podpeer-phone.webp', w: 1170, h: 1452 }} name="podpeer" alt="eth0@if12 inside the Pod is a veth with link-netnsid 0. Host index 12 is cali89c6e148d50@if3. 10.42.0.3 and 10.42.0.8 each route to their own cali device. cali89c6e148d50 has zero master entries" />
+</Lab>
 
-Set `PID` to a Pod process’s host PID. Verify the type is veth. For `eth0@if17`, look for host index 17. Stop if no index appears. Cross-check the reverse index and CNI attachment.
+The third line shows the device type, `veth`. Looking up 12 on the host gave `cali89c6e148d50@if3`, which points back at the Pod’s `eth0`, index 3. The namespace lab printed a name, `link-netns jd-b`. Here we get only a number, `link-netnsid 0`, because the host namespace has no `ip netns` name.
 
-In a Linux namespace model, `eth0@if4` led to `4: jd-host41@if2`. Figure 7 uses example numbers. I haven’t tested this on a Kubernetes node.
+The cali device isn’t plugged into any bridge. A bridge port shows `master`, and the count is 0. Instead the host routing table has one route per Pod address, and each route selects that Pod’s cali device as the exit. What about traffic leaving the Pod?
 
-## Summary
+<Quiz id="pod" variants={[{"q": "Inside a Pod, eth0@if12 shows link-netnsid 0. Where is the peer?", "a": "The host’s index 12", "no": ["The Pod’s own index 12"], "why": "link-netnsid means the peer is in another namespace, and @if12 is its index there. Index 12 inside the Pod is another device or nothing.", "at": "Looking up 12 on the host"}, {"q": "One more Pod starts on the host in Figure 7. What appears on the host?", "a": "A route to that Pod", "no": ["A bridge port for that Pod"], "why": "The new Pod’s cali device isn’t plugged into a bridge either (zero master). The host adds one route to that Pod’s address, with the cali device as the exit.", "at": "one route per Pod address"}]} />
 
-<Figure caption="A known unicast goes to the learned port">
-<svg width="640" height="464" style="height:464px" role="img" aria-labelledby="veth-en-8-title veth-en-8-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-8-title">Bridge port selection</title><desc id="veth-en-8-desc">The bridge forwards this known unicast to B on port 2 and skips C.</desc><text x="50%" y="21" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Next lab · after learning B’s MAC</text><rect x="25%" y="44" width="50%" height="64" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="83" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">jd-a   ·   va</text><line x1="50%" y1="108" x2="50%" y2="184" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="50%" y="184" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="74%" y="151" fill="#30D158" font-size="13" font-weight="700" text-anchor="middle">TO B</text><rect x="2%" y="184" width="96%" height="108" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="217" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">Linux bridge</text><text x="50%" y="251" fill="#30D158" font-size="14" font-weight="600" text-anchor="middle">FDB   ·   B’s MAC → port 2</text><text x="24%" y="279" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Port 2</text><text x="76%" y="279" fill="#A1A1A6" font-size="13" font-weight="500" text-anchor="middle">Port 3</text><line x1="24%" y1="292" x2="24%" y2="372" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="24%" y="372" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><line x1="76%" y1="292" x2="76%" y2="372" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><rect x="2%" y="372" width="44%" height="80" rx="12" fill="#30D158" fill-opacity=".06" stroke="#30D158"/><rect x="54%" y="372" width="44%" height="80" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="403" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">jd-b   ·   vb</text><text x="76%" y="403" fill="#A1A1A6" font-size="15" font-weight="600" text-anchor="middle">jd-c   ·   vc</text><text x="24%" y="432" fill="#30D158" font-size="14" font-weight="500" text-anchor="middle">Received</text><text x="76%" y="432" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Not forwarded</text></svg>
+### The gateway 169.254.1.1 is not on the host
+
+<Figure caption="The cali device answers ARP for 169.254.1.1, so Pod traffic reaches the node">
+<svg width="640" height="432" style="height:432px" role="img" aria-label="The gateway 169.254.1.1 is not on the node" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="50%" y="22" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700">The gateway 169.254.1.1 is not on the node</text>
+  <svg x="2%" y="40" width="42%" height="56" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="24" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Pod A · eth0</text><text x="50%" y="44" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.8/32</text></svg>
+  <svg x="56%" y="40" width="42%" height="56" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="24" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700">Node · cali89c6…</text><text x="50%" y="44" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">proxy_arp 1</text></svg>
+  <line x1="23%" y1="96" x2="23%" y2="330" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <line x1="77%" y1="96" x2="77%" y2="330" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="50%" y="124" text-anchor="middle" fill="#64D2FF" font-size="14" font-weight="700">01  ARP</text>
+<text x="50%" y="146" text-anchor="middle" fill="#F5F5F7" font-size="13">Who has 169.254.1.1?</text>
+<line x1="23%" y1="158" x2="77%" y2="158" stroke="#64D2FF" stroke-width="1.4"/><svg x="77%" y="158" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg>
+<text x="50%" y="192" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700">02  ARP · cali replies</text>
+<text x="50%" y="214" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:ee:ee:ee:ee:ee</text>
+<line x1="77%" y1="226" x2="23%" y2="226" stroke="#30D158" stroke-width="1.4" stroke-dasharray="4 3"/><svg x="23%" y="226" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#30D158"/></svg>
+<text x="50%" y="260" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">03  Packet</text>
+<text x="50%" y="282" text-anchor="middle" fill="#F5F5F7" font-size="13">sent to ee:ee:…</text>
+<line x1="23%" y1="294" x2="77%" y2="294" stroke="#86868B" stroke-width="1.4"/><svg x="77%" y="294" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#86868B"/></svg>
+<line x1="77%" y1="330" x2="77%" y2="350" stroke="#30D158" stroke-width="1.4"/><svg x="77%" y="349" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg>
+  <svg x="40%" y="356" width="58%" height="64" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="26" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700">The node routes again</text><text x="50%" y="48" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700">by destination IP</text></svg>
+</svg>
 </Figure>
 
-To identify a peer, read the namespace and interface index together. A veth pair has two ends. Give three namespaces one pair each and plug the host ends into a bridge. Now traffic from A has two possible exits. Next we’ll see when C can observe a frame from A and when only B receives it.
+The Pod address is `10.42.0.8/32`. With /32, adding the address creates no connected route covering other addresses. Every packet goes through the default gateway, 169.254.1.1. As we saw earlier, the kernel looks up the gateway’s MAC in the neighbor table.
+
+<Lab title="A gateway the host doesn’t have, and proxy_arp">
+<Shot src="/img/41/proxyarp.webp" w={1720} h={836} phone={{ src: '/img/41/proxyarp-phone.webp', w: 1170, h: 1662 }} name="proxyarp" alt="The Pod default route is via 169.254.1.1 at ee:ee:ee:ee:ee:ee. The host has zero 169.254.1.1 addresses, and proxy_arp on cali89c6e148d50 is 1" />
+</Lab>
+
+The Pod’s neighbor table maps 169.254.1.1 to `ee:ee:ee:ee:ee:ee`, `REACHABLE`. Yet the host has no 169.254.1.1 address; `grep -c` counted 0. That MAC belongs to the host-side cali device, whose `proxy_arp` is 1. With proxy ARP, a device answers ARP for an address it doesn’t own, with its own MAC, if the host has a route to that address. It answers without owning the address. Calico uses this to make the node the gateway without assigning the address. The node then routes by destination IP. A Pod on the same node is reached through the `/32` route in Figure 7.
+
+<Quiz id="parp" variants={[{"q": "In Figure 8, the Pod asks for the MAC of 169.254.1.1. Who answers?", "a": "The host cali device", "no": ["A router owning that IP"], "why": "The host has no 169.254.1.1 address. The cali device with proxy_arp answers with its own MAC.", "at": "belongs to the host-side cali device"}, {"q": "Pod A in Figure 8 (10.42.0.8/32, default via 169.254.1.1) sends to 10.42.0.3 on the same node. What is the next hop?", "a": "169.254.1.1", "no": ["10.42.0.3"], "why": "With /32 there is no connected route covering 10.42.0.3, so the default route applies. The next hop is the gateway 169.254.1.1.", "at": "creates no connected route"}]} />
 
 ## Commands used in the lab
 
@@ -201,9 +253,67 @@ ip netns exec jd-a ping -c 1 -W 2 192.0.2.2
 
 The first loopback failure is intentional. The script gives tcpdump a second to start and limits each capture to five seconds. A short capture fails instead of waiting indefinitely. The count only stops the capture, so inspect the actual frame types. The `EXIT` trap removes the namespaces this run created. Check `sudo ip netns list` afterward. Rerun the whole script for a fresh neighbor table.
 
-## Lab environment and references
+The Pod side (Figures 7 and 8) and the kernel 4.18 comparison ran on the lab server. The `PID` line in the first block fills the variable used in the screenshots.
 
-Ubuntu 24.04 · WSL2 · Linux 6.18.58.1-microsoft-standard-WSL2 · tcpdump 4.99.4
+```bash
+# As root on the RKE2 node: point crictl at RKE2 containerd and get the host PID of coredns
+export PATH=$PATH:/var/lib/rancher/rke2/bin
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/k3s/containerd/containerd.sock
+PID=$(crictl inspect --output go-template --template '{{.info.pid}}' "$(crictl ps -q --name '^coredns$' | head -1)")
+
+# Pod eth0 peer and gateway (read-only)
+nsenter -t "$PID" -n ip -d link show eth0
+peer=$(nsenter -t "$PID" -n ip -o link show eth0 | sed -n 's/.*eth0@if\([0-9]*\):.*/\1/p')
+test -n "$peer" && ip -o link show | awk -v n="$peer:" '$1 == n'
+nsenter -t "$PID" -n ip route
+nsenter -t "$PID" -n ip neigh show 169.254.1.1
+ip -4 -br addr | grep -c 169.254.1.1
+cat /proc/sys/net/ipv4/conf/<cali device>/proxy_arp
+```
+
+```bash
+# LOWERLAYERDOWN on kernel 4.18: a dummy device first puts va at index 3
+ip netns add jd-41a; ip netns add jd-41b
+ip -n jd-41a link add jd-d0 type dummy
+ip link add va netns jd-41a type veth peer name vb netns jd-41b
+ip -n jd-41a link set va up; ip -n jd-41b link set vb up
+ip -n jd-41b link set vb down
+ip -n jd-41a -o link show va
+ip netns del jd-41a; ip netns del jd-41b
+```
+
+## Lab environment and limits
+
+- veth, ARP and carrier labs: Ubuntu 24.04 · WSL2 · Linux 6.18.58.1-microsoft-standard-WSL2 · tcpdump 4.99.4
+- Pod and kernel 4.18 comparison: Rocky Linux 8.10 · kernel 4.18.0-553 · RKE2 v1.28.2 · Canal CNI (Calico and flannel)
+- With a single node, I didn’t trace traffic to Pods on other nodes. Canal connects nodes with flannel VXLAN.
+- I didn’t capture steps 01 and 02 of Figure 8 (the ARP request and proxy reply). The neighbor entry and the Calico docs confirm them.
+- On the Pod side, I only read the existing coredns Pod.
+
+## Summary
+
+<Figure caption="A frame reaches the peer only if route, neighbor MAC and carrier all line up">
+<svg width="640" height="492" style="height:492px" role="img" aria-label="How a frame reaches the peer" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="50%" y="22" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700">How a frame reaches the peer</text>
+  <svg x="25%" y="40" width="50%" height="40" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="26" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ping 192.0.2.2</text></svg>
+<line x1="50%" y1="80" x2="50%" y2="112" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="111" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="53%" y="104" fill="#86868B" font-size="13">selects exit</text>
+  <svg x="8%" y="118" width="84%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="25" text-anchor="middle" fill="#A1A1A6" font-size="13.5">Routing table</text><text x="50%" y="48" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.0/24 dev va</text></svg>
+<line x1="50%" y1="180" x2="50%" y2="212" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="211" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="53%" y="204" fill="#86868B" font-size="13">finds MAC</text>
+  <svg x="8%" y="218" width="84%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="25" text-anchor="middle" fill="#A1A1A6" font-size="13.5">Neighbor table · ARP if missing</text><text x="50%" y="48" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:0d:0e:4c:fb:39</text></svg>
+<line x1="50%" y1="280" x2="50%" y2="312" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="311" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="53%" y="304" fill="#86868B" font-size="13">if LOWER_UP</text>
+  <svg x="8%" y="318" width="84%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="25" text-anchor="middle" fill="#A1A1A6" font-size="13.5">Carrier</text><text x="50%" y="48" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">va · LOWER_UP</text></svg>
+<line x1="50%" y1="380" x2="50%" y2="412" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="411" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="53%" y="404" fill="#86868B" font-size="13">hands over</text>
+  <svg x="8%" y="418" width="84%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="25" text-anchor="middle" fill="#30D158" font-size="13.5">Peer</text><text x="50%" y="48" text-anchor="middle" fill="#30D158" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vb, index 2 in jd-b</text></svg>
+</svg>
+</Figure>
+
+To identify a peer, read the namespace and interface index together. For a frame to reach the peer, the route picks the exit, the neighbor table (or ARP) supplies the MAC, and the carrier must be up. Pods use the same veth. On the lab server, though, Calico doesn’t plug the host end into a bridge; it uses `/32` routes and proxy ARP. Next we’ll plug host ends into a Linux bridge and see when C also sees a frame sent to B.
+
+## References
 
 - [veth(4)](https://man7.org/linux/man-pages/man4/veth.4.html)
 - [network_namespaces(7)](https://man7.org/linux/man-pages/man7/network_namespaces.7.html)
@@ -211,3 +321,5 @@ Ubuntu 24.04 · WSL2 · Linux 6.18.58.1-microsoft-standard-WSL2 · tcpdump 4.99.
 - [arp(7)](https://man7.org/linux/man-pages/man7/arp.7.html)
 - [Linux operational states](https://docs.kernel.org/networking/operstates.html)
 - [Kubernetes networking](https://kubernetes.io/docs/concepts/services-networking/)
+- [Calico FAQ: 169.254.1.1, proxy ARP, ee:ee:ee:ee:ee:ee](https://docs.tigera.io/calico/latest/reference/faq)
+- [linkwatch: only report IF_OPER_LOWERLAYERDOWN if iflink is actually down (8c55facecd7a)](https://github.com/torvalds/linux/commit/8c55facecd7a)
