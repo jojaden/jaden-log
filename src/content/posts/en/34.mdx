@@ -556,7 +556,7 @@ for l in log:
 cd /tmp/jd-k1/cp
 case "$1" in
 etcd) nohup bin/etcd --name lab --data-dir etcd-data --listen-client-urls http://127.0.0.1:23790 --advertise-client-urls http://127.0.0.1:23790 --listen-peer-urls http://127.0.0.1:23800 --initial-advertise-peer-urls http://127.0.0.1:23800 --initial-cluster lab=http://127.0.0.1:23800 > log/etcd.log 2>&1 & echo $! > etcd.pid ;;
-apiserver) nohup bin/kube-apiserver --etcd-servers http://127.0.0.1:23790 --bind-address 127.0.0.1 --secure-port 26443 --advertise-address 10.255.152.53 --cert-dir pki/serving --service-account-issuer https://kubernetes.default.svc --service-account-key-file pki/sa.pub --service-account-signing-key-file pki/sa.key --service-cluster-ip-range 10.250.0.0/16 --token-auth-file pki/tokens.csv --authorization-mode RBAC > log/apiserver.log 2>&1 & echo $! > apiserver.pid ;;
+apiserver) nohup bin/kube-apiserver --etcd-servers http://127.0.0.1:23790 --bind-address 127.0.0.1 --secure-port 26443 --advertise-address <node-ip> --cert-dir pki/serving --service-account-issuer https://kubernetes.default.svc --service-account-key-file pki/sa.pub --service-account-signing-key-file pki/sa.key --service-cluster-ip-range 10.250.0.0/16 --token-auth-file pki/tokens.csv --authorization-mode RBAC > log/apiserver.log 2>&1 & echo $! > apiserver.pid ;;
 cm) nohup bin/kube-controller-manager --kubeconfig kubeconfig --bind-address 127.0.0.1 --secure-port 20257 --leader-elect=false --service-account-private-key-file pki/sa.key --root-ca-file pki/serving/apiserver.crt > log/cm.log 2>&1 & echo $! > cm.pid ;;
 esac
 ```
