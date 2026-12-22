@@ -1,0 +1,547 @@
+---
+title: "lease · fencing — CAS로 DB는 지켰는데 볼륨이 남았다"
+description: "QA의 비정상 시험 뒤 OpenStack에 볼륨이 남아 있었다. DB 쓰기에는 lease 소유권 조건을 걸어 두었는데, 그 조건은 lease를 잃고 깨어난 Pod가 볼륨을 만드는 것까지 막지는 못한다."
+pubDate: 2026-12-21T10:00:00+09:00
+category: "Database"
+subcategory: "실전 · 트러블슈팅"
+tags: ["lease", "fencing token", "CAS", "동시성", "OpenStack"]
+---
+
+<Lead>
+QA의 비정상 시험 뒤 OpenStack에 볼륨이 남아 있었다. DB 쓰기에는 lease 소유권(owner·epoch) 조건을 걸어 두었는데, 그 조건은 lease를 잃고 깨어난 Pod가 볼륨을 만드는 것까지 막지는 못한다. 재현해 보니 오히려 그 볼륨의 UUID를 적는 쓰기를 막아서, 롤백이 지울 수 없는 볼륨이 남았다. 외부 호출 바로 앞에서 소유권을 다시 묻게 고쳤고, 그 과정을 재현과 함께 적는다.
+</Lead>
+
+[CAS 글](/3)의 뒷이야기다. 그 뒤 job을 여러 Pod가 lease로 나눠 실행하게 바꾸면서, 같은 job을 두 Pod가 동시에 붙잡는 경우가 생겼다.
+
+## 증상: 비정상 시험 뒤 볼륨이 남았다
+
+QA가 비정상 시험을 돌린 뒤 OpenStack에 볼륨이 남은 걸 봤다. 그때 로그는 남아 있지 않다. 이 서비스의 롤백은 task 행에 적힌 볼륨만 지우니, 볼륨이 생겼는데 그 UUID가 task 행에 없으면 롤백이 지나가도 남는다.
+
+<Figure caption="롤백은 task 행에 적힌 볼륨만 지운다. 포인터가 없는 vol-a는 롤백이 모른다">
+<svg width="640" height="360" style="height:360px" role="img" aria-label="DB의 task 행에는 vol-b만 적혀 있다. 롤백은 그 행을 읽고 적힌 것만 지운다. OpenStack의 vol-b는 지워지고 포인터가 없는 vol-a는 남는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0" y="18" fill="#F5F5F7" font-size="15" font-weight="700">롤백은 포인터만 따라간다</text>
+<text x="0" y="40" fill="#A1A1A6" font-size="13">재현 결과 · DB 쓰기에만 소유권 조건을 건 경우</text>
+  <svg x="0%" y="58" width="100%" height="56" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="23" fill="#A1A1A6" font-size="13">DB · task 행</text><text x="14" y="44" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">volume_id = vol-b</text></svg>
+<line x1="20%" y1="114" x2="20%" y2="144" stroke="#86868B" stroke-width="1.4"/><svg x="20%" y="143" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="23%" y="137" fill="#86868B" font-size="13">읽는다</text>
+  <svg x="0%" y="150" width="40%" height="44" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="27" fill="#F5F5F7" font-size="14" font-weight="700">롤백</text></svg>
+<line x1="20%" y1="194" x2="20%" y2="226" stroke="#86868B" stroke-width="1.4"/><svg x="20%" y="225" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="23%" y="217" fill="#86868B" font-size="13">적힌 것만 지운다</text>
+<rect x="0%" y="232" width="100%" height="120" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="256" fill="#A1A1A6" font-size="13">OpenStack</text>
+<svg x="4%" y="270" width="42%" height="66" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="20" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vol-b</text><text x="50%" y="38" text-anchor="middle" fill="#30D158" font-size="13">지운다</text></svg>
+<svg x="54%" y="270" width="42%" height="66" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-dasharray="4 3"/><text x="50%" y="20" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vol-a</text><text x="50%" y="38" text-anchor="middle" fill="#FF8A80" font-size="13">남는다 · 포인터 없음</text></svg>
+</svg>
+</Figure>
+
+마감 쪽 CAS에 소유권 조건을 넣을 때, 그 조건으로 막지 못하는 창 하나를 문서에 함께 적어 두었다. lease를 잃은 Pod가 외부 자원을 만드는 창이다.
+
+## lease와 epoch로 job을 나눠 가진다
+
+Pod 1\~3개가 job을 나눠 실행한다. 누가 실행할지는 `job_claim` 행 하나가 정하고, 그 권리는 `lease_until`까지만 유효해서 lease라고 부른다.
+
+```sql title="job_claim · claim과 갱신 (줄임)"
+-- claim: lease가 비었거나 끝난 행만 잡고 epoch를 1 올린다
+UPDATE job_claim
+   SET owner = 'B', lease_until = now() + INTERVAL '30 seconds', epoch = epoch + 1
+ WHERE job_id = 42 AND (lease_until IS NULL OR lease_until < now());
+
+-- 갱신: 내 owner·epoch이고 lease가 살아 있을 때만 늘린다
+UPDATE job_claim
+   SET lease_until = now() + INTERVAL '30 seconds'
+ WHERE job_id = 42 AND owner = 'A' AND epoch = 4 AND lease_until > now();
+```
+
+lease는 30초다. 실행 중인 Pod는 10초마다 갱신하고, 갱신이 0행이면 소유권을 잃은 것으로 보고 실행 ctx를 취소한다. 다른 Pod는 15초마다 폴링하다가 lease가 끝난 행을 주워 간다. 시각 비교는 모두 DB의 `now()`로 해서 Pod마다 시계가 달라도 판정이 갈리지 않는다.
+
+<Figure caption="재현 실측: A는 1초부터 32초까지 멈춰 갱신 틱 셋을 놓쳤고, lease가 30초에 끝나자 B가 31초 폴링에서 epoch를 4에서 5로 올려 가져갔다">
+<svg width="640" height="342" style="height:342px" role="img" aria-label="A는 0초에 claim하고 1초부터 32초까지 멈춘다. 10, 20, 30초 갱신 틱을 놓쳐 A의 lease는 30초에 끝난다. B는 1초와 16초 폴링에서는 못 가져가고 31초에 epoch를 4에서 5로 올려 가져간다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0" y="18" fill="#F5F5F7" font-size="15" font-weight="700">30초 안에 갱신하지 못하면 넘어간다</text>
+<text x="0" y="40" fill="#A1A1A6" font-size="13">재현 실측 · lease 30s, 갱신 10s, 폴링 15s</text>
+<text x="0" y="82" fill="#F5F5F7" font-size="14" font-weight="700">A</text>
+<rect x="21.00%" y="62" width="77.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="21.00%" y="62" width="1.71%" height="30" rx="4" fill="#86868B"/>
+<rect x="22.71%" y="62" width="53.04%" height="30" rx="4" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-dasharray="4 3"/><text x="49.23%" y="82.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">멈춤</text>
+<rect x="75.76%" y="62" width="13.69%" height="30" rx="4" fill="rgba(255,138,128,.45)"/>
+<text x="82.60%" y="82" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">깨어남</text>
+<text x="0" y="118" fill="#A1A1A6" font-size="13">A의 lease</text>
+<rect x="21.00%" y="108" width="51.33%" height="14" rx="4" fill="#FFB340" opacity="0.55"/>
+<text x="38.11%" y="148" text-anchor="middle" fill="#FF8A80" font-size="14" font-weight="700">✕</text>
+<text x="55.22%" y="148" text-anchor="middle" fill="#FF8A80" font-size="14" font-weight="700">✕</text>
+<text x="72.33%" y="148" text-anchor="middle" fill="#FF8A80" font-size="14" font-weight="700">✕</text>
+<text x="38.11%" y="168" text-anchor="middle" fill="#FF8A80" font-size="13">갱신 놓침</text>
+  <line x1="72.33%" y1="100" x2="72.33%" y2="130" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="0" y="212" fill="#F5F5F7" font-size="14" font-weight="700">B</text>
+<rect x="21.00%" y="192" width="77.00%" height="30" rx="4" fill="rgba(255,255,255,.04)"/>
+<circle cx="22.71%" cy="207" r="6" fill="none" stroke="#86868B" stroke-width="1.6"/>
+<circle cx="48.38%" cy="207" r="6" fill="none" stroke="#86868B" stroke-width="1.6"/>
+<text x="48.38%" y="240" text-anchor="middle" fill="#86868B" font-size="13">폴링</text>
+<rect x="74.04%" y="192" width="23.96%" height="30" rx="4" fill="#FFB340"/>
+<text x="96.29%" y="270" text-anchor="end" fill="#FFB340" font-size="13.5" font-weight="700">31s 인수 · epoch 4→5</text>
+<text x="0" y="296" fill="#A1A1A6" font-size="13">B의 lease</text>
+<rect x="74.04%" y="286" width="23.96%" height="14" rx="4" fill="#FFB340" opacity="0.55"/>
+  <line x1="21.00%" y1="312" x2="21.00%" y2="318" stroke="#86868B" stroke-width="1.4"/>
+<text x="21.00%" y="334" text-anchor="middle" fill="#86868B" font-size="13">0</text>
+  <line x1="38.11%" y1="312" x2="38.11%" y2="318" stroke="#86868B" stroke-width="1.4"/>
+<text x="38.11%" y="334" text-anchor="middle" fill="#86868B" font-size="13">10</text>
+  <line x1="55.22%" y1="312" x2="55.22%" y2="318" stroke="#86868B" stroke-width="1.4"/>
+<text x="55.22%" y="334" text-anchor="middle" fill="#86868B" font-size="13">20</text>
+  <line x1="72.33%" y1="312" x2="72.33%" y2="318" stroke="#86868B" stroke-width="1.4"/>
+<text x="72.33%" y="334" text-anchor="middle" fill="#86868B" font-size="13">30</text>
+  <line x1="89.44%" y1="312" x2="89.44%" y2="318" stroke="#86868B" stroke-width="1.4"/>
+<text x="89.44%" y="334" text-anchor="end" fill="#86868B" font-size="13">40s</text>
+</svg>
+</Figure>
+
+A는 소유권을 잃은 걸 다음 갱신 틱에서야 알고 갱신 요청도 5초까지 걸릴 수 있으니, lease를 잃은 뒤 최대 15초 동안은 자기가 소유자인 줄 안다. 그사이 B는 claim하면서 `epoch`를 4에서 5로 올렸다. `epoch`는 claim할 때마다 1씩 오르는 번호이고, Martin Kleppmann이 fencing token이라고 부른 것과 같은 역할을 한다[^fencing].
+
+## 앞 글의 CAS는 Pod가 바뀐 걸 몰랐다
+
+[CAS 글](/3)의 마감 문장은 `run_seq`·`state`·`action` 세 조건으로 마감 경합을 막았다. 셋 다 "지금 이 job이 내가 시작한 그 실행인가"를 묻는 조건이다. 그런데 B가 lease를 가져가는 건 새 실행이 아니라 같은 실행을 이어받는 것이라 `run_seq`도 `action`도 그대로다. 세 조건만으로는 A와 B를 가를 수 없었다.
+
+<Figure caption="A가 마감할 때 run_seq·state·action은 모두 맞는다. owner·epoch을 더하면 A의 epoch 4가 행의 5와 달라 0행이 된다">
+<svg width="640" height="518" style="height:518px" role="img" aria-label="위: run_seq 3, state running, action start 세 조건이 모두 맞아 A의 마감이 1행으로 job을 취소로 마감한다. 아래: owner와 epoch를 더하면 행은 B와 5라서 0행이 되고 B가 이어서 마감한다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0" y="18" fill="#F5F5F7" font-size="15" font-weight="700">앞 글의 세 조건은 A와 B를 가르지 못한다</text>
+<text x="0" y="40" fill="#A1A1A6" font-size="13">A의 40s 마감 UPDATE · 행은 B가 epoch 5로 쥠</text>
+  <svg x="0%" y="56" width="100%" height="122" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="24" fill="#F5F5F7" font-size="13.5" font-weight="700">run_seq · state · action만</text><text x="14" y="50" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">run_seq = 3</text><text x="62%" y="50" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">3</text><text x="93%" y="50" text-anchor="end" fill="#30D158" font-size="14" font-weight="700">✓</text><text x="14" y="76" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">state = &#39;running&#39;</text><text x="62%" y="76" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">running</text><text x="93%" y="76" text-anchor="end" fill="#30D158" font-size="14" font-weight="700">✓</text><text x="14" y="102" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">action = &#39;start&#39;</text><text x="62%" y="102" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">start</text><text x="93%" y="102" text-anchor="end" fill="#30D158" font-size="14" font-weight="700">✓</text></svg>
+<line x1="50%" y1="178" x2="50%" y2="202" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="201" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <svg x="0%" y="208" width="100%" height="40" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="50%" y="25" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">1행 통과 · A가 job을 취소로 마감</text></svg>
+  <g class="fx-in" style="--d:0.50s"><svg x="0%" y="270" width="100%" height="174" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="24" fill="#F5F5F7" font-size="13.5" font-weight="700">+ owner · epoch</text><text x="14" y="50" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">run_seq = 3</text><text x="62%" y="50" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">3</text><text x="93%" y="50" text-anchor="end" fill="#30D158" font-size="14" font-weight="700">✓</text><text x="14" y="76" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">state = &#39;running&#39;</text><text x="62%" y="76" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">running</text><text x="93%" y="76" text-anchor="end" fill="#30D158" font-size="14" font-weight="700">✓</text><text x="14" y="102" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">action = &#39;start&#39;</text><text x="62%" y="102" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">start</text><text x="93%" y="102" text-anchor="end" fill="#30D158" font-size="14" font-weight="700">✓</text><text x="14" y="128" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">owner = &#39;A&#39;</text><text x="62%" y="128" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">B</text><text x="93%" y="128" text-anchor="end" fill="#FF8A80" font-size="14" font-weight="700">✕</text><text x="14" y="154" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">epoch = 4</text><text x="62%" y="154" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">5</text><text x="93%" y="154" text-anchor="end" fill="#FF8A80" font-size="14" font-weight="700">✕</text></svg></g>
+  <g class="fx-in" style="--d:0.50s"><line x1="50%" y1="444" x2="50%" y2="468" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="467" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.50s"><svg x="0%" y="474" width="100%" height="40" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="25" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">0행 거부 · B가 이어서 마감</text></svg></g>
+</svg>
+</Figure>
+
+<Lab title="CAS만 있으면 lease를 잃은 A가 job을 취소로 마감하고 B의 볼륨 포인터를 덮었다">
+
+실습 서버의 CockroachDB에 `job`, `job_claim`, `volume_task` 세 테이블을 만들고, OpenStack은 Go 안의 흉내로 두었다. 상수는 운영 값 그대로(lease 30초, 갱신 10초, 폴링 15초)다. A는 claim 직후 1초에서 32초까지 멈추게 했다.
+
+```text frame="terminal" title="실행 결과 · CAS만" {7,11-12,14,17,19-20,22}
+$ go run . cas
+  0.0s  A claim · epoch 4, lease 30s
+  1.0s  A 멈춤 (GC 정지 · 네트워크 단절)
+ 10.0s  A 갱신 틱을 놓침 (멈춰 있음)
+ 20.0s  A 갱신 틱을 놓침 (멈춰 있음)
+ 30.0s  A 갱신 틱을 놓침 (멈춰 있음)
+ 31.0s  B 인수 · epoch 4→5
+ 31.0s  (openstack) vol-b 생성
+ 31.0s  B task 행에 vol-b → 1행
+ 32.0s  A 깨어남 · 아직 자기가 소유자인 줄 안다
+ 32.0s  (openstack) vol-a 생성
+ 32.0s  A task 행에 vol-a → 1행
+ 40.0s  A 갱신 0행 → 소유권 상실, 실행 ctx 취소
+ 40.1s  A 마감 cancelled → 1행
+ 41.0s  B 갱신 lease_until → 71.0s
+ 42.0s  (openstack) vol-b 붙임
+ 42.0s  B 마감 success → 0행
+
+job 42          done / cancelled
+task 행 볼륨    vol-a
+OpenStack       vol-a, vol-b
+고아 볼륨       vol-b
+A의 외부 호출   1
+```
+
+32초에 깨어난 A가 `vol-a`를 만들고 task 행을 덮었다. 40초 갱신에서야 소유권을 잃은 걸 알고 마감했는데, 그 마감이 1행으로 이겼다. B는 계속 돌아 42초에 성공으로 마감하려 했지만 0행이었다. job은 취소로 끝났고, 롤백이 아는 볼륨은 `vol-a`뿐이라 B가 만든 `vol-b`가 남는다.
+
+</Lab>
+
+그래서 마감과 task 쓰기의 CAS에 소유권 조건을 더했다. 조건은 `job_claim` 행에 내 owner·epoch이 아직 있는지를 같은 문장 안에서 본다.
+
+```sql title="job 마감 · 소유권 조건을 더한 CAS (줄임)" ins={3-5}
+UPDATE job SET state = 'done', result = 'cancelled'
+ WHERE id = 42 AND run_seq = 3 AND state = 'running' AND action = 'start'
+   AND EXISTS (SELECT 1 FROM job_claim
+                WHERE job_id = 42 AND owner = 'A' AND epoch = 4
+                  AND lease_until > now())
+```
+
+task 쓰기에는 `lease_until > now()`를 넣지 않았다. 아직 아무도 가져가지 않았다면 UUID는 적히는 편이 낫다고 봤다. 사용자 취소처럼 claim 밖에서 하는 마감에는 조건 전체를 걸지 않는다. 걸면 Pod가 죽은 job을 영영 취소할 수 없다.
+
+## 깨어난 Pod가 볼륨을 만들었다
+
+조건을 넣은 뒤 같은 장면을 다시 그려 보면 DB는 깨끗하다. A의 task 쓰기와 마감은 둘 다 0행으로 막히고, job은 B의 성공으로 끝난다. 그런데 A가 32초에 보낸 볼륨 생성 요청은 DB를 거치지 않는다.
+
+<Figure cover caption="재현 실측: A는 32초에 vol-a를 만들었고, 그 UUID를 적는 task 쓰기는 epoch가 달라 0행으로 막혔다. 40초에 취소될 때까지 A는 OpenStack을 계속 부를 수 있었다">
+<svg width="640" height="400" style="height:400px" role="img" aria-label="B는 31초에 epoch 5로 인수해 vol-b를 만들고 task 행에 1행으로 적는다. 32초에 깨어난 A가 vol-a를 만들지만 task 쓰기는 0행이다. A는 40초에 취소된다. task 행에는 vol-b, 남은 볼륨은 vol-a" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0" y="18" fill="#F5F5F7" font-size="15" font-weight="700">DB는 막았는데 볼륨은 생겼다</text>
+<text x="0" y="40" fill="#A1A1A6" font-size="13">재현 실측 · DB 쓰기에 소유권 조건, 28–44s</text>
+<text x="4%" y="66" fill="#A1A1A6" font-size="13" font-weight="700">Pod A</text>
+<rect x="4.00%" y="74" width="92.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="4.00%" y="74" width="23.00%" height="26" rx="4" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-dasharray="4 3"/>
+<text x="15.50%" y="92" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">멈춤</text>
+<rect x="27.00%" y="74" width="46.00%" height="26" rx="4" fill="rgba(255,138,128,.45)"/>
+<text x="75.30%" y="92" fill="#FF8A80" font-size="13" font-weight="700">40s 취소</text>
+<text x="4%" y="128" fill="#A1A1A6" font-size="13" font-weight="700">Pod B</text>
+<rect x="4.00%" y="136" width="92.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="21.25%" y="136" width="63.83%" height="26" rx="4" fill="#FFB340"/>
+<text x="52.88%" y="154" text-anchor="middle" fill="#1d1d1f" font-size="13" font-weight="700">인수 · epoch 5</text>
+<text x="4%" y="190" fill="#A1A1A6" font-size="13" font-weight="700">OpenStack</text>
+<rect x="4.00%" y="198" width="92.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<circle cx="21.25%" cy="211" r="6" fill="#FFB340"/>
+<text x="17.75%" y="216" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vol-b</text>
+<circle cx="27.00%" cy="211" r="6" fill="#FF8A80"/>
+<text x="30.50%" y="216" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vol-a</text>
+<text x="4%" y="252" fill="#A1A1A6" font-size="13" font-weight="700">task 행</text>
+<rect x="4.00%" y="260" width="92.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<text x="21.25%" y="278" text-anchor="middle" data-on="1" fill="#30D158" font-size="14" font-weight="700">✓</text>
+<text x="18.25%" y="278" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">1행</text>
+<text x="27.00%" y="278" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="14" font-weight="700">✕</text>
+<text x="30.00%" y="278" fill="#FF8A80" font-size="13" font-weight="700">vol-a 0행</text>
+  <line x1="27.00%" y1="64" x2="27.00%" y2="290" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <line x1="4.00%" y1="296" x2="4.00%" y2="302" stroke="#86868B" stroke-width="1.4"/>
+<text x="4.00%" y="318" text-anchor="middle" fill="#86868B" font-size="13">28</text>
+  <line x1="27.00%" y1="296" x2="27.00%" y2="302" stroke="#86868B" stroke-width="1.4"/>
+<text x="27.00%" y="318" text-anchor="middle" fill="#86868B" font-size="13">32</text>
+  <line x1="50.00%" y1="296" x2="50.00%" y2="302" stroke="#86868B" stroke-width="1.4"/>
+<text x="50.00%" y="318" text-anchor="middle" fill="#86868B" font-size="13">36</text>
+  <line x1="73.00%" y1="296" x2="73.00%" y2="302" stroke="#86868B" stroke-width="1.4"/>
+<text x="73.00%" y="318" text-anchor="middle" fill="#86868B" font-size="13">40</text>
+  <line x1="96.00%" y1="296" x2="96.00%" y2="302" stroke="#86868B" stroke-width="1.4"/>
+<text x="96.00%" y="318" text-anchor="end" fill="#86868B" font-size="13">44s</text>
+  <svg x="0%" y="334" width="48%" height="58" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="14" y="23" fill="#A1A1A6" font-size="13">task 행</text><text x="14" y="44" fill="#30D158" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vol-b</text></svg>
+  <svg x="52%" y="334" width="48%" height="58" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="14" y="23" fill="#A1A1A6" font-size="13">남은 볼륨</text><text x="14" y="44" fill="#FF8A80" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vol-a</text></svg>
+</svg>
+</Figure>
+
+<Lab title="DB에 소유권 조건을 걸어도 A가 만든 vol-a는 남았다">
+
+```text frame="terminal" title="실행 결과 · DB 쓰기에 소유권 조건" {11-12,14,17,20,22}
+$ go run . dbfence
+  0.0s  A claim · epoch 4, lease 30s
+  1.0s  A 멈춤 (GC 정지 · 네트워크 단절)
+ 10.0s  A 갱신 틱을 놓침 (멈춰 있음)
+ 20.0s  A 갱신 틱을 놓침 (멈춰 있음)
+ 30.0s  A 갱신 틱을 놓침 (멈춰 있음)
+ 31.0s  B 인수 · epoch 4→5
+ 31.0s  (openstack) vol-b 생성
+ 31.1s  B task 행에 vol-b → 1행
+ 32.0s  A 깨어남 · 아직 자기가 소유자인 줄 안다
+ 32.0s  (openstack) vol-a 생성
+ 32.0s  A task 행에 vol-a → 0행
+ 40.0s  A 갱신 0행 → 소유권 상실, 실행 ctx 취소
+ 40.1s  A 마감 cancelled → 0행
+ 41.0s  B 갱신 lease_until → 71.0s
+ 42.1s  (openstack) vol-b 붙임
+ 42.1s  B 마감 success → 1행
+
+job 42          done / success
+task 행 볼륨    vol-b
+OpenStack       vol-a, vol-b
+고아 볼륨       vol-a
+A의 외부 호출   1
+```
+
+job은 B의 성공으로 끝났고 task 행에는 `vol-b`가 남았다. 대신 A가 만든 `vol-a`는 포인터가 막혀 롤백 목록에 들어가지 못했다.
+
+</Lab>
+
+DB 조건은 맞게 동작했는데, 거부된 값이 볼륨을 가리키는 유일한 포인터였다. QA에서 본 볼륨이 이 길로 생긴 건지는 로그가 없어 확인하지 못했지만, 이 구조에서는 lease를 잃은 뒤 최대 15초 동안 같은 일이 일어날 수 있다.
+
+DB 쪽 조건이 막지 못한 이유는 받는 쪽에 있다. Kleppmann의 글에서 fencing token이 통하는 건 저장소가 토큰을 검사하기 때문이다.
+
+> 이렇게 하려면 저장소가 직접 토큰을 검사하고, 토큰이 뒤로 간 쓰기는 거부해야 한다.
+
+[Martin Kleppmann, "How to do distributed locking"](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) (2016, 내가 옮김)
+
+DB 쪽은 이 조건을 채운다. `job_claim`의 epoch를 같은 문장 안에서 보고 옛 번호의 쓰기를 거부한다. OpenStack 볼륨 API는 우리 epoch를 받지 않는다. 요청이 도착하면 누가 보냈든 볼륨을 만든다.
+
+<Figure caption="DB는 쓰기마다 epoch를 검사해 4를 거부한다. OpenStack에는 epoch를 실을 자리가 없어 A의 요청도 받아들인다">
+<svg width="640" height="316" style="height:316px" role="img" aria-label="왼쪽 DB: epoch 4인 A의 task 쓰기를 job_claim 행의 epoch 5와 비교해 0행으로 거부한다. 오른쪽 OpenStack: 볼륨 API에는 epoch를 받을 자리가 없어 A의 볼륨 생성이 그대로 vol-a를 만든다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0" y="18" fill="#F5F5F7" font-size="15" font-weight="700">받는 쪽이 번호를 볼 수 있나</text>
+<text x="0" y="40" fill="#A1A1A6" font-size="13">lease를 잃은 A가 epoch 4로 보낸 두 요청</text>
+<text x="1%" y="74" fill="#FFB340" font-size="14" font-weight="700">DB</text>
+<svg x="0%" y="88" width="47%" height="40" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="25.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Pod A · epoch 4</text></svg>
+<line x1="23.5%" y1="128" x2="23.5%" y2="166" stroke="#86868B" stroke-width="1.4"/><svg x="23.5%" y="165" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="25.5%" y="155" fill="#86868B" font-size="13">task 쓰기</text>
+<svg x="0%" y="172" width="47%" height="58" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)"/><text x="50%" y="20" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">job_claim 행</text><text x="50%" y="38" text-anchor="middle" fill="#A1A1A6" font-size="13">epoch 5와 비교</text></svg>
+<line x1="23.5%" y1="230" x2="23.5%" y2="260" stroke="#86868B" stroke-width="1.4"/><svg x="23.5%" y="259" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<svg x="0%" y="266" width="47%" height="42" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="26.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">0행 · 거부</text></svg>
+  <g class="fx-in" style="--d:0.50s"><text x="54%" y="74" fill="#F5F5F7" font-size="14" font-weight="700">OpenStack</text></g>
+  <g class="fx-in" style="--d:0.50s"><svg x="53%" y="88" width="47%" height="40" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="25.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Pod A · epoch 4</text></svg></g>
+  <g class="fx-in" style="--d:0.50s"><line x1="76.5%" y1="128" x2="76.5%" y2="166" stroke="#86868B" stroke-width="1.4"/><svg x="76.5%" y="165" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.50s"><text x="78.5%" y="155" fill="#86868B" font-size="13">볼륨 생성</text></g>
+  <g class="fx-in" style="--d:0.50s"><svg x="53%" y="172" width="47%" height="58" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="20" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">볼륨 API</text><text x="50%" y="38" text-anchor="middle" fill="#A1A1A6" font-size="13">epoch 받을 자리 없음</text></svg></g>
+  <g class="fx-in" style="--d:0.50s"><line x1="76.5%" y1="230" x2="76.5%" y2="260" stroke="#86868B" stroke-width="1.4"/><svg x="76.5%" y="259" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg></g>
+  <g class="fx-in" style="--d:0.50s"><svg x="53%" y="266" width="47%" height="42" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="50%" y="26.0" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">vol-a 생성</text></svg></g>
+</svg>
+</Figure>
+
+받는 쪽이 검사할 수 없으면 보내는 쪽이 보내기 직전에 물어야 한다. 같은 서비스의 다른 작업 흐름 하나는 이미 외부 자원을 건드리기 직전마다 소유권을 묻고 있었다(15곳). OpenStack 간 작업에는 그런 확인이 한 곳도 없었다.
+
+## 외부 호출 직전에 묻고, 통과하면 lease를 늘린다
+
+`claim.Ensure`는 실행 ctx에 실린 소유권으로 갱신 UPDATE를 한 번 보낸다. 1행이면 아직 내 것이고, 0행이면 `ErrOwnershipLost`다. 회사 코드라 이름을 바꾸고 줄였다.
+
+```go title="claim/context.go · Ensure (줄임)" {9,13-15}
+// Ensure 는 외부 자원을 건드리기 직전에 이 실행이 아직 claim 소유자인지 묻는다.
+// 묻는 방법이 갱신 UPDATE 라서, 통과하면 lease 가 그 자리에서 30초 늘어난다
+func Ensure(ctx context.Context, jobID uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	own, ok := ctx.Value(ctxKey{}).(ownership)
+	if !ok {
+		return nil // claim 밖에서 도는 사용자 취소 같은 경로는 묻지 않는다
+	}
+	if own.token.JobID != jobID {
+		return ErrTokenMismatch
+	}
+	owned, err := own.renew(ctx) // UPDATE … WHERE owner = ? AND epoch = ? AND lease_until > now()
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return ErrOwnershipLost
+	}
+	return nil
+}
+```
+
+묻는 방법을 갱신 UPDATE로 한 데는 까닭이 있다. 통과하는 순간 `lease_until`이 30초 밀리고, 다른 Pod는 lease가 끝난 행만 가져갈 수 있으니 그 30초 동안은 아무도 끼어들 수 없다.
+
+<Figure caption="재현 실측: A의 Ensure는 32초에 0행이라 볼륨을 만들지 않았다. B는 42.1초 Ensure에서 lease를 72초로 늘린 뒤 볼륨을 붙였다">
+<svg width="640" height="420" style="height:420px" role="img" aria-label="A는 32초에 깨어나 Ensure가 0행이라 멈춘다. B는 31초 Ensure로 lease를 61초까지, 41초 갱신으로 71초까지, 42.1초 Ensure로 72.0초까지 늘리고 vol-b를 만들고 붙인다. A의 외부 호출은 0번" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0" y="18" fill="#F5F5F7" font-size="15" font-weight="700">묻는 순간 lease가 늘어난다</text>
+<text x="0" y="40" fill="#A1A1A6" font-size="13">재현 실측 · 외부 호출 직전 확인, 28–44s</text>
+<text x="4%" y="66" fill="#A1A1A6" font-size="13" font-weight="700">Pod A</text>
+<rect x="4.00%" y="74" width="92.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="4.00%" y="74" width="23.00%" height="26" rx="4" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-dasharray="4 3"/>
+<text x="15.50%" y="92" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">멈춤</text>
+<text x="28.50%" y="92" fill="#FF8A80" font-size="13" font-weight="700">32s Ensure 0행 · 멈춤</text>
+<text x="4%" y="128" fill="#A1A1A6" font-size="13" font-weight="700">Pod B · 점 = Ensure</text>
+<rect x="4.00%" y="136" width="92.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="21.25%" y="136" width="63.83%" height="26" rx="4" fill="#FFB340" opacity=".85"/>
+<circle cx="21.25%" cy="149" r="5" fill="#F5F5F7"/>
+<circle cx="85.08%" cy="149" r="5" fill="#F5F5F7"/>
+<text x="4%" y="192" fill="#A1A1A6" font-size="13" font-weight="700">B의 lease</text>
+<rect x="21.25%" y="200" width="74.75%" height="12" rx="3" fill="#FFB340" opacity=".55"/>
+<text x="22.40%" y="236" fill="#FFB340" font-size="13" font-weight="700">31s Ensure → 61.0s까지</text>
+  <line x1="78.75%" y1="186" x2="78.75%" y2="216" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="77.75%" y="182" text-anchor="end" fill="#A1A1A6" font-size="13">41s 갱신 → 71.0s까지</text>
+<text x="91.40%" y="256" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">42.1s Ensure → 72.0s까지</text>
+<text x="4%" y="290" fill="#A1A1A6" font-size="13" font-weight="700">OpenStack</text>
+<rect x="4.00%" y="298" width="92.00%" height="26" rx="4" fill="rgba(255,255,255,.04)"/>
+<circle cx="21.25%" cy="311" r="6" fill="#FFB340"/>
+<text x="24.75%" y="316" fill="#FFB340" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vol-b</text>
+<circle cx="85.08%" cy="311" r="6" fill="#FFB340"/>
+<text x="81.58%" y="316" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">붙임</text>
+  <line x1="4.00%" y1="334" x2="4.00%" y2="340" stroke="#86868B" stroke-width="1.4"/>
+<text x="4.00%" y="356" text-anchor="middle" fill="#86868B" font-size="13">28</text>
+  <line x1="27.00%" y1="334" x2="27.00%" y2="340" stroke="#86868B" stroke-width="1.4"/>
+<text x="27.00%" y="356" text-anchor="middle" fill="#86868B" font-size="13">32</text>
+  <line x1="50.00%" y1="334" x2="50.00%" y2="340" stroke="#86868B" stroke-width="1.4"/>
+<text x="50.00%" y="356" text-anchor="middle" fill="#86868B" font-size="13">36</text>
+  <line x1="73.00%" y1="334" x2="73.00%" y2="340" stroke="#86868B" stroke-width="1.4"/>
+<text x="73.00%" y="356" text-anchor="middle" fill="#86868B" font-size="13">40</text>
+  <line x1="96.00%" y1="334" x2="96.00%" y2="340" stroke="#86868B" stroke-width="1.4"/>
+<text x="96.00%" y="356" text-anchor="end" fill="#86868B" font-size="13">44s</text>
+  <svg x="0%" y="372" width="100%" height="40" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="14" y="26" fill="#30D158" font-size="13.5" font-weight="700">A의 외부 호출 0</text></svg>
+</svg>
+</Figure>
+
+<Lab title="외부 호출 직전에 물으면 A는 OpenStack을 한 번도 부르지 않았다">
+
+```text frame="terminal" title="실행 결과 · 외부 호출 직전 확인" {8,12,15,22-23}
+$ go run . ensure
+  0.0s  A claim · epoch 4, lease 30s
+  1.0s  A 멈춤 (GC 정지 · 네트워크 단절)
+ 10.0s  A 갱신 틱을 놓침 (멈춰 있음)
+ 20.0s  A 갱신 틱을 놓침 (멈춰 있음)
+ 30.0s  A 갱신 틱을 놓침 (멈춰 있음)
+ 31.0s  B 인수 · epoch 4→5
+ 31.0s  B Ensure 통과 · lease_until → 61.0s
+ 31.0s  (openstack) vol-b 생성
+ 31.0s  B task 행에 vol-b → 1행
+ 32.0s  A 깨어남 · 아직 자기가 소유자인 줄 안다
+ 32.0s  A Ensure 0행 → 볼륨을 만들지 않고 멈춤
+ 40.0s  A 갱신 0행 → 소유권 상실, 실행 ctx 취소
+ 41.0s  B 갱신 lease_until → 71.0s
+ 42.1s  B Ensure 통과 · lease_until → 72.0s
+ 42.1s  (openstack) vol-b 붙임
+ 42.1s  B 마감 success → 1행
+
+job 42          done / success
+task 행 볼륨    vol-b
+OpenStack       vol-b
+고아 볼륨       없음
+A의 외부 호출   0
+```
+
+A의 Ensure가 32초에 0행을 받고 멈췄다. A의 외부 호출은 0번이고 남은 볼륨도 없다.
+
+</Lab>
+
+호출하는 쪽은 이렇게 생겼다. 외부 호출마다 바로 앞에 한 줄씩 들어간다.
+
+```go title="strategy_ceph.go · 모의 복구 볼륨 준비 (줄임)" {2-4,10-12}
+	vs.startPhase(PhaseCreateVolumeSnapshot)
+	if err := vs.ensureOwned(ctx); err != nil {
+		return err
+	}
+	snap, err := external.Cluster().CreateVolumeSnapshot(ctx, …)
+	// …
+	waitMirrorSync(ctx, snap) // 최대 1분
+
+	// 동기화를 기다리는 사이 lease를 잃을 수 있어 대기 뒤에 다시 묻는다
+	if err := vs.ensureOwned(ctx); err != nil {
+		return err
+	}
+	clone, err := external.Mirror().CreateRBDClone(ctx, …)
+```
+
+볼륨 하나에 한 번만 물으면 쿼리는 줄지만, 복제 완료를 최대 2시간 기다리는 단계 뒤의 호출이 다시 무방비가 된다. 그래서 호출마다 한 번 묻고, 대기 없이 이어 붙은 호출(지우고 바로 다시 만들기, 이미지 지우고 이름 바꾸기)만 한 번으로 묶었다.
+
+<Figure caption="볼륨 단위로 한 번 물으면 2시간 대기 뒤의 붙이기가 무방비다. 호출 단위로 물으면 대기 뒤에 다시 묻는다">
+<svg width="640" height="300" style="height:300px" role="img" aria-label="볼륨마다 한 번: 확인, 생성, 최대 2시간 복제 대기, 붙이기. 대기와 붙이기는 확인 없이 지난다. 호출마다 한 번: 확인, 생성, 복제 대기, 확인, 붙이기" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0" y="18" fill="#F5F5F7" font-size="15" font-weight="700">묻는 자리는 호출 바로 앞</text>
+<text x="0" y="40" fill="#A1A1A6" font-size="13">칸 순서 = 실행 순서 · 칸 길이는 시간이 아니다</text>
+<text x="0" y="72" fill="#F5F5F7" font-size="13.5" font-weight="700">볼륨마다 한 번</text>
+<rect x="0%" y="82" width="18%" height="40" rx="8" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="9.00%" y="107" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">확인</text>
+<rect x="19%" y="82" width="22%" height="40" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="30.00%" y="107" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">생성</text>
+<rect x="42%" y="82" width="39%" height="40" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="61.50%" y="107" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">복제 대기 · 최대 2시간</text>
+<rect x="82%" y="82" width="18%" height="40" rx="8" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="91.00%" y="107" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">붙이기</text>
+  <line x1="42%" y1="134" x2="100%" y2="134" stroke="#FF8A80" stroke-width="1.4"/>
+  <line x1="42%" y1="128" x2="42%" y2="140" stroke="#FF8A80" stroke-width="1.4"/>
+  <line x1="100%" y1="128" x2="100%" y2="140" stroke="#FF8A80" stroke-width="1.4"/>
+<text x="71%" y="158" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">확인 없음</text>
+  <g class="fx-in" style="--d:0.50s"><text x="0" y="198" fill="#F5F5F7" font-size="13.5" font-weight="700">호출마다 한 번</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="0%" y="208" width="18%" height="40" rx="8" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/></g>
+  <g class="fx-in" style="--d:0.50s"><text x="9.00%" y="233" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">확인</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="19%" y="208" width="22%" height="40" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/></g>
+  <g class="fx-in" style="--d:0.50s"><text x="30.00%" y="233" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">생성</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="42%" y="208" width="20%" height="40" rx="8" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/></g>
+  <g class="fx-in" style="--d:0.50s"><text x="52.00%" y="233" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">복제 대기</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="63%" y="208" width="18%" height="40" rx="8" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/></g>
+  <g class="fx-in" style="--d:0.50s"><text x="72.00%" y="233" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">확인</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="82%" y="208" width="18%" height="40" rx="8" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/></g>
+  <g class="fx-in" style="--d:0.50s"><text x="91.00%" y="233" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700">붙이기</text></g>
+<line x1="0%" y1="272" x2="100%" y2="272" stroke="#86868B" stroke-width="1.4"/><svg x="100%" y="272" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#86868B"/></svg>
+<text x="100%" y="292" text-anchor="end" fill="#86868B" font-size="13">실행 순서</text>
+</svg>
+</Figure>
+
+볼륨 여럿을 errgroup으로 돌리는 곳에서는 소유권 상실을 인증 오류처럼 바로 돌려줘 전체를 접는다. 실패로 기록하면 B가 이어받은 job에 거짓 결과가 남는다. [errgroup 글](/40)에서는 형제를 끊는 게 문제였는데, 여기서는 그게 맞는 동작이다.
+
+## 빠뜨린 호출은 시험이 잡는다
+
+외부 호출은 OpenStack 간 작업의 여러 파일에 흩어져 있었다. 일부에만 확인이 들어가면 빠진 곳을 아무도 모르니, 모든 호출을 분류표에 올리고 표에 없는 호출이 생기면 시험이 실패하게 했다.
+
+<Figure caption="시험이 소스에서 external.서비스().메서드 호출을 모아 분류표와 맞춘다. 상태를 바꾸는 28곳에 Ensure를 걸고, 표에 없는 호출은 FAIL이다">
+<svg width="640" height="364" style="height:364px" role="img" aria-label="job 패키지 소스를 go/parser로 읽어 external 서비스 메서드 호출을 모으고 분류표와 맞춘다. 상태 변경 28곳은 바로 앞에 Ensure, 조회 10곳과 사용자 취소 경로 1곳은 걸지 않고, 표에 없는 호출은 시험 FAIL" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0" y="18" fill="#F5F5F7" font-size="15" font-weight="700">표에 없는 외부 호출은 시험이 막는다</text>
+<text x="0" y="40" fill="#A1A1A6" font-size="13">OpenStack 간 작업 패키지 · 소스를 읽어 모은다</text>
+  <svg x="0%" y="58" width="100%" height="44" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="27" fill="#F5F5F7" font-size="13.5" font-weight="700">job 패키지 소스 (시험 파일 빼고)</text></svg>
+<line x1="20%" y1="102" x2="20%" y2="132" stroke="#86868B" stroke-width="1.4"/><svg x="20%" y="131" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="23%" y="125" fill="#86868B" font-size="13">go/parser로 읽는다</text>
+  <svg x="0%" y="138" width="100%" height="58" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="14" y="35" fill="#F5F5F7" font-size="13.5" font-weight="700">external.서비스().메서드(…) 호출</text></svg>
+<line x1="20%" y1="196" x2="20%" y2="226" stroke="#86868B" stroke-width="1.4"/><svg x="20%" y="225" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="23%" y="219" fill="#86868B" font-size="13">분류표와 맞춘다</text>
+  <g class="fx-in" style="--d:0.20s"><svg x="0%" y="234" width="48%" height="56" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)"/><text x="50%" y="20" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">상태 변경 28</text><text x="50%" y="38" text-anchor="middle" fill="#A1A1A6" font-size="13">바로 앞에 Ensure</text></svg></g>
+  <g class="fx-in" style="--d:0.35s"><svg x="52%" y="234" width="48%" height="56" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="20" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">조회 10</text><text x="50%" y="38" text-anchor="middle" fill="#A1A1A6" font-size="13">걸지 않는다</text></svg></g>
+  <g class="fx-in" style="--d:0.50s"><svg x="0%" y="300" width="48%" height="56" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="20" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">사용자 취소 경로 1</text><text x="50%" y="38" text-anchor="middle" fill="#A1A1A6" font-size="13">claim 밖이라 걸지 않는다</text></svg></g>
+  <g class="fx-in" style="--d:0.90s"><svg x="52%" y="300" width="48%" height="56" overflow="visible"><rect width="100%" height="100%" rx="9" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-dasharray="4 3"/><text x="50%" y="20" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">표에 없음</text><text x="50%" y="38" text-anchor="middle" fill="#FF8A80" font-size="13">시험 FAIL</text></svg></g>
+</svg>
+</Figure>
+
+```go title="external_calls_test.go · 분류표와 수집 (줄임)" {3-7,13}
+// 새 외부 호출은 여기에 등록해야 시험이 통과한다
+var externalCallKinds = map[string]callKind{
+	"Cluster.CreateVolume":   mutating, // 밖에 무언가를 남긴다 → 바로 앞에 Ensure
+	"Cluster.DeleteVolume":   mutating, // 지우기도 넣는다. B가 방금 만든 것을 지울 수 있다
+	"Cluster.AttachVolume":   mutating,
+	"Cluster.GetVolumeList":  readOnly, // 조회는 B를 해치지 않는다
+	// … 나머지 메서드
+}
+
+func externalCallName(n ast.Node) (string, bool) {
+	// external.<Svc>().<Method>(…) 꼴이면 "<Svc>.<Method>" 를 돌려준다
+	// …
+	return svc.Sel.Name + "." + method.Sel.Name, true
+}
+```
+
+<Lab title="분류하지 않은 DetachVolume 호출 하나를 넣자 시험이 실패했다">
+
+같은 꼴의 시험을 작은 패키지로 다시 만들었다. 볼륨 준비 함수만 있을 때는 통과했고, 롤백 함수에 분류하지 않은 `DetachVolume` 호출을 하나 넣자 실패했다.
+
+```text frame="terminal" title="실행 결과 · 분류하지 않은 호출" {3-4}
+$ go test ./job/ -run TestExternalCallsAllClassified
+--- FAIL: TestExternalCallsAllClassified (0.00s)
+    external_calls_test.go:36: 분류표에 없는 외부 호출 1건 · externalCallKinds 에 넣고 ensure 여부를 정할 것
+        rollback.go:rollbackVolume Cluster.DetachVolume
+FAIL
+FAIL	astcheck/job	0.309s
+```
+
+</Lab>
+
+이 시험은 분류만 보고 Ensure의 자리는 보지 않는다. 자리는 리뷰와 인수 재현 시험이 맡는데, 그 시험의 기본 대역은 불리면 패닉하므로 패닉 없이 끝났다는 것 자체가 A의 외부 호출이 없었다는 증거다.
+
+## 남은 창: 확인한 뒤 30초를 넘게 멈추면
+
+Ensure를 통과한 바로 다음 줄에서 프로세스가 30초 넘게 멈추면, 그 사이 B가 가져가고 A의 호출은 그대로 나간다.
+
+<Figure caption="계산 예: 확인 뒤 30초 안에 호출하면 B는 끼어들 수 없다. 확인과 호출 사이에 30초를 넘게 멈추면 B가 가져간 뒤 A의 호출이 나간다">
+<svg width="640" height="338" style="height:338px" role="img" aria-label="계산 예. 위: 0초에 확인해 lease가 30초까지 늘고 2초에 호출한다. B는 그동안 가져갈 수 없다. 아래: 확인 뒤 35초까지 멈추면 lease가 30초에 끝나 B가 31초에 가져가고, 35초에 A의 호출이 나간다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0" y="18" fill="#F5F5F7" font-size="15" font-weight="700">확인과 호출 사이가 30초를 넘으면</text>
+<text x="0" y="40" fill="#A1A1A6" font-size="13">계산 예 · lease 30s</text>
+<text x="0" y="70" fill="#F5F5F7" font-size="13.5" font-weight="700">30초 안에 호출</text>
+<rect x="4.00%" y="80" width="92.00%" height="28" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="4.00%" y="80" width="2.76%" height="28" rx="4" fill="#FFB340"/>
+<rect x="4.00%" y="114" width="69.00%" height="12" rx="3" fill="#FFB340" opacity=".55"/>
+<text x="4.00%" y="142" fill="#86868B" font-size="13">A의 lease 30s</text>
+<rect x="8.60%" y="80" width="2.76%" height="28" rx="4" fill="#30D158"/>
+<text x="15.50%" y="99" fill="#F5F5F7" font-size="13">0s 확인 · 2s 호출 ✓</text>
+<text x="71.85%" y="158" text-anchor="end" fill="#A1A1A6" font-size="13">B는 가져갈 수 없다</text>
+  <g class="fx-in" style="--d:0.50s"><text x="0" y="186" fill="#F5F5F7" font-size="13.5" font-weight="700">확인 뒤 35초 멈춤</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="4.00%" y="196" width="92.00%" height="28" rx="4" fill="rgba(255,255,255,.04)"/></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="4.00%" y="196" width="2.76%" height="28" rx="4" fill="#FFB340"/></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="4.00%" y="230" width="69.00%" height="12" rx="3" fill="#FFB340" opacity=".55"/></g>
+  <g class="fx-in" style="--d:0.50s"><text x="4.00%" y="258" fill="#86868B" font-size="13">A의 lease 30s</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="8.60%" y="196" width="75.90%" height="30" rx="4" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-dasharray="4 3"/><text x="46.55%" y="216.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">멈춤</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="84.50%" y="196" width="3.45%" height="28" rx="4" fill="#FF8A80"/></g>
+  <g class="fx-in" style="--d:0.50s"><line x1="75.30%" y1="226" x2="75.30%" y2="254" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/></g>
+  <g class="fx-in" style="--d:0.50s"><text x="74.30%" y="268" text-anchor="end" fill="#A1A1A6" font-size="13">31s B 인수</text></g>
+  <g class="fx-in" style="--d:0.50s"><text x="87.95%" y="292" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">35s A의 호출</text></g>
+  <line x1="4.00%" y1="306" x2="4.00%" y2="312" stroke="#86868B" stroke-width="1.4"/>
+<text x="4.00%" y="328" text-anchor="middle" fill="#86868B" font-size="13">0</text>
+  <line x1="27.00%" y1="306" x2="27.00%" y2="312" stroke="#86868B" stroke-width="1.4"/>
+<text x="27.00%" y="328" text-anchor="middle" fill="#86868B" font-size="13">10</text>
+  <line x1="50.00%" y1="306" x2="50.00%" y2="312" stroke="#86868B" stroke-width="1.4"/>
+<text x="50.00%" y="328" text-anchor="middle" fill="#86868B" font-size="13">20</text>
+  <line x1="73.00%" y1="306" x2="73.00%" y2="312" stroke="#86868B" stroke-width="1.4"/>
+<text x="73.00%" y="328" text-anchor="middle" fill="#86868B" font-size="13">30</text>
+  <line x1="96.00%" y1="306" x2="96.00%" y2="312" stroke="#86868B" stroke-width="1.4"/>
+<text x="96.00%" y="328" text-anchor="end" fill="#86868B" font-size="13">40s</text>
+</svg>
+</Figure>
+
+리뷰에서도 이 창을 짚었다. 확인을 한 번 더 넣어도 그 확인과 호출 사이에 같은 창이 다시 생겨서, 이 창은 받아들이기로 했다. 닫으려면 OpenStack이 epoch를 검사해야 한다.
+
+## 정리
+
+<Stats items={[
+  { label: '남은 볼륨', from: '1', value: '0', note: '재현 · DB 조건만 → 호출 직전 확인' },
+  { label: '소유권을 잃은 Pod의 외부 호출', from: '1', value: '0', note: '재현 · 같은 조건' },
+  { label: '확인을 건 외부 호출', value: '28곳', note: '조회 10곳은 걸지 않음' },
+]} />
+
+소유권 조건은 그 조건을 검사하는 DB 쓰기만 막았다. 이번에 그 조건이 거부한 값은 외부 자원을 가리키는 유일한 포인터였고, 그래서 볼륨이 남았다. 다음에 lease나 epoch 조건을 DB 쓰기에 넣을 때는 그 쓰기 앞에 외부 호출이 있는지부터 본다. 있다면 그 호출 앞에서도 같은 소유권을 묻는다.
+
+## 실습 환경과 한계
+
+재현은 실습 서버(Rocky Linux 8.10, x86_64)에서 podman으로 띄운 CockroachDB v23.2.9 한 노드에 Go 1.23.11, pgx v5.7.2로 돌렸다. 실행 결과 카드의 `go run .`은 같은 코드를 맥에서 리눅스용으로 빌드해 서버에서 돌린 것이다. 상수는 운영 값 그대로다. A가 멈추는 장면은 갱신 루프와 실행기를 같은 시각까지 막아 흉내 냈고, 깨어난 뒤에는 실행기가 먼저 돌게 했다. 실제 GC 정지라면 깨어난 뒤 어느 쪽이 먼저 도는지는 정해져 있지 않다. OpenStack은 Go 안의 흉내라 실제 볼륨 API를 부르지 않았다. QA에서 남은 볼륨이 이 창에서 생겼는지는 로그가 없어 확인하지 못했다.
+
+## 참고 자료
+
+- [Martin Kleppmann, "How to do distributed locking" (2016)](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html)
+- [Cary G. Gray, David R. Cheriton, "Leases: An Efficient Fault-Tolerant Mechanism for Distributed File Cache Consistency" (SOSP 1989)](https://doi.org/10.1145/74850.74870)
+- [CockroachDB 문서 · Transactions](https://www.cockroachlabs.com/docs/v23.2/transactions)
+- [Go go/ast 패키지](https://pkg.go.dev/go/ast)
+
+[^fencing]: Kleppmann은 락을 내줄 때마다 1씩 오르는 번호를 쓰기에 함께 실어 보내고, 저장소가 더 큰 번호를 이미 봤으면 작은 번호의 쓰기를 거부하게 하는 방식을 fencing이라고 불렀다.

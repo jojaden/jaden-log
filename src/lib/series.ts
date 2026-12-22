@@ -137,6 +137,13 @@ export const SERIES: Series[] = [
       { label: { ko: 'softirq가 CPU를 먹는 이유', en: 'Why softirq eats CPU' } },
     ],
   },
+  {
+    title: { ko: '여러 Pod 동시성 시리즈', en: 'Multi-pod concurrency series' },
+    parts: [
+      { id: '3', label: { ko: 'CAS: 마감 경합을 SQL 한 문장으로', en: 'CAS: one SQL statement for the finish race' } },
+      { id: '42', label: { ko: 'lease: 진행권을 잃은 Pod', en: 'Leases: the pod that lost its lease' } },
+    ],
+  },
 ];
 
 /** 이 글이 속한 시리즈 */
