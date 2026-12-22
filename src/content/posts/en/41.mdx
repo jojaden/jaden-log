@@ -2,6 +2,7 @@
 title: "Linux veth — What connects a Pod’s eth0 to the host?"
 description: "Connect two Linux namespaces with a veth pair. Follow one ping across the pair and see what happens when one end goes down."
 pubDate: 2026-12-18T20:30:00+09:00
+updatedDate: 2026-12-22T11:00:00+09:00
 category: "CS"
 subcategory: "네트워크"
 tags: ["Linux", "veth", "netns", "ARP", "tcpdump"]
@@ -13,7 +14,7 @@ tags: ["Linux", "veth", "netns", "ARP", "tcpdump"]
 
 We’ll connect two [network namespaces](/en/35), read the frames of one ping, then break and restore the link. Finally we’ll trace a real Pod’s `eth0` to the host and follow its packets out.
 
-<Quiz id="pre" pre variants={[{"q":"A veth pair spans jd-a and jd-b. Can both ends have index 2?","a":"Yes","no":["No"],"why":"Indices are local to each namespace. Equal indices need not identify the same device.","at":"Interface indices are local"}]} />
+<Quiz id="pre" pre variants={[{"q":"A node has one network card, two Pods, and an eth0 in each. Where does a frame sent from Pod A’s eth0 enter the node first?","a":"The peer of that eth0 on the node","no":["The physical network card on the node"],"why":"A Pod’s eth0 is one end of a veth pair, and the other end stays on the node. The frame crosses to that peer without touching the NIC.","at":"the other stays on the host"}]} />
 
 ## Does every Pod need a network card?
 
@@ -21,15 +22,15 @@ We’ll connect two [network namespaces](/en/35), read the frames of one ping, t
 <svg width="640" height="432" style="height:432px" role="img" aria-labelledby="veth-en-1-title veth-en-1-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-1-title">Physical and virtual links</title><desc id="veth-en-1-desc">A veth pair joins two network namespaces inside one kernel.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">Two hosts, one cable</text><rect x="2%" y="44" width="36%" height="108" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="20%" y="76" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Host A</text><text x="20%" y="121" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">Physical NIC</text><rect x="62%" y="44" width="36%" height="108" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="80%" y="76" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Host B</text><text x="80%" y="121" fill="#F5F5F7" font-size="14" font-weight="600" text-anchor="middle">Physical NIC</text><line x1="38%" y1="116" x2="62%" y2="116" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="none"/><circle cx="38%" cy="116" r="4" fill="#A1A1A6"/><circle cx="62%" cy="116" r="4" fill="#A1A1A6"/><text x="50%" y="99" fill="#A1A1A6" font-size="13" font-weight="500" text-anchor="middle">Cable</text><rect x="1%" y="196" width="98%" height="224" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="228" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">One Linux kernel</text><rect x="4%" y="252" width="34%" height="100" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="21%" y="282" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-a</text><text x="21%" y="328" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">va</text><rect x="62%" y="252" width="34%" height="100" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="79%" y="282" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-b</text><text x="79%" y="328" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">vb</text><line x1="38%" y1="322" x2="62%" y2="322" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="62%" y="322" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#30D158"/></svg><text x="50%" y="305" fill="#30D158" font-size="14" font-weight="600" text-anchor="middle">veth</text><text x="50%" y="390" fill="#30D158" font-size="14" font-weight="500" text-anchor="middle">No physical NIC on this path</text></svg>
 </Figure>
 
-Linux can send traffic through a physical network card (NIC) or a software interface. Either can be called `eth0`.
+No. Linux can create network interfaces in software; a physical network card (NIC) is just one kind, so the name `eth0` says nothing about hardware.
 
-Each network namespace (netns) has its own interfaces and routes. Can a fresh `jd-a` even ping itself?
+Each network namespace (netns) has its own interfaces and routes. What does a fresh one contain? Before connecting anything, I created `jd-a` and pinged itself from inside.
 
 <Lab title="Loopback before and after enabling lo">
 <Shot src="/img/41/lo.webp" w={1720} h={198} phone={{ src: '/img/41/lo-phone.webp', w: 1170, h: 402 }} name="lo" alt="Loopback before and after enabling lo" />
 </Lab>
 
-Its only interface, loopback (`lo`), was down. Ping to 127.0.0.1 failed until I ran `ip -n jd-a link set lo up`. Loopback stays within one netns, so containers sharing a Pod’s netns can use localhost to reach each other.
+`jd-a` held only loopback (`lo`), and it was `DOWN`. The first ping to 127.0.0.1 failed with `Network is unreachable`: no route. After `ip -n jd-a link set lo up`, the reply came back without leaving `jd-a`. Containers in one Pod use localhost the same way, because they share a netns.
 
 ## How both interfaces got index 2
 
@@ -37,11 +38,13 @@ Its only interface, loopback (`lo`), was down. Ping to 127.0.0.1 failed until I 
 <svg width="640" height="400" style="height:400px" role="img" aria-labelledby="veth-en-2-title veth-en-2-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-2-title">The two ends of a veth pair</title><desc id="veth-en-2-desc">A frame leaves va in jd-a and arrives at vb in jd-b, each with local index 2.</desc><text x="50%" y="21" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">One kernel, two namespaces</text><rect x="2%" y="44" width="46%" height="120" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="25%" y="72" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-a</text><text x="25%" y="108" fill="#F5F5F7" font-size="23" font-weight="700" text-anchor="middle">va</text><text x="25%" y="139" fill="#64D2FF" font-size="14" font-weight="500" text-anchor="middle">192.0.2.1</text><line x1="25%" y1="164" x2="25%" y2="258" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><rect x="52%" y="44" width="46%" height="120" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="75%" y="72" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">jd-b</text><text x="75%" y="108" fill="#F5F5F7" font-size="23" font-weight="700" text-anchor="middle">vb</text><text x="75%" y="139" fill="#64D2FF" font-size="14" font-weight="500" text-anchor="middle">192.0.2.2</text><line x1="75%" y1="164" x2="75%" y2="258" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="199" fill="#30D158" font-size="13" font-weight="700" text-anchor="middle">SEND FRAME</text><line x1="25%" y1="212" x2="75%" y2="212" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="75%" y="212" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#30D158"/></svg><circle cx="25%" cy="212" r="4" fill="#30D158"/><line x1="75%" y1="254" x2="25%" y2="254" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="25%" y="254" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#A1A1A6"/></svg><text x="50%" y="280" fill="#A1A1A6" font-size="13" font-weight="500" text-anchor="middle">REPLY</text><rect x="2%" y="304" width="96%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="25%" y="337" fill="#F5F5F7" font-size="16" font-weight="600" text-anchor="middle">2: va@if2</text><text x="75%" y="337" fill="#F5F5F7" font-size="16" font-weight="600" text-anchor="middle">2: vb@if2</text><text x="50%" y="371" fill="#64D2FF" font-size="13" font-weight="500" text-anchor="middle">Each local index 2 points to the other</text></svg>
 </Figure>
 
-Linux creates virtual Ethernet (veth) devices in pairs. The kernel passes each Ethernet frame from `va` to `vb` without a physical NIC. Renaming one end preserves this link.
+One command connected the two namespaces.
 
 ```bash
 ip link add va netns jd-a type veth peer name vb netns jd-b
 ```
+
+`type veth` creates a virtual Ethernet (veth) pair: `va` in `jd-a`, its peer `vb` in `jd-b`. The kernel hands each Ethernet frame from `va` straight to `vb`, with no NIC in between. Renaming one end preserves this link.
 
 After assigning addresses and enabling both ends, I ran `ip -o link`. The full script is below.
 
@@ -49,25 +52,55 @@ After assigning addresses and enabling both ends, I ran `ip -o link`. The full s
 <Shot src="/img/41/peer.webp" w={1720} h={241} phone={{ src: '/img/41/peer-phone.webp', w: 1170, h: 702 }} name="peer" alt="Both va and vb have index 2" />
 </Lab>
 
-Interface indices are local to a namespace. In `2: va@if2`, the first 2 identifies `va` in `jd-a` (its ifindex). Read `@if2` with `link-netns jd-b`, the namespace of the peer. Index 2 in `jd-b` is `vb`, which points back to `va`.
+Both lines start with `2:`. Interface indices are local to a namespace, so these are two different devices. To find the peer, read `@if2`, the peer’s ifindex, with `link-netns jd-b`, the namespace of the peer. Index 2 in `jd-b` is `vb`, which points back at `va`.
 
 <Quiz id="peer" variants={[{"q":"In Figure 2, rename only va to eth0 and enable both ends. Which interface receives frames sent out of eth0?","a":"vb in jd-b","no":["lo in jd-a"],"why":"Renaming preserves the pair. Loopback would keep traffic inside jd-a.","at":"Renaming one end"},{"q":"Both the node and jd-b have index 2. Where does @if2 with link-netns jd-b point?","a":"Index 2 in jd-b","no":["Index 2 on the node"],"why":"The suffix gives the number. The namespace field tells you where to look.","at":"namespace of the peer"}]} />
 
 ## Adding an address also installed a route
 
-<Figure caption="The connected route selects va for 192.0.2.2">
-<svg width="640" height="432" style="height:432px" role="img" aria-labelledby="veth-en-3-title veth-en-3-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-3-title">From address to route</title><desc id="veth-en-3-desc">The connected prefix selects va for this destination.</desc><text x="50%" y="24" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">Reaching 192.0.2.2</text><rect x="8%" y="48" width="84%" height="84" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="78" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Address on va</text><text x="50%" y="110" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">192.0.2.1/24</text><line x1="28%" y1="132" x2="28%" y2="192" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="none"/><svg x="28%" y="192" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#A1A1A6"/></svg><text x="61%" y="168" fill="#64D2FF" font-size="13" font-weight="500" text-anchor="middle">ADD ROUTE</text><rect x="8%" y="192" width="84%" height="84" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="222" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Connected route</text><text x="50%" y="254" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">192.0.2.0/24 dev va</text><line x1="28%" y1="276" x2="28%" y2="336" stroke="#A1A1A6" stroke-width="1.6" stroke-dasharray="none"/><svg x="28%" y="336" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#A1A1A6"/></svg><text x="61%" y="312" fill="#64D2FF" font-size="13" font-weight="500" text-anchor="middle">MATCH /24</text><rect x="8%" y="336" width="84%" height="84" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#30D158"/><text x="50%" y="366" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Destination 192.0.2.2</text><text x="50%" y="398" fill="#30D158" font-size="16" font-weight="700" text-anchor="middle">Directly via va</text></svg>
+<Figure caption="192.0.2.2 shares the first three octets and leaves via va; 198.51.100.7 has no route">
+<svg width="640" height="392" style="height:392px" role="img" aria-label="Adding 192.0.2.1/24 to va made the kernel add the route 192.0.2.0/24 dev va. 192.0.2.2 shares the first three octets and leaves through va; 198.51.100.7 matches no route and gets Network is unreachable" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="50%" y="22" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700">Same first three octets, out via va</text>
+<text x="50%" y="48" text-anchor="middle" fill="#A1A1A6" font-size="13">Address on va</text>
+<rect x="4.0%" y="58" width="17.0%" height="38" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/><text x="12.50%" y="83" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192</text>
+<rect x="22.5%" y="58" width="17.0%" height="38" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/><text x="31.00%" y="83" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">0</text>
+<rect x="41.0%" y="58" width="17.0%" height="38" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/><text x="49.50%" y="83" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2</text>
+<rect x="59.5%" y="58" width="17.0%" height="38" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="68.00%" y="83" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1</text>
+<text x="90%" y="83" text-anchor="middle" fill="#30D158" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/24</text>
+  <line x1="4%" y1="106" x2="59.5%" y2="106" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="4%" y1="100" x2="4%" y2="112" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="59.5%" y1="100" x2="59.5%" y2="112" stroke="#30D158" stroke-width="1.4"/>
+<text x="31.75%" y="128" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700">network part · 24 bits</text>
+<line x1="50%" y1="136" x2="50%" y2="164" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="163" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="53%" y="158" fill="#86868B" font-size="13">kernel adds a route</text>
+  <svg x="4%" y="170" width="92%" height="44" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="28" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.0/24 dev va</text></svg>
+<line x1="25%" y1="214" x2="25%" y2="244" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="243" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<line x1="75%" y1="214" x2="75%" y2="244" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="243" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="50%" y="237" text-anchor="middle" fill="#86868B" font-size="13">compare the first 24 bits</text>
+<text x="25%" y="268" text-anchor="middle" fill="#A1A1A6" font-size="13">to 192.0.2.2</text>
+<rect x="2.0%" y="278" width="10.6%" height="38" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/><text x="7.30%" y="303" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192</text>
+<rect x="13.6%" y="278" width="10.6%" height="38" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/><text x="18.90%" y="303" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">0</text>
+<rect x="25.2%" y="278" width="10.599999999999998%" height="38" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/><text x="30.50%" y="303" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2</text>
+<rect x="36.8%" y="278" width="10.600000000000001%" height="38" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="42.10%" y="303" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">2</text>
+  <svg x="2%" y="328" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="23" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">dev va</text><text x="50%" y="43" text-anchor="middle" fill="#A1A1A6" font-size="13">takes this route</text></svg>
+<text x="75%" y="268" text-anchor="middle" fill="#A1A1A6" font-size="13">to 198.51.100.7</text>
+<rect x="52.0%" y="278" width="10.600000000000001%" height="38" rx="6" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-width="1"/><text x="57.30%" y="303" text-anchor="middle" fill="#FF8A80" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198</text>
+<rect x="63.6%" y="278" width="10.600000000000001%" height="38" rx="6" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-width="1"/><text x="68.90%" y="303" text-anchor="middle" fill="#FF8A80" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">51</text>
+<rect x="75.2%" y="278" width="10.599999999999994%" height="38" rx="6" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-width="1"/><text x="80.50%" y="303" text-anchor="middle" fill="#FF8A80" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">100</text>
+<rect x="86.8%" y="278" width="10.599999999999994%" height="38" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="92.10%" y="303" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">7</text>
+  <svg x="52%" y="328" width="46%" height="54" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)"/><text x="50%" y="23" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">Network is</text><text x="50%" y="43" text-anchor="middle" fill="#FF8A80" font-size="13">unreachable</text></svg>
+</svg>
 </Figure>
 
-The /24 in 192.0.2.1/24 puts the first 24 bits (192.0.2) in the network prefix. The destination shares that prefix.
+I gave `va` 192.0.2.1/24 and `vb` 192.0.2.2/24, and added no route. Yet `ip -n jd-a route` already shows one line.
 
 <Lab title="Connected route and lookup result">
 <Shot src="/img/41/route.webp" w={1720} h={198} phone={{ src: '/img/41/route-phone.webp', w: 1170, h: 342 }} name="route" alt="Connected route and lookup result" />
 </Lab>
 
-In `ip -n jd-a route`, `proto kernel` identifies a kernel-installed route. With `scope link`, no gateway is needed here.
+The kernel added it with the address (`proto kernel`): /24 makes the first three octets, 192.0.2, the network prefix, and the whole range goes to `va` with no gateway (`scope link`).
 
-The matching route selects the outgoing interface. For 192.0.2.2, `ip route get` shows `dev va` and source address 192.0.2.1.
+In the second line, `ip -n jd-a route get 192.0.2.2` matches that route, and the route selects the outgoing interface: `dev va`, source 192.0.2.1. For 198.51.100.7 no route matches, so the answer is `Network is unreachable` (checked on the lab server, kernel 4.18, with the same address on a dummy device).
 
 ## Why look up a MAC address when we have an IP?
 
@@ -75,9 +108,9 @@ The matching route selects the outgoing interface. For 192.0.2.2, `ip route get`
 <svg width="640" height="424" style="height:424px" role="img" aria-labelledby="veth-en-4-title veth-en-4-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-4-title">Selected Ethernet fields</title><desc id="veth-en-4-desc">The Ethernet header addresses vb while IPv4 carries the ICMP request.</desc><text x="50%" y="21" fill="#F5F5F7" font-size="16" font-weight="700" text-anchor="middle">Frame carrying the echo request</text><rect x="1%" y="44" width="98%" height="368" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="76" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">Ethernet · IPv4 (0x0800)</text><text x="50%" y="110" fill="#A1A1A6" font-size="14" font-weight="500" text-anchor="middle">Source MAC · va</text><text x="50%" y="134" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">5a:1d:9d:35:cd:f6</text><text x="50%" y="168" fill="#64D2FF" font-size="14" font-weight="600" text-anchor="middle">Destination MAC from ARP · vb</text><text x="50%" y="192" fill="#64D2FF" font-size="16" font-weight="700" text-anchor="middle">ee:0d:0e:4c:fb:39</text><line x1="8%" y1="150" x2="92%" y2="150" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><line x1="8%" y1="88" x2="92%" y2="88" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><rect x="5%" y="216" width="90%" height="176" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="249" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">IPv4</text><text x="50%" y="278" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">192.0.2.1 → 192.0.2.2</text><rect x="10%" y="304" width="80%" height="64" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="50%" y="343" fill="#F5F5F7" font-size="15" font-weight="600" text-anchor="middle">ICMP · Echo Request</text></svg>
 </Figure>
 
-An Ethernet frame carries the IPv4 packet containing the ICMP echo request. The IP header names the final destination. The frame needs the next hop’s MAC. Figure 4 reconstructs key fields from the lab.
+The IP address names the final destination; the MAC names who receives the frame on this link. `va` wraps the IPv4 packet carrying the ICMP echo request in an Ethernet frame, so the IP header carries 192.0.2.2 and the Ethernet header `vb`’s MAC. Figure 4 reconstructs key fields from the lab.
 
-Here the next hop is `vb`. For a route via a gateway, we’d need the gateway’s MAC instead. If the neighbor table lacks the mapping, Linux uses the Address Resolution Protocol (ARP) to ask for it.
+Here the next hop is `vb` itself; via a gateway, it would be the gateway’s MAC. The kernel looks the next hop up in the neighbor table and, if it’s missing, asks the link with the Address Resolution Protocol (ARP).
 
 ### Four frames on the first ping, two on the next
 
@@ -85,47 +118,49 @@ Here the next hop is `vb`. For a route via a gateway, we’d need the gateway’
 <svg width="640" height="532" style="height:532px" role="img" aria-labelledby="veth-en-5-title veth-en-5-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-5-title">ARP and ICMP in order</title><desc id="veth-en-5-desc">ARP resolution precedes the echo exchange. Spacing shows order only.</desc><text x="50%" y="20" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">First ping · empty neighbor cache</text><rect x="2%" y="40" width="28%" height="44" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="16%" y="67" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">va · .1</text><line x1="16%" y1="84" x2="16%" y2="424" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><rect x="70%" y="40" width="28%" height="44" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="84%" y="67" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">vb · .2</text><line x1="84%" y1="84" x2="84%" y2="424" stroke="#606066" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="116" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">01   ARP</text><text x="50%" y="139" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Who has 192.0.2.2?</text><line x1="16%" y1="150" x2="84%" y2="150" stroke="#64D2FF" stroke-width="1.6" stroke-dasharray="none"/><svg x="84%" y="150" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#64D2FF"/></svg><circle cx="16%" cy="150" r="4" fill="#64D2FF"/><text x="50%" y="200" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">02   ARP</text><text x="50%" y="223" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">192.0.2.2 → ee:0d:…</text><line x1="84%" y1="234" x2="16%" y2="234" stroke="#64D2FF" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="16%" y="234" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#64D2FF"/></svg><circle cx="84%" cy="234" r="4" fill="#64D2FF"/><text x="50%" y="284" fill="#F5F5F7" font-size="14" font-weight="700" text-anchor="middle">03   ICMP</text><text x="50%" y="307" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Echo request · seq 1</text><line x1="16%" y1="318" x2="84%" y2="318" stroke="#F5F5F7" stroke-width="1.6" stroke-dasharray="none"/><svg x="84%" y="318" width="12" height="12" overflow="visible"><path d="M-9 -5L0 0L-9 5Z" fill="#F5F5F7"/></svg><circle cx="16%" cy="318" r="4" fill="#F5F5F7"/><text x="50%" y="368" fill="#F5F5F7" font-size="14" font-weight="700" text-anchor="middle">04   ICMP</text><text x="50%" y="391" fill="#F5F5F7" font-size="13" font-weight="500" text-anchor="middle">Echo reply · seq 1</text><line x1="84%" y1="402" x2="16%" y2="402" stroke="#F5F5F7" stroke-width="1.6" stroke-dasharray="5 4"/><svg x="16%" y="402" width="12" height="12" overflow="visible"><path d="M9 -5L0 0L9 5Z" fill="#F5F5F7"/></svg><circle cx="84%" cy="402" r="4" fill="#F5F5F7"/><rect x="2%" y="444" width="96%" height="76" rx="12" fill="#64D2FF" fill-opacity=".05" stroke="#64D2FF"/><text x="50%" y="475" fill="#64D2FF" font-size="14" font-weight="700" text-anchor="middle">With a valid neighbor entry?</text><text x="50%" y="500" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">Skip 01 and 02. Start at 03.</text></svg>
 </Figure>
 
-Before the first ping, `ip -n jd-a neigh show dev va` returned nothing. Here are excerpts from the capture on `va`.
+While `ip -n jd-a neigh show dev va` printed nothing, with the neighbor table empty, I ran tcpdump on `va` for ARP and ICMP only. Here are excerpts from that capture.
 
 <Lab title="First ping with two ARP and two ICMP frames">
 <Shot src="/img/41/cold.webp" w={1720} h={284} phone={{ src: '/img/41/cold-phone.webp', w: 1170, h: 642 }} name="cold" alt="First ping with two ARP and two ICMP frames" />
 </Lab>
 
-The ARP broadcast asks who owns 192.0.2.2. The reply matches `vb`’s MAC. Next come the echo request and reply with matching IDs and sequence numbers.
+The who-has broadcast asks for 192.0.2.2, and the is-at answers ee:0d:0e:4c:fb:39, `vb`’s MAC. Only then do the echo request and reply follow.
 
 <Lab title="Neighbor entry and second ping">
 <Shot src="/img/41/warm.webp" w={1720} h={241} phone={{ src: '/img/41/warm-phone.webp', w: 1170, h: 462 }} name="warm" alt="Neighbor entry and second ping" />
 </Lab>
 
-The neighbor table retained a `REACHABLE` entry. The next ping skipped ARP. I changed `tcpdump -c 4` to `tcpdump -c 2`, keeping `ping -c 1` both times.
+The neighbor table retained a `REACHABLE` entry, so the next ping dropped the two ARP lines. Both pings used `-c 1`; only the capture count changed (`-c 4` → `-c 2`).
 
 <Quiz id="arp" variants={[{"q":"In Figure 3, the route is 192.0.2.0/24 dev va. Which table determines the outgoing interface for 192.0.2.2?","a":"Routing table","no":["Neighbor table"],"why":"The route selects an interface. The neighbor lookup then supplies the next hop’s MAC.","at":"selects the outgoing interface"},{"q":"The neighbor entry is still valid. Which round trip can the next ping skip?","a":"ARP resolution","no":["ICMP exchange"],"why":"The cached mapping can replace the ARP exchange. Testing for an echo reply still takes a request.","at":"neighbor table retained"}]} />
 
-## Why does `va` still say `UP` after the link fails?
+## Taking the peer down cuts `va` while it stays up
 
 <Figure caption="Disabling vb makes va lose carrier while it stays enabled">
 <svg width="640" height="512" style="height:512px" role="img" aria-labelledby="veth-en-6-title veth-en-6-desc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif"><title id="veth-en-6-title">Administrative and link states</title><desc id="veth-en-6-desc">The local UP flag stays set while taking vb down removes carrier on va.</desc><text x="50%" y="22" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">What changes on va when vb stops?</text><text x="24%" y="60" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">BEFORE</text><rect x="2%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="76" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="76%" y="106" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="140" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><line x1="46%" y1="120" x2="54%" y2="120" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><text x="50%" y="192" fill="#30D158" font-size="15" font-weight="700" text-anchor="middle">va   ·   LOWER_UP</text><text x="50%" y="216" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state UP</text><text x="24%" y="264" fill="#A1A1A6" font-size="13" font-weight="700" text-anchor="middle">AFTER</text><rect x="2%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#606066"/><text x="24%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">va</text><text x="24%" y="344" fill="#F5F5F7" font-size="15" font-weight="700" text-anchor="middle">UP</text><rect x="54%" y="280" width="44%" height="88" rx="12" fill="#FFFFFF" fill-opacity=".035" stroke="#FFB340"/><text x="76%" y="310" fill="#F5F5F7" font-size="17" font-weight="700" text-anchor="middle">vb</text><text x="76%" y="344" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">DOWN</text><line x1="46%" y1="324" x2="54%" y2="324" stroke="#FFB340" stroke-width="1.6" stroke-dasharray="5 4"/><text x="50%" y="396" fill="#FFB340" font-size="15" font-weight="700" text-anchor="middle">va   ·   NO-CARRIER</text><text x="50%" y="420" fill="#F5F5F7" font-size="14" font-weight="500" text-anchor="middle">state DOWN (varies by kernel)</text><line x1="2%" y1="234" x2="98%" y2="234" stroke="#606066" stroke-width="1.6" stroke-dasharray="none"/><line x1="50%" y1="432" x2="50%" y2="468" stroke="#30D158" stroke-width="1.6" stroke-dasharray="none"/><svg x="50%" y="468" width="12" height="12" overflow="visible"><path d="M-5 -9L0 0L5 -9Z" fill="#30D158"/></svg><text x="50%" y="498" fill="#30D158" font-size="14" font-weight="700" text-anchor="middle">Enable vb → LOWER_UP on va</text></svg>
 </Figure>
 
-I disabled only `vb`. The `UP` flag says `va` is administratively enabled. `LOWER_UP` means the driver reports carrier, and that flag disappeared. The ip tool prints `NO-CARRIER` to describe the loss of carrier. The operational state now reads `state DOWN`.
+I took only `vb` down. Nobody touched `va`, so it keeps its `UP` flag, which means it is administratively enabled.
 
-That value depends on the kernel. I repeated the test on the lab server (kernel 4.18) with `va` at index 3.
+What disappeared is `LOWER_UP`, set while the driver detects carrier, the lower link’s signal. A veth has carrier only while its peer is up. Without it, ip prints `NO-CARRIER` and `state` becomes `DOWN`.
+
+It depends on the kernel. On the lab server (kernel 4.18) I repeated it with `va` at index 3.
 
 <Lab title="Kernel 4.18 reports LOWERLAYERDOWN">
 <Shot src="/img/41/lowerdown.webp" w={1720} h={518} phone={{ src: '/img/41/lowerdown-phone.webp', w: 1170, h: 1092 }} name="lowerdown" alt="On kernel 4.18, va showed NO-CARRIER and state LOWERLAYERDOWN after vb went down" />
 </Lab>
 
-Up to kernel 6.1, a device without carrier whose peer index (`@if2`) differed from its own got `LOWERLAYERDOWN`, meaning a lower device was down. A late-2022 change looks up that index in the same namespace and reports `LOWERLAYERDOWN` only if that device is really down. A veth peer lives in another namespace, so the 6.18 kernel in the first lab printed `DOWN`. Either way, `NO-CARRIER` is the sign that the peer went down.
+The state was `LOWERLAYERDOWN`, meaning a lower device is down. Up to kernel 6.1, a carrier-less device got it whenever its peer index (`@if2`) differed from its own; since a late-2022 change, only when the device with that index in the same namespace is really down. A veth peer lives in another namespace, so the first lab’s 6.18 kernel printed `DOWN`. Either way, `NO-CARRIER` is the sign that the peer went down.
 
 <Lab title="Carrier restored and echo reply received">
 <Shot src="/img/41/restore.webp" w={1720} h={284} phone={{ src: '/img/41/restore-phone.webp', w: 1170, h: 822 }} name="restore" alt="Carrier restored and echo reply received" />
 </Lab>
 
-Bringing `vb` back up restored `LOWER_UP` and `state UP` on `va`. Ping succeeded without changing the address or route.
+While `vb` was down, ping just got no reply; `va` dropped the frame (TX dropped in `ip -s link`). Bringing `vb` back up restored `LOWER_UP` and `state UP` on `va`. Ping succeeded without changing the address or route.
 
 <Quiz id="carrier" variants={[{"q":"Both ends are up in Figure 6. Run ip link set vb down on vb’s side. What stays up on va?","a":"Admin state","no":["Link state"],"why":"The administrator left va enabled. The link lost carrier when the peer went down.","at":"administratively enabled"},{"q":"In Figure 6, va has UP and NO-CARRIER. The UP flag is absent on vb. Which action restores this link?","a":"Bring vb up","no":["Bring va up"],"why":"Enabling va again leaves its peer down. Both ends must be up.","at":"Bringing vb back up"}]} />
 
-## Where does a Pod’s `eth0` lead on the host?
+## From a Pod’s `eth0` to the node
 
 ### Its peer is a host cali device
 
@@ -145,12 +180,12 @@ Bringing `vb` back up restored `LOWER_UP` and `state UP` on `va`. Ping succeeded
 <text x="27%" y="272" fill="#30D158" font-size="13" font-weight="700">selects</text>
 <line x1="75%" y1="300" x2="75%" y2="240" stroke="#86868B" stroke-width="1.4"/><svg x="75%" y="234" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#86868B"/></svg>
 <text x="77%" y="272" fill="#86868B" font-size="13">selects</text>
-  <svg x="5%" y="300" width="90%" height="100" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="28" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Node routes · cali on no bridge</text><text x="50%" y="58" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.8 dev cali89c6e148d50</text><text x="50%" y="82" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.3 dev cali647b1f108f6</text></svg>
+  <svg x="5%" y="300" width="90%" height="100" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="28" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Node routes · one /32 per Pod</text><text x="50%" y="58" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.8 dev cali89c6e148d50</text><text x="50%" y="82" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.3 dev cali647b1f108f6</text></svg>
 <text x="50%" y="434" text-anchor="middle" fill="#86868B" font-size="13">Node network namespace</text>
 </svg>
 </Figure>
 
-Our first lab put both ends in namespaces. A Pod keeps only one end inside. Each Pod’s end is named `eth0`, which works because each lives in its own namespace. The other end stays on the host. Pods with `hostNetwork: true` share the host namespace and have no such pair.
+A Pod uses the same veth pair. The difference is that only one end goes into the Pod’s netns and the other stays on the host. Every Pod’s end is named `eth0`, which works because each Pod has its own netns. Pods with `hostNetwork: true` share the host namespace and have no such pair.
 
 I traced the coredns Pod on the lab server (RKE2 with the Canal CNI). The shell variable `PID` holds the container’s host PID. Entering the Pod’s namespace, I read `eth0`.
 
@@ -162,7 +197,7 @@ The third line shows the device type, `veth`. Looking up 12 on the host gave `ca
 
 The cali device isn’t plugged into any bridge. A bridge port shows `master`, and the count is 0. Instead the host routing table has one route per Pod address, and each route selects that Pod’s cali device as the exit. What about traffic leaving the Pod?
 
-<Quiz id="pod" variants={[{"q": "Inside a Pod, eth0@if12 shows link-netnsid 0. Where is the peer?", "a": "The host’s index 12", "no": ["The Pod’s own index 12"], "why": "link-netnsid means the peer is in another namespace, and @if12 is its index there. Index 12 inside the Pod is another device or nothing.", "at": "Looking up 12 on the host"}, {"q": "One more Pod starts on the host in Figure 7. What appears on the host?", "a": "A route to that Pod", "no": ["A bridge port for that Pod"], "why": "The new Pod’s cali device isn’t plugged into a bridge either (zero master). The host adds one route to that Pod’s address, with the cali device as the exit.", "at": "one route per Pod address"}]} />
+<Quiz id="pod" variants={[{"q": "Inside a Pod, eth0@if12 shows link-netnsid 0. Where is the peer?", "a": "The host’s index 12", "no": ["The Pod’s own index 12"], "why": "link-netnsid means the peer is in another namespace, and @if12 is its index there. Index 12 inside the Pod is another device or nothing.", "at": "Looking up 12 on the host"}, {"q": "One more Pod starts on the host in Figure 7. What appears on the host?", "a": "A route to that Pod", "no": ["A bridge port for that Pod"], "why": "The new Pod’s cali device isn’t plugged into a bridge either (zero master). The host adds one route to that Pod’s address, with the cali device as the exit.", "at": "one route per Pod address"}, {"q": "Inside a Pod, eth0 shows UP and NO-CARRIER together. Where do you look first?", "a": "The peer cali device on the node", "no": ["The Pod eth0 address and its routes"], "why": "NO-CARRIER means the peer went down. Use the @if index to find the peer on the node and check that it is up. Fixing the address or routes won’t bring the carrier back.", "at": "is the sign that the peer went down"}]} />
 
 ### The gateway 169.254.1.1 is not on the host
 
@@ -176,7 +211,7 @@ The cali device isn’t plugged into any bridge. A bridge port shows `master`, a
 <text x="50%" y="124" text-anchor="middle" fill="#64D2FF" font-size="14" font-weight="700">01  ARP</text>
 <text x="50%" y="146" text-anchor="middle" fill="#F5F5F7" font-size="13">Who has 169.254.1.1?</text>
 <line x1="23%" y1="158" x2="77%" y2="158" stroke="#64D2FF" stroke-width="1.4"/><svg x="77%" y="158" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg>
-<text x="50%" y="192" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700">02  ARP · cali replies</text>
+<text x="50%" y="192" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700">02  ARP · cali answers</text>
 <text x="50%" y="214" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:ee:ee:ee:ee:ee</text>
 <line x1="77%" y1="226" x2="23%" y2="226" stroke="#30D158" stroke-width="1.4" stroke-dasharray="4 3"/><svg x="23%" y="226" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#30D158"/></svg>
 <text x="50%" y="260" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">03  Packet</text>
@@ -187,13 +222,15 @@ The cali device isn’t plugged into any bridge. A bridge port shows `master`, a
 </svg>
 </Figure>
 
-The Pod address is `10.42.0.8/32`. With /32, adding the address creates no connected route covering other addresses. Every packet goes through the default gateway, 169.254.1.1. As we saw earlier, the kernel looks up the gateway’s MAC in the neighbor table.
+When `va` got a /24, a route for the range appeared on its own. The Pod address is `10.42.0.8/32`, so adding it creates no connected route covering other addresses. Every packet goes through the default gateway, 169.254.1.1. As we saw earlier, the kernel looks up the gateway’s MAC in the neighbor table.
 
 <Lab title="A gateway the host doesn’t have, and proxy_arp">
 <Shot src="/img/41/proxyarp.webp" w={1720} h={836} phone={{ src: '/img/41/proxyarp-phone.webp', w: 1170, h: 1662 }} name="proxyarp" alt="The Pod default route is via 169.254.1.1 at ee:ee:ee:ee:ee:ee. The host has zero 169.254.1.1 addresses, and proxy_arp on cali89c6e148d50 is 1" />
 </Lab>
 
-The Pod’s neighbor table maps 169.254.1.1 to `ee:ee:ee:ee:ee:ee`, `REACHABLE`. Yet the host has no 169.254.1.1 address; `grep -c` counted 0. That MAC belongs to the host-side cali device, whose `proxy_arp` is 1. With proxy ARP, a device answers ARP for an address it doesn’t own, with its own MAC, if the host has a route to that address. It answers without owning the address. Calico uses this to make the node the gateway without assigning the address. The node then routes by destination IP. A Pod on the same node is reached through the `/32` route in Figure 7.
+The Pod’s neighbor table maps 169.254.1.1 to `ee:ee:ee:ee:ee:ee`, `REACHABLE`. Yet the host has no 169.254.1.1 address; `grep -c` counted 0. That MAC belongs to the host-side cali device, whose `proxy_arp` is 1.
+
+With proxy ARP, a device answers ARP for an address it doesn’t own, with its own MAC, if the host has a route to that address. Calico uses this to make the node the gateway without putting the address on any device. The node then routes by destination IP, and a Pod on the same node is reached through the `/32` route in Figure 7.
 
 <Quiz id="parp" variants={[{"q": "In Figure 8, the Pod asks for the MAC of 169.254.1.1. Who answers?", "a": "The host cali device", "no": ["A router owning that IP"], "why": "The host has no 169.254.1.1 address. The cali device with proxy_arp answers with its own MAC.", "at": "belongs to the host-side cali device"}, {"q": "Pod A in Figure 8 (10.42.0.8/32, default via 169.254.1.1) sends to 10.42.0.3 on the same node. What is the next hop?", "a": "169.254.1.1", "no": ["10.42.0.3"], "why": "With /32 there is no connected route covering 10.42.0.3, so the default route applies. The next hop is the gateway 169.254.1.1.", "at": "creates no connected route"}]} />
 
@@ -225,6 +262,7 @@ ip -n jd-a -o link show va
 ip -n jd-b -o link show vb
 ip -n jd-a route
 ip -n jd-a route get 192.0.2.2
+ip -n jd-a route get 198.51.100.7 || true
 
 capture() {
   ip -n jd-a neigh show dev va
@@ -286,32 +324,42 @@ ip netns del jd-41a; ip netns del jd-41b
 
 - veth, ARP and carrier labs: Ubuntu 24.04 · WSL2 · Linux 6.18.58.1-microsoft-standard-WSL2 · tcpdump 4.99.4
 - Pod and kernel 4.18 comparison: Rocky Linux 8.10 · kernel 4.18.0-553 · RKE2 v1.28.2 · Canal CNI (Calico and flannel)
+- Ping while the peer was down (no reply, TX dropped) and the out-of-range lookup (198.51.100.7 in Figure 3) were rerun on the lab server, kernel 4.18. The lookup used a namespace with 192.0.2.1/24 on a dummy device (`type dummy`).
 - With a single node, I didn’t trace traffic to Pods on other nodes. Canal connects nodes with flannel VXLAN.
 - I didn’t capture steps 01 and 02 of Figure 8 (the ARP request and proxy reply). The neighbor entry and the Calico docs confirm them.
 - On the Pod side, I only read the existing coredns Pod.
 
 ## Summary
 
-<Figure caption="A frame reaches the peer only if route, neighbor MAC and carrier all line up">
-<svg width="640" height="492" style="height:492px" role="img" aria-label="How a frame reaches the peer" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
-<text x="50%" y="22" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700">How a frame reaches the peer</text>
-  <svg x="25%" y="40" width="50%" height="40" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="26" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ping 192.0.2.2</text></svg>
-<line x1="50%" y1="80" x2="50%" y2="112" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="111" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
-<text x="53%" y="104" fill="#86868B" font-size="13">selects exit</text>
-  <svg x="8%" y="118" width="84%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="25" text-anchor="middle" fill="#A1A1A6" font-size="13.5">Routing table</text><text x="50%" y="48" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.0/24 dev va</text></svg>
-<line x1="50%" y1="180" x2="50%" y2="212" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="211" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
-<text x="53%" y="204" fill="#86868B" font-size="13">finds MAC</text>
-  <svg x="8%" y="218" width="84%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="25" text-anchor="middle" fill="#A1A1A6" font-size="13.5">Neighbor table · ARP if missing</text><text x="50%" y="48" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:0d:0e:4c:fb:39</text></svg>
-<line x1="50%" y1="280" x2="50%" y2="312" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="311" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
-<text x="53%" y="304" fill="#86868B" font-size="13">if LOWER_UP</text>
-  <svg x="8%" y="318" width="84%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="25" text-anchor="middle" fill="#A1A1A6" font-size="13.5">Carrier</text><text x="50%" y="48" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">va · LOWER_UP</text></svg>
-<line x1="50%" y1="380" x2="50%" y2="412" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="411" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
-<text x="53%" y="404" fill="#86868B" font-size="13">hands over</text>
-  <svg x="8%" y="418" width="84%" height="62" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="25" text-anchor="middle" fill="#30D158" font-size="13.5">Peer</text><text x="50%" y="48" text-anchor="middle" fill="#30D158" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vb, index 2 in jd-b</text></svg>
+<Figure caption="No route stops with an error, no MAC sends ARP first, no carrier gets the frame dropped at va">
+<svg width="640" height="432" style="height:432px" role="img" aria-label="The frame from ping 192.0.2.2 passes route, neighbor MAC and carrier in order. With no route it stops with Network is unreachable, with no MAC ARP fills it in, and with no carrier va drops it and ping gets no reply. With all three it reaches the peer vb" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="50%" y="22" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700">Three stops on the way to the peer</text>
+  <svg x="3%" y="40" width="44%" height="40" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="26" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ping 192.0.2.2</text></svg>
+<line x1="25%" y1="80" x2="25%" y2="102" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="101" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <svg x="3%" y="108" width="44%" height="44" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="28" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">A route?</text></svg>
+<line x1="47%" y1="130" x2="52%" y2="130" stroke="#FF8A80" stroke-width="1.4"/><svg x="52%" y="130" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FF8A80"/></svg>
+  <svg x="52%" y="108" width="46%" height="44" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="19" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">If not, it stops</text><text x="50%" y="37" text-anchor="middle" fill="#A1A1A6" font-size="13">Network is unreachable</text></svg>
+<line x1="25%" y1="152" x2="25%" y2="190" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="189" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="28%" y="178" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.0/24 dev va</text>
+  <svg x="3%" y="196" width="44%" height="44" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="28" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">A neighbor MAC?</text></svg>
+<line x1="47%" y1="218" x2="52%" y2="218" stroke="#64D2FF" stroke-width="1.4"/><svg x="52%" y="218" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg>
+  <svg x="52%" y="196" width="46%" height="44" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="19" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">If not, ask with ARP</text><text x="50%" y="37" text-anchor="middle" fill="#A1A1A6" font-size="13">two more frames</text></svg>
+<line x1="25%" y1="240" x2="25%" y2="278" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="277" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="28%" y="266" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:0d:0e:4c:fb:39</text>
+  <svg x="3%" y="284" width="44%" height="44" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="28" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">A carrier?</text></svg>
+<line x1="47%" y1="306" x2="52%" y2="306" stroke="#FF8A80" stroke-width="1.4"/><svg x="52%" y="306" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FF8A80"/></svg>
+  <svg x="52%" y="284" width="46%" height="44" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/><text x="50%" y="19" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">If not, va drops it</text><text x="50%" y="37" text-anchor="middle" fill="#A1A1A6" font-size="13">no reply · TX dropped</text></svg>
+<line x1="25%" y1="328" x2="25%" y2="366" stroke="#86868B" stroke-width="1.4"/><svg x="25%" y="365" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="28%" y="354" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">LOWER_UP</text>
+  <line x1="75%" y1="240" x2="75%" y2="254" stroke="#64D2FF" stroke-width="1.4" stroke-dasharray="4 3"/>
+<line x1="75%" y1="254" x2="25.6%" y2="254" stroke="#64D2FF" stroke-width="1.4" stroke-dasharray="4 3"/><svg x="25.6%" y="254" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#64D2FF"/></svg>
+  <svg x="3%" y="372" width="95%" height="50" overflow="visible"><rect width="100%" height="100%" rx="12" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)"/><text x="50%" y="21" text-anchor="middle" fill="#30D158" font-size="14" font-weight="700">Reaches peer vb</text><text x="50%" y="40" text-anchor="middle" fill="#A1A1A6" font-size="13">index 2 in jd-b</text></svg>
 </svg>
 </Figure>
 
-To identify a peer, read the namespace and interface index together. For a frame to reach the peer, the route picks the exit, the neighbor table (or ARP) supplies the MAC, and the carrier must be up. Pods use the same veth. On the lab server, though, Calico doesn’t plug the host end into a bridge; it uses `/32` routes and proxy ARP. Next we’ll plug host ends into a Linux bridge and see when C also sees a frame sent to B.
+A frame passes three stops in order on its way to the peer. No route stops it with `Network is unreachable`, no neighbor MAC sends ARP first, and no carrier gets it dropped at `va`, so ping ends with no reply while `ip link` shows `NO-CARRIER`. To find the peer, read the `@if` index and `link-netns` together.
+
+Pods use the same veth, so where it stopped tells you where to look. If a Pod’s `eth0` shows `UP` and `NO-CARRIER` together, it stopped at the third stop: use the `@if` index to find the peer cali device on the node and check that it is up. On the lab server, though, Calico doesn’t plug the host end into a bridge; it uses `/32` routes and proxy ARP. Next we’ll plug host ends into a Linux bridge and see when C also sees a frame sent to B.
 
 ## References
 
