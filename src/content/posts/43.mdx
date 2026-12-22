@@ -1,0 +1,175 @@
+---
+title: "달라진 AI 사용법 — 플랜 모드부터 코드 읽기까지"
+description: "Claude Code를 만든 Boris Cherny가 1년 전까지 하던 것들을 이제는 안 한다고 말했다. 읽다 보니 대부분 나도 그렇게 썼던 방식이었다."
+pubDate: 2026-12-22T10:00:00+09:00
+category: "AI"
+subcategory: "AI 단상"
+tags: ["AI", "Claude Code", "에이전트", "에세이"]
+---
+
+<Lead>
+Claude Code를 만든 Boris Cherny가 1년 전까지 하던 것들을 이제는 안 한다고 말했다. 읽다 보니 대부분 나도 그렇게 썼던 방식이었다. 그래서 지금은 에이전트를 어떻게 써야 하는지, 그리고 그 답도 금방 낡는다면 무엇을 붙잡아야 하는지 생각해 봤다.
+</Lead>
+
+Boris는 Anthropic에서 Claude Code를 만들었고 지금도 이끌고 있다. 그 전에는 Instagram에 있었고, O'Reilly에서 나온 『Programming TypeScript』를 쓴 사람이기도 하다.[^bio] 전공은 컴퓨터공학이 아니라 경제학이었는데, 창업하려고 학교를 그만뒀다고 한다. 2026년 12월, 그는 Anthropic의 Claude 플랫폼 엔지니어링을 이끄는 Katelyn Lesse와 함께한 인터뷰에서 AI를 쓰는 방식이 어떻게 달라졌는지 이야기했다.
+
+## 시키는 방식: 계획을 같이 짜던 때
+
+나도 일을 맡기기 전에 플랜 모드부터 켰다. 계획을 받아 읽고, 한두 군데 고치고, 그다음에 실행시켰다. 그래야 엉뚱한 곳을 건드리지 않는다고 믿었다. 그런데 그 도구를 만든 사람은 이렇게 말한다.
+
+> "1년 전에는 모든 작업에 플랜 모드를 썼어요. 지금은 정말, 정말 오랫동안 안 썼습니다. Claude가 알아서 계획할 수 있어서, 그 보조 장치가 필요 없어졌거든요."
+>
+> Boris Cherny
+
+시키는 말 자체도 달라졌다. 예전에는 "이 테스트 고쳐 줘"였는데, 지금은 "코드베이스를 건강하게 유지해", "그걸 계속해" 같은 말을 한다고 한다. 나는 아직 테스트 하나, 파일 하나를 짚어서 시키는 쪽에 가깝다.
+
+<Figure cover caption="아래로 갈수록 한 번에 맡기는 범위가 넓다">
+<svg width="640" height="290" style="height:290px" role="img" aria-label="한 번에 맡기는 범위가 다음 줄 자동 완성에서 테스트 하나, 코드베이스 전체의 목표로 넓어졌다" data-shape="막대 폭 = 맡기는 범위" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">한 번에 맡기는 범위가 커졌다</text>
+<text x="0%" y="40" fill="#A1A1A6" font-size="13">막대 폭은 맡기는 범위</text>
+<text x="0%" y="66" fill="#A1A1A6" font-size="13">IDE에서 Tab</text>
+<svg x="0%" y="76" width="30%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/></svg>
+<text x="12" y="101" fill="#F5F5F7" font-size="14" font-weight="700">다음 줄</text>
+<text x="0%" y="142" fill="#A1A1A6" font-size="13">예전의 지시</text>
+<svg x="0%" y="152" width="62%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/></svg>
+<text x="12" y="177" fill="#F5F5F7" font-size="14" font-weight="700">"이 테스트 고쳐 줘"</text>
+<text x="0%" y="218" fill="#A1A1A6" font-size="13">지금의 지시</text>
+<svg x="0%" y="228" width="100%" height="40" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(191,90,242,.10)" stroke="rgba(191,90,242,.55)"/></svg>
+<text x="12" y="253" fill="#DA8FFF" font-size="14" font-weight="700">"코드베이스를 건강하게 유지해"</text>
+</svg>
+</Figure>
+
+역할별 서브에이전트도 그렇다. 프론트엔드 담당, 백엔드 담당, 디버거 같은 정의를 <C k="path">.claude/agents</C>에 마크다운으로 넣어 두는 방식이 1년 전쯤 유행했다. 나도 역할을 잘게 나눠 둘수록 결과가 좋아지리라 여겼는데, Boris의 말은 달랐다.
+
+> "이제는 그게 최선이 아닙니다. 필요한 에이전트는 그 자리에서 Claude가 꾸리게 하면 됩니다."
+>
+> Boris Cherny
+
+## 돌리는 방식: 터미널 탭을 늘리던 때
+
+모델이 일하는 동안 기다리기 싫어서 터미널 탭을 하나 더 열었다. 그것도 기다려야 하니 하나를 또 열었다. Boris도 똑같이 했고, 자기 한계는 탭 여섯 개였다고 한다. 여섯 번째를 띄울 때쯤이면 첫 번째가 나를 부르기 때문이다.
+
+> "우리가 틱톡 같은 제품 경험을 실수로 만든 것 같아요. 주의가 조각납니다."
+>
+> Boris Cherny
+
+이 대목이 제일 뜨끔했다. 나는 탭을 여러 개 굴리는 걸 생산성이라고 여겼는데, 돌아보면 맥락을 다시 떠올리는 데 시간을 꽤 쓰고 있었다. 그가 지금 쓰는 방식은 한 층 위에 올라가는 것이다. 프로젝트 하나에 말을 걸면 그 아래에서 여러 Claude가 일을 나눠 하고, 내 판단이 필요할 때만 올라온다.
+
+자기 전에 일을 잔뜩 걸어 두는 습관도 마찬가지다. 6개월 전이었다면 밤새 돌릴 Claude를 되도록 많이 띄웠겠지만, 지금은 에이전트가 낮에도 계속 돌고 있어서 밤을 위해 아껴 둘 일이 별로 없다고 한다.
+
+권한 확인 창 앞에서 "예"를 연달아 누르는 것도 나쁜 신호로 꼽았다. 나도 내용을 다 읽지 않고 누른 적이 많다. Anthropic이 내놓은 답은 그 확인을 사람 대신 다른 Claude에게 묻는 auto mode다.
+
+> "그 질문을 사람 대신 다른 Claude에게 물으면, 더 안전하고 더 나은 답이 나옵니다. 우리가 한 모든 평가와 레드팀 테스트에서 사람보다 나았어요."
+>
+> Boris Cherny
+
+이건 Anthropic이 자기 평가로 말한 것이라, 내 환경에서도 같은지는 모른다. 그래도 읽지 않고 누르는 "예"가 안전장치 노릇을 못 한다는 건 내가 눌러 봐서 안다.
+
+그렇다고 에이전트를 많이 띄울수록 좋다는 얘기는 아니다. 문제가 충분히 어렵지 않으면 에이전트 하나면 된다고 그는 말한다. 열 개를 붙여도 코드 한 줄이 더 좋아지지는 않는다. COBOL 코드베이스를 Java로 옮기는 일처럼 잘게 나뉘는 문제라면 여럿이 훨씬 빠르게 끝낸다. 차이도 대개 품질보다 속도에서 난다고 했다.
+
+## 확인하는 방식: 코드를 읽던 때
+
+Boris는 팀에서 IDE를 가장 늦게까지 붙잡은 쪽이었다. Claude가 90%를 쓰면 남은 10%는 IDE를 열어 손으로 다듬었다. 코드를 아끼는 사람이라 전부 맡기지 못했다는데, 어느 날 한 달째 IDE를 안 열었다는 걸 알게 됐다고 한다. 그리고 더 나아갔다.
+
+> "6개월쯤 전부터 코드를 읽지 않습니다. 아직 읽는 사람도 있고, 읽어야 하는 부분도 있어요."
+>
+> Boris Cherny
+
+이 말만 떼어 들으면 위험하게 들린다. 읽지 않아도 되는 근거는 따로 있다. 코드가 운영에 나가기 전에 버그, 보안, 개인정보를 각각 검사하는 시스템이 있고, 과거에 났던 장애까지 배워서 본다. 그 시스템이 사람보다 나아지는 지점에서 기본값을 바꿨다고 한다. 그 검사 장치가 없는 곳에서 읽기만 그만두면 그냥 안 보는 것이다. 나는 아직 읽는다. 다만 예전처럼 한 줄씩 다듬으려고 읽지는 않고, 무엇이 깨질 수 있는지를 보려고 읽는 쪽으로 옮겨 가야겠다고 생각했다.
+
+멋진 설계를 먼저 만들려는 습관도 내려놓았다고 한다. 한때 Claude Code는 코드 파일을 찾으려고 벡터 DB를 두고 RAG를 돌렸는데, 텍스트 파일을 <C k="path">grep</C>하는 것으로 충분했다.
+
+> "아름다운 걸 만들려고 할 때마다 그럭저럭 돌아갑니다. 바보 같을 만큼 단순한 걸 하면 거의 항상 더 잘 돌아가요."
+>
+> Boris Cherny
+
+## 지금은 어떻게 써야 하나
+
+인터뷰에서 그가 그만둔 것과 지금 하는 것을 나란히 놓으면 이렇다.
+
+| 예전 | 지금 |
+| --- | --- |
+| 플랜 모드로 계획부터 | 목표를 주고 계획은 맡긴다 |
+| "이 테스트 고쳐 줘" | 유지해야 할 상태를 말한다 |
+| 역할별 에이전트 파일 | 필요할 때 꾸리게 둔다 |
+| 에이전트 무작정 늘리기 | 나눌 수 있는 큰 일에만 |
+| 터미널 탭 여섯 개 | 한 층 위의 프로젝트 하나 |
+| 자기 전에 몰아 주기 | 낮에도 계속 돌게 둔다 |
+| "예" 연타 | 확인을 auto mode에 맡긴다 |
+| 코드 편집기 열기 | 결과를 받아 판단한다 |
+| 코드 한 줄씩 읽기 | 검사 시스템과 불변 조건 |
+| 멋진 설계 먼저 | 단순한 것부터 |
+
+내가 여기서 뽑은 방향은 세 가지다. 지시는 작업 하나보다 지켜야 할 상태로 말하고, 내 주의는 여러 세션에 흩지 말고 판단이 필요한 곳에 모은다. 그리고 결과가 맞는지 확인할 장치를 먼저 만든다. Katelyn의 말로는, 시스템이 지켜야 할 불변 조건을 만족하고 의도대로 도는지 확인할 수 있으면 줄 단위 코드를 깊게 볼 일이 드물다. 거꾸로 말하면 불변 조건을 말하지 못하고 확인할 방법이 없으면 맡길 수가 없다.
+
+## 이 방식도 두세 달이면 낡는다
+
+위 표를 그대로 따라 하라는 글은 아니다. 이 표도 두세 달 뒤에는 쓸모없는 형식일 수 있다.
+
+<Figure caption="위에서 아래로 시간 순서다. 맨 위의 방식이 1년을 못 버텼다">
+<svg width="640" height="350" style="height:350px" role="img" aria-label="1년 전 플랜 모드와 역할별 에이전트, 작년 말 IDE, 6개월 전 코드 읽기와 밤새 돌리기가 차례로 사라졌다" data-shape="위아래 = 시간 순서" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">전부 1년 안에 바뀌었다</text>
+<line x1="3%" y1="71" x2="3%" y2="305" stroke="rgba(255,255,255,.16)" stroke-width="1.4"/>
+<svg x="9%" y="40" width="91%" height="62" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/></svg>
+<circle cx="3%" cy="71" r="5" fill="#86868B"/>
+<svg x="12%" y="40" width="88%" height="62" overflow="visible"><text x="0" y="22" fill="#A1A1A6" font-size="13" font-weight="700">약 1년 전</text><text x="0" y="39" fill="#F5F5F7" font-size="13.5">모든 작업에 플랜 모드</text><text x="0" y="55" fill="#F5F5F7" font-size="13.5">역할별 서브에이전트가 유행</text></svg>
+<svg x="9%" y="118" width="91%" height="62" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/></svg>
+<circle cx="3%" cy="149" r="5" fill="#86868B"/>
+<svg x="12%" y="118" width="88%" height="62" overflow="visible"><text x="0" y="22" fill="#A1A1A6" font-size="13" font-weight="700">2025년 말</text><text x="0" y="39" fill="#F5F5F7" font-size="13.5">IDE를 한 달째 안 연 걸 알게 됨</text><text x="0" y="55" fill="#F5F5F7" font-size="13.5">코드는 Claude가 쓰기 시작</text></svg>
+<svg x="9%" y="196" width="91%" height="62" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/></svg>
+<circle cx="3%" cy="227" r="5" fill="#86868B"/>
+<svg x="12%" y="196" width="88%" height="62" overflow="visible"><text x="0" y="22" fill="#A1A1A6" font-size="13" font-weight="700">약 6개월 전</text><text x="0" y="39" fill="#F5F5F7" font-size="13.5">코드 읽기를 그만둠</text><text x="0" y="55" fill="#F5F5F7" font-size="13.5">이때도 밤새 돌릴 일을 몰아 줌</text></svg>
+<svg x="9%" y="274" width="91%" height="62" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(191,90,242,.10)" stroke="rgba(191,90,242,.55)"/></svg>
+<circle cx="3%" cy="305" r="5" fill="#DA8FFF"/>
+<svg x="12%" y="274" width="88%" height="62" overflow="visible"><text x="0" y="22" fill="#DA8FFF" font-size="13" font-weight="700">2026년 12월</text><text x="0" y="39" fill="#F5F5F7" font-size="13.5">계획도 확인도 상당 부분 맡김</text><text x="0" y="55" fill="#F5F5F7" font-size="13.5">이것도 바뀔 수 있다</text></svg>
+</svg>
+</Figure>
+
+Boris 팀 책상 옆에는 Rich Sutton의 「The Bitter Lesson」이 액자로 걸려 있다. 모델 주변에 덧대 둔 장치는 모델이 좋아지면 지우게 된다는 것이 그가 읽은 뜻이다. 실제로 Claude Code는 새 모델이 나올 때마다 시스템 프롬프트와 도구를 덜어 냈다고 한다. 심지어 그는 몇 년 안에 Claude Code 자체가 필요 없어질 수도 있다고 말한다.
+
+내가 외워 둔 사용법도 그 덧대 둔 장치에 가깝다. 플랜 모드를 잘 쓰는 법, 역할 파일을 잘 만드는 법은 1년짜리였다. 지금 새로 익히는 방식에도 비슷한 유효기간이 붙어 있을 것이다.
+
+## 남는 건 질문, 질문은 공부에서 나온다
+
+그럼 무엇이 남을까. 그는 예전에는 최고의 엔지니어가 직접 구현하는 사람이었지만, 지금 자기가 보는 최고의 엔지니어는 다르다고 말한다.
+
+> "최고의 엔지니어는 올바른 질문을 하는 사람입니다."
+>
+> Boris Cherny
+
+그가 든 예는 Bun을 만든 Jarred다. Jarred는 런타임을 두고 Claude에게 자기라면 떠올리지도 못할 일들을 시키는데, Boris는 그런 질문 자체를 할 수 없다고 했다. 모르기 때문이다. 바로 뒤에서 Katelyn이 덧붙인다.
+
+> "그것도 그 분야의 전문성이 밑에 깔린 위에서 그렇게 하는 거예요."
+>
+> Katelyn Lesse
+
+Katelyn은 실제로 일하는 층보다 한 층 아래를 이해하는 것이 늘 값이 있었다고도 말한다.
+
+<Figure caption="아래 층이 비면 가운데 질문이 나오지 않는다">
+<svg width="640" height="318" style="height:318px" role="img" aria-label="기본기 위에서 좋은 질문이 나오고, 그 질문이 에이전트가 할 일을 정한다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15" font-weight="700">질문은 아는 것 위에서 나온다</text>
+<svg x="0%" y="34" width="100%" height="64" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/></svg>
+<text x="18" y="61" fill="#F5F5F7" font-size="15" font-weight="700">에이전트가 하는 일</text>
+<text x="18" y="83" fill="#A1A1A6" font-size="13">구현, 테스트, 검사</text>
+<line x1="50%" y1="130" x2="50%" y2="106" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="100" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#86868B"/></svg>
+<svg x="0%" y="132" width="100%" height="64" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(191,90,242,.10)" stroke="rgba(191,90,242,.55)"/></svg>
+<text x="18" y="159" fill="#DA8FFF" font-size="15" font-weight="700">좋은 질문</text>
+<text x="18" y="181" fill="#A1A1A6" font-size="13">무엇이 깨질 수 있나, 무엇을 지켜야 하나</text>
+<line x1="50%" y1="228" x2="50%" y2="204" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="198" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#86868B"/></svg>
+<svg x="0%" y="230" width="100%" height="64" overflow="visible"><rect width="100%" height="100%" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.16)"/></svg>
+<text x="18" y="257" fill="#F5F5F7" font-size="15" font-weight="700">한 층 아래의 공부</text>
+<text x="18" y="279" fill="#A1A1A6" font-size="13">운영체제, 네트워크, DB, 내가 맡은 도메인</text>
+<text x="0%" y="314" fill="#86868B" font-size="13">모델이 좋아지면 맨 위 층이 가장 먼저 달라진다</text>
+</svg>
+</Figure>
+
+[AI를 쓸수록 커지던 회의감에 대해](/17)에서 나는 문제를 풀 줄 알려면 오히려 기본기가 더 필요하다고 적었다. 그때는 AI가 다 해 주는데 왜 공부하느냐는 물음에 대한 답이었다. 이번 인터뷰를 읽고 나서는 그 답이 더 구체적이 됐다. <mark>공부를 해야 질문도 잘할 수 있다.</mark> CAS로 DB를 지켜도 볼륨은 남을 수 있다는 걸 알아야 "그럼 볼륨은 누가 치우지?"라는 질문이 떠오른다([lease · fencing](/42)).
+
+그래서 나는 사용법은 바뀔 때마다 새로 배우고, 쌓는 시간은 한 층 아래에 쓰려고 한다. 두세 달 뒤에 이 글의 표가 틀려 있으면, 그때 무엇을 새로 물어야 할지 알아볼 수 있으면 좋겠다.
+
+## 참고 자료
+
+- [Boris Cherny 소개](https://borischerny.com/about/)
+- [Rich Sutton, The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html)
+
+[^bio]: 경력은 [본인 소개 페이지](https://borischerny.com/about/)를 따랐고, 학력은 인터뷰에서 본인이 말한 내용이다.
