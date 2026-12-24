@@ -92,7 +92,7 @@ export const SERIES: Series[] = [
       { id: '45', label: { ko: '서브넷과 라우팅·IP 포워딩', en: 'Subnets, routing and IP forwarding' } },
       { label: { ko: '커널 패킷 경로와 Netfilter', en: 'Kernel packet paths and Netfilter' } },
       { label: { ko: '주소 변환과 conntrack', en: 'NAT and connection tracking' } },
-      { label: { ko: 'VXLAN 터널과 MTU', en: 'VXLAN tunnels and MTU' } },
+      { id: '47', label: { ko: 'VXLAN 터널과 MTU', en: 'VXLAN tunnels and MTU' } },
     ],
   },
   {

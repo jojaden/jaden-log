@@ -1,0 +1,690 @@
+---
+title: "VXLAN and MTU on Linux — Ping works, so why do downloads stall?"
+description: "Ping worked between two Pods joined by VXLAN. A 1 MB download got HTTP 200, then stalled at 0 bytes. The router said the packet was too big, but not to the Pod."
+pubDate: 2026-12-24T18:00:00+09:00
+category: "CS"
+subcategory: "네트워크"
+tags: ["Linux", "VXLAN", "MTU", "PMTUD", "tcpdump"]
+---
+
+<Lead>
+I joined two Pods with VXLAN, and ping worked. So did a 200-byte download. A 1 MB file got `HTTP 200` and then stalled at 0 bytes. The router in the middle was reporting that the packets were too big. Why didn't that message reach the Pod?
+</Lead>
+
+The router in the [routing post](/en/45) forwarded packets by destination IP. This time Pod 1, node 1, a router, node 2, and Pod 2 form a line, and all five are network namespaces. The nodes are 192.0.2.1 and 198.51.100.2. The Pods have addresses that start with 10.42.
+
+<Quiz id="pre" pre variants={[{"q":"A node put a new IP header around a Pod packet and sent it. A router on the way dropped it for being too big. Who does the router tell?","a":"The node that wrapped the packet","no":["The Pod that wrote the inner packet","The node the packet was addressed to"],"why":"The message goes to the source of the dropped packet, and the outer source is the node that did the wrapping. The router does not send it to the Pod address inside.","at":"A router reports to the source of the packet it dropped"}]} />
+
+## The router doesn't know Pod addresses
+
+<Figure caption="10.42.2.2, unknown to the router, goes inside. A node address it knows goes outside">
+<svg width="640" height="472" style="height:472px" role="img" aria-label="Sent as is, the packet is addressed to 10.42.2.2 and the router drops it for lack of a route. Inside VXLAN the outer destination is 198.51.100.2, so the router forwards it, node 2 unwraps it, and it reaches Pod 2" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The router reads only node addresses</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The same packet from Pod 1 to Pod 2</text>
+<text x="0%" y="68" fill="#F5F5F7" font-size="14" font-weight="700">Sent as is</text>
+<rect x="0%" y="80" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="100.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Pod 1</text>
+<rect x="0%" y="158" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="178.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Node 1</text>
+<rect x="0%" y="256" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="276.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Router</text>
+<text x="44.5%" y="276.0" text-anchor="end" fill="#FF8A80" font-size="13">no route</text>
+<rect x="0%" y="354" width="47%" height="30" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="374.0" fill="#86868B" font-size="14.5" font-weight="700">Node 2</text>
+<rect x="0%" y="432" width="47%" height="30" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="452.0" fill="#86868B" font-size="14.5" font-weight="700">Pod 2</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="4%" y1="113" x2="4%" y2="150" stroke="#A1A1A6" stroke-width="2"/><svg x="4%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="12%" y="122.0" width="32%" height="24" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="15%" y="139.0" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="4%" y1="191" x2="4%" y2="248" stroke="#A1A1A6" stroke-width="2"/><svg x="4%" y="247" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="12%" y="210.0" width="32%" height="24" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="15%" y="227.0" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+<text x="53%" y="68" fill="#F5F5F7" font-size="14" font-weight="700">Inside VXLAN</text>
+<rect x="53%" y="80" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="100.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Pod 1</text>
+<rect x="53%" y="158" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="178.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Node 1</text>
+<rect x="53%" y="256" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="276.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Router</text>
+<rect x="53%" y="354" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="374.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Node 2</text>
+<rect x="53%" y="432" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="452.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Pod 2</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="57%" y1="113" x2="57%" y2="150" stroke="#A1A1A6" stroke-width="2"/><svg x="57%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="65%" y="122.0" width="32%" height="24" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="68%" y="139.0" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="57%" y1="191" x2="57%" y2="248" stroke="#A1A1A6" stroke-width="2"/><svg x="57%" y="247" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="62%" y="193" width="38%" height="58" rx="6" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="65%" y="209" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.2</text><rect x="65%" y="215" width="32%" height="23" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="68%" y="231" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="57%" y1="289" x2="57%" y2="346" stroke="#A1A1A6" stroke-width="2"/><svg x="57%" y="345" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="62%" y="291" width="38%" height="58" rx="6" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="65%" y="307" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.2</text><rect x="65%" y="313" width="32%" height="23" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="68%" y="329" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+  <g class="fx-in" style="--d:1.40s"><line x1="57%" y1="387" x2="57%" y2="424" stroke="#A1A1A6" stroke-width="2"/><svg x="57%" y="423" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="65%" y="396.0" width="32%" height="24" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="68%" y="413.0" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+<text x="23.5%" y="312" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+<text x="23.5%" y="334" text-anchor="middle" fill="#FF8A80" font-size="13">dropped here</text>
+</svg>
+</Figure>
+
+The router's table has two lines, one per node subnet. A Pod packet sent as is gets dropped here. If you can't change the routers between your nodes, you have to use addresses they already know.
+
+VXLAN puts the Pod's packet, Ethernet frame and all, inside UDP and sends it from node to node. The device that wraps and unwraps is called a VTEP (VXLAN tunnel endpoint). Here it is `vx0`, one on each node.
+
+<Lab title="The router sees packets addressed to a node">
+<Shot src="/img/47/router.webp" w={1720} h={773} phone={{ src: '/img/47/router-phone.webp', w: 1170, h: 1572 }} name="router" alt="The route table on the router has only the two node subnets, and 10.42.2.2 is Network is unreachable. Ping succeeds, and the capture shows VXLAN packets from 192.0.2.1 to 198.51.100.2 with the ICMP packet inside" />
+</Lab>
+
+Each packet prints one line for the outside and one for the inside. 4789 is the UDP port assigned to VXLAN. The VNI in `vni 42` is a number that keeps virtual networks apart.
+
+## Three tables in a row pick the receiving node
+
+<Figure caption="Go through the route table, the neighbor table, and the FDB, and out comes the IP of node 2">
+<svg width="640" height="392" style="height:392px" role="img" aria-label="The route table maps 10.42.2.2 to the next hop 10.42.2.0, the neighbor table maps that to the MAC of vx0 on node 2, and the FDB maps the MAC to 198.51.100.2. The MAC goes into the inner frame and the node IP into the outer IP header" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Three lookups lead to a node address</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Node 1 sending to Pod 2</text>
+<text x="84%" y="54" text-anchor="middle" fill="#A1A1A6" font-size="13">Packet to send</text>
+<rect x="68%" y="62" width="32%" height="316" rx="10" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<rect x="72%" y="71" width="24%" height="217" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<rect x="76%" y="80" width="16%" height="58" rx="6" fill="rgba(255,255,255,.14)" stroke="rgba(255,255,255,.4)" stroke-width="1"/>
+<text x="84%" y="113" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">IP</text>
+<text x="84%" y="268" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">MAC</text>
+<text x="84%" y="356" text-anchor="middle" fill="#64D2FF" font-size="14" font-weight="700">Outer IP</text>
+<rect x="0%" y="62" width="58%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="81" fill="#A1A1A6" font-size="13">IP of Pod 2</text>
+<text x="3%" y="101" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="6%" y1="112" x2="6%" y2="142" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="141" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="10%" y="135" fill="#F5F5F7" font-size="13.5" font-weight="700">Route table</text></g>
+<rect x="0%" y="150" width="58%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="169" fill="#A1A1A6" font-size="13">Next hop (not in packet)</text>
+<text x="3%" y="189" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="6%" y1="200" x2="6%" y2="230" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="229" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="10%" y="223" fill="#F5F5F7" font-size="13.5" font-weight="700">Neighbor table</text></g>
+<rect x="0%" y="238" width="58%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="257" fill="#A1A1A6" font-size="13">MAC of vx0 on node 2</text>
+<text x="3%" y="277" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">02:…:a2</text>
+  <g class="fx-in" style="--d:1.30s"><line x1="6%" y1="288" x2="6%" y2="318" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="317" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="10%" y="311" fill="#F5F5F7" font-size="13.5" font-weight="700">FDB</text></g>
+<rect x="0%" y="326" width="58%" height="48" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="3%" y="345" fill="#64D2FF" font-size="13">IP of node 2</text>
+<text x="3%" y="365" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.2</text>
+<line x1="58.5%" y1="86" x2="75.5%" y2="86" stroke="#A1A1A6" stroke-width="1.4"/><svg x="75.5%" y="86" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg>
+<line x1="58.5%" y1="262" x2="71.5%" y2="262" stroke="#A1A1A6" stroke-width="1.4"/><svg x="71.5%" y="262" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg>
+<line x1="58.5%" y1="350" x2="67.5%" y2="350" stroke="#64D2FF" stroke-width="1.4"/><svg x="67.5%" y="350" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg>
+</svg>
+</Figure>
+
+All Pod 1 wrote down was 10.42.2.2. Node 1 looks through three tables to turn that into the IP of node 2. The route table answers 10.42.2.0, the address on `vx0` at node 2. The neighbor table gives the MAC for that address. Normally ARP would ask for it ([veth post](/en/41)), but I added it by hand, so it shows as `PERMANENT`. Last, the FDB (forwarding database) answers with the IP of the node that has that MAC.
+
+<Lab title="Three lookups end at 198.51.100.2">
+<Shot src="/img/47/lookup.webp" w={1720} h={410} phone={{ src: '/img/47/lookup-phone.webp', w: 1170, h: 702 }} name="lookup" alt="ip route get answers via 10.42.2.0 dev vx0, the neighbor table has MAC 02:00:00:00:00:a2 PERMANENT for 10.42.2.0, and the FDB has dst 198.51.100.2 for that MAC" />
+</Lab>
+
+The MAC becomes the destination of the inner frame, and `dst` from the FDB becomes the destination of the outer IP header.
+
+<Figure caption="A bridge gets a port on the same node. vx0 gets the IP of another node">
+<svg width="640" height="286" style="height:286px" role="img" aria-label="The FDB of bridge br0 maps a MAC to port pb on the same node, while the FDB of vx0 maps a MAC to 198.51.100.2, the IP of another node" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Same MAC table, different kind of answer</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">br0 from the bridge post, vx0 from this one</text>
+<rect x="0%" y="62" width="60%" height="98" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="150" fill="#A1A1A6" font-size="13">MAC of B</text>
+<text x="3%" y="83" fill="#A1A1A6" font-size="13">One node · br0 FDB</text>
+<rect x="3%" y="96" width="18%" height="36" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="12%" y="119" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:0b</text>
+<rect x="39%" y="96" width="18%" height="36" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="48%" y="119" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">port pb</text>
+<line x1="21.5%" y1="114" x2="38.5%" y2="114" stroke="#A1A1A6" stroke-width="1.4"/><svg x="38.5%" y="114" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg>
+<rect x="0%" y="176" width="60%" height="98" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="264" fill="#A1A1A6" font-size="13">MAC of vx0 on node 2</text>
+<text x="3%" y="197" fill="#A1A1A6" font-size="13">Node 1 · vx0 FDB</text>
+<rect x="3%" y="210" width="18%" height="36" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="12%" y="233" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:a2</text>
+<rect x="74%" y="176" width="26%" height="98" rx="10" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="87%" y="210" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Node 2</text>
+<text x="87%" y="234" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…100.2</text>
+  <g class="fx-in" style="--d:0.40s"><line x1="21.5%" y1="228" x2="73.5%" y2="228" stroke="#64D2FF" stroke-width="1.4"/><svg x="73.5%" y="228" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg><text x="23.5%" y="221" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.2</text></g>
+</svg>
+</Figure>
+
+In the [bridge post](/en/44), the FDB said which port a MAC was behind. The FDB of `vx0` lists the IP of the node behind each MAC. You read both with `bridge fdb`.
+
+### What if the FDB entry is missing or the VNI differs?
+
+<Figure caption="Ping failed both times, but one request never left node 1 and the other got to node 2">
+<svg width="640" height="358" style="height:358px" role="img" aria-label="When everything works the request reaches Pod 2. With no FDB entry it stops at vx0 on node 1, and with a different VNI on node 2 it gets as far as eth0 on node 2" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Each mistake stops the packet elsewhere</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">How far a ping request sent with VNI 42 got</text>
+<text x="0%" y="105" fill="#F5F5F7" font-size="13.5">Pod 1</text>
+  <line x1="30%" y1="100" x2="100%" y2="100" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="145" fill="#F5F5F7" font-size="13.5">Node 1 vx0</text>
+  <line x1="30%" y1="140" x2="100%" y2="140" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="185" fill="#F5F5F7" font-size="13.5">Node 1 eth0</text>
+  <line x1="30%" y1="180" x2="100%" y2="180" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="225" fill="#F5F5F7" font-size="13.5">Router</text>
+  <line x1="30%" y1="220" x2="100%" y2="220" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="265" fill="#F5F5F7" font-size="13.5">Node 2 eth0</text>
+  <line x1="30%" y1="260" x2="100%" y2="260" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="305" fill="#F5F5F7" font-size="13.5">Node 2 vx0</text>
+  <line x1="30%" y1="300" x2="100%" y2="300" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="345" fill="#F5F5F7" font-size="13.5">Pod 2</text>
+  <line x1="30%" y1="340" x2="100%" y2="340" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="40%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Working</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="40%" y1="100" x2="40%" y2="332" stroke="#30D158" stroke-width="2.4"/><svg x="40%" y="331" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="62%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">No FDB</text>
+  <g class="fx-in" style="--d:0.70s"><line x1="62%" y1="100" x2="62%" y2="126" stroke="#A1A1A6" stroke-width="2.4"/><svg x="62%" y="125" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+<text x="62%" y="148" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+<text x="62%" y="169" text-anchor="middle" fill="#FF8A80" font-size="13">no node found</text>
+<text x="86%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Wrong VNI</text>
+  <g class="fx-in" style="--d:1.20s"><line x1="86%" y1="100" x2="86%" y2="246" stroke="#A1A1A6" stroke-width="2.4"/><svg x="86%" y="245" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+<text x="86%" y="268" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+<text x="86%" y="289" text-anchor="middle" fill="#FF8A80" font-size="13">has only 43</text>
+</svg>
+</Figure>
+
+I deleted the entry for node 2 from the FDB on node 1 and pinged again.
+
+<Lab title="The request reached vx0 and never left through eth0">
+<Shot src="/img/47/nofdb.webp" w={1720} h={620} phone={{ src: '/img/47/nofdb-phone.webp', w: 1170, h: 1182 }} name="nofdb" alt="After deleting the FDB entry, ping has 100% loss. The n1-vx0 capture has one request, the n1-eth0 capture is empty, and tx_dropped on vx0 is 1" />
+</Lab>
+
+With no node to send to, `vx0` dropped the request and `tx_dropped` went to 1.
+
+Then I restored the FDB and changed only the VNI on node 2, to 43. Packets wrapped with 42 arrived at `eth0` on node 2 but never showed up on `vx0`, because node 2 has no device for VNI 42. The drop counters on both devices stayed the same, so only the capture showed where it stopped. When VXLAN fails, capture on `eth0` of the sending node and `eth0` of the receiving node first.
+
+<Quiz id="stop" variants={[{"q":"In Figure 2, node 1 finds 02:…:a2 and 198.51.100.2. Where does each one go?","a":"Inner frame, outer IP header","no":["Outer frame, inner IP header","Outer frame, outer IP header"],"why":"a2 is the MAC of vx0 on node 2, so it belongs in the inner frame that vx0 unwraps. The outer frame carries the MAC of the next receiver, the router.","at":"becomes the destination of the outer IP header"},{"q":"You add node 3, and the router can already reach its IP. Node 1 has route and neighbor entries for it. Where is one more line needed before node 1 can wrap packets for node 3?","a":"The FDB of vx0 on node 1","no":["The route table on the router","The neighbor table in Pod 1"],"why":"The neighbor table ends in a MAC, and the FDB says which node IP has that MAC. The router only needs node addresses, and Pod 1 knows nothing about the wrapping.","at":"lists the IP of the node behind each MAC"},{"q":"Ping between two Pods fails. The request shows up on vx0 of the sending node, but eth0 there shows nothing. What do you check first?","a":"The FDB on the sending node","no":["The VNI on the receiving node","The route table on the router"],"why":"The packet was never wrapped and sent, so the search for the receiving node failed. With a wrong VNI or a missing route on the router, the packet would still show up on eth0 of the sender.","at":"With no node to send to"},{"q":"In Figure 4, node 2 was changed to VNI 43. How far did a packet wrapped with VNI 42 get?","a":"eth0 on node 2","no":["vx0 on node 1","vx0 on node 2"],"why":"The router reads only the outer IP, so the packet arrives at node 2. No device there handles VNI 42, so it never reaches vx0.","at":"no device for VNI 42"}]} />
+
+## Where do the 50 bytes come from?
+
+<Figure caption="Leave out the outer Ethernet header, and the other four come to 50 bytes">
+<svg width="640" height="350" style="height:350px" role="img" aria-label="The 14-byte outer Ethernet header is not counted. Outer IPv4 20, UDP 8, VXLAN 8 and inner Ethernet 14 add up to 50 bytes. The captured values are destination 198.51.100.2, port 4789, VNI 42 and inner destination MAC 02:00:00:00:00:a2" data-shape="cell width = number of bytes" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The added headers come to 50 bytes</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">First 64 bytes on node 1 eth0, values in hex</text>
+<rect x="0.3%" y="92" width="21.275%" height="46" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="10.9%" y="121" text-anchor="middle" fill="#86868B" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">14</text>
+<rect x="22.175%" y="92" width="30.650000000000002%" height="46" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="37.5%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">20</text>
+<rect x="53.425%" y="92" width="11.900000000000006%" height="46" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="59.4%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">8</text>
+<rect x="65.925%" y="92" width="11.900000000000006%" height="46" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="71.9%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">8</text>
+<rect x="78.425%" y="92" width="21.275000000000006%" height="46" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="89.1%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">14</text>
+  <line x1="22.2%" y1="82" x2="99.7%" y2="82" stroke="#64D2FF" stroke-width="1.4"/>
+  <line x1="22.2%" y1="82" x2="22.2%" y2="89" stroke="#64D2FF" stroke-width="1.4"/>
+  <line x1="99.7%" y1="82" x2="99.7%" y2="89" stroke="#64D2FF" stroke-width="1.4"/>
+<text x="61%" y="74" text-anchor="middle" fill="#64D2FF" font-size="14" font-weight="700">50 bytes inside the IP packet</text>
+<text x="0%" y="74" fill="#86868B" font-size="13">skipped</text>
+<text x="10.9%" y="158" text-anchor="middle" fill="#86868B" font-size="13">Outer Eth</text>
+<text x="37.5%" y="177" text-anchor="middle" fill="#F5F5F7" font-size="13">Outer IPv4</text>
+<text x="59.4%" y="158" text-anchor="middle" fill="#F5F5F7" font-size="13">UDP</text>
+<text x="71.9%" y="177" text-anchor="middle" fill="#F5F5F7" font-size="13">VXLAN</text>
+<text x="100%" y="158" text-anchor="end" fill="#F5F5F7" font-size="13">Inner Eth</text>
+  <line x1="37.5%" y1="184" x2="37.5%" y2="218" stroke="rgba(255,255,255,.28)" stroke-width="1.4"/>
+<text x="35.5%" y="204" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">c633 6402</text>
+<text x="35.5%" y="221" text-anchor="end" fill="#A1A1A6" font-size="13">IP of node 2</text>
+  <line x1="59.4%" y1="165" x2="59.4%" y2="258" stroke="rgba(255,255,255,.28)" stroke-width="1.4"/>
+<text x="57.4%" y="244" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">12b5</text>
+<text x="57.4%" y="261" text-anchor="end" fill="#A1A1A6" font-size="13">port 4789</text>
+  <line x1="71.9%" y1="184" x2="71.9%" y2="298" stroke="rgba(255,255,255,.28)" stroke-width="1.4"/>
+<text x="69.9%" y="284" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">0000 2a</text>
+<text x="69.9%" y="301" text-anchor="end" fill="#A1A1A6" font-size="13">VNI 42</text>
+  <line x1="89.1%" y1="165" x2="89.1%" y2="338" stroke="rgba(255,255,255,.28)" stroke-width="1.4"/>
+<text x="87.1%" y="324" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">0200 0000 00a2</text>
+<text x="87.1%" y="341" text-anchor="end" fill="#A1A1A6" font-size="13">MAC of vx0 on node 2</text>
+</svg>
+</Figure>
+
+I captured one ping on `eth0` of node 1 and compared the lengths of the outer and inner IP packets.
+
+<Lab title="An 84-byte packet became 134 bytes">
+<Shot src="/img/47/bytes.webp" w={1720} h={430} phone={{ src: '/img/47/bytes-phone.webp', w: 1170, h: 732 }} name="bytes" alt="In the capture on eth0 of node 1, the outer UDP packet has length 134 and the inner ICMP packet has length 84" />
+</Lab>
+
+MTU is the largest IP packet a device can send at once. It doesn't cover the Ethernet header, so the 14 bytes of outer Ethernet are left out. The inner Ethernet header is payload inside UDP, so it counts. An IPv6 outer header is 20 bytes longer. The same ping wrapped in IPv6 came to 154 bytes, an increase of 70.
+
+<Figure caption="With 1500 between the nodes, a Pod can have up to 1450">
+<svg width="640" height="260" style="height:260px" role="img" aria-label="With a Pod MTU of 1450, adding 50 bytes just reaches the limit of 1500. With a Pod MTU of 1500 the packet becomes 1550 bytes, 50 over the limit" data-shape="bar length = number of bytes" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">With 50 added, it must still fit in 1500</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">MTU between the nodes is 1500</text>
+<text x="0%" y="83" fill="#F5F5F7" font-size="13.5" font-weight="700">Pod 1450 → outer 1500</text>
+<rect x="0%" y="92" width="3.125%" height="38" rx="2" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<rect x="3.125%" y="92" width="90.625%" height="38" rx="2" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="48%" y="116" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1450</text>
+<text x="0%" y="171" fill="#F5F5F7" font-size="13.5" font-weight="700">Pod 1500 → outer 1550</text>
+<rect x="0%" y="180" width="3.125%" height="38" rx="2" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<rect x="3.125%" y="180" width="93.75%" height="38" rx="2" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="48%" y="204" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1500</text>
+<rect x="93.75%" y="180" width="3.125%" height="38" fill="#FF8A80"/><rect x="3.125%" y="180" width="93.75%" height="38" rx="2" fill="none" stroke="#F5F5F7" stroke-width="1"/>
+  <line x1="93.75%" y1="60" x2="93.75%" y2="232" stroke="#FFB340" stroke-width="1.4"/>
+<text x="92.25%" y="68" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">limit 1500</text>
+<text x="0%" y="240" fill="#64D2FF" font-size="13">blue = the 50 bytes added</text>
+<text x="100%" y="246" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">50 over</text>
+</svg>
+</Figure>
+
+So `vx0` and the Pods get an MTU 50 lower than the one between the nodes. In this lab both are 1450.
+
+<Quiz id="bytes" variants={[{"q":"The 14-byte outer Ethernet header is left out when you count what VXLAN adds. Why?","a":"MTU does not count it","no":["It is removed before sending","The inner one is larger"],"why":"MTU leaves out the Ethernet header of the link itself. The inner Ethernet header is payload inside UDP, so it counts toward the outer IP packet.","at":"so the 14 bytes of outer Ethernet are left out"},{"q":"Every link between the nodes has an MTU of 9000, and the outer header is IPv6. What is the largest MTU you can give the Pods?","a":"8930","no":["8950","9000"],"why":"With IPv6 outside, 70 bytes are added, so subtract 70 from 9000. 8950 would be right for an IPv4 outer header.","at":"an increase of 70"}]} />
+
+## Whoever drops an oversized packet says so
+
+<Figure caption="Node 1 drops 1500 bytes and reports 1450, and Pod 1 sends again with less">
+<svg width="640" height="354" style="height:354px" role="img" aria-label="Pod 1 sends 1500 bytes with DF set. Node 1 drops it and reports an MTU of 1450 over ICMP. Pod 1 stores 1450 in its route cache and sends 1450 bytes, which reach node 2" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Told the limit, Pod 1 sends smaller packets</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Pod MTU 1500, vx0 MTU 1450</text>
+<text x="12%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Pod 1</text>
+  <line x1="12%" y1="82" x2="12%" y2="230" stroke="rgba(255,255,255,.2)" stroke-width="1.4"/>
+  <line x1="12%" y1="268" x2="12%" y2="344" stroke="rgba(255,255,255,.2)" stroke-width="1.4"/>
+<text x="60%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Node 1</text>
+  <line x1="60%" y1="82" x2="60%" y2="344" stroke="rgba(255,255,255,.2)" stroke-width="1.4"/>
+<text x="90%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Node 2</text>
+  <line x1="90%" y1="82" x2="90%" y2="344" stroke="rgba(255,255,255,.2)" stroke-width="1.4"/>
+  <g class="fx-in" style="--d:0.20s"><line x1="12%" y1="122" x2="57%" y2="122" stroke="#A1A1A6" stroke-width="1.4"/><svg x="57%" y="122" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg><text x="35%" y="113" text-anchor="middle" fill="#F5F5F7" font-size="13.5">1500 bytes, DF</text><text x="60%" y="129" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:0.40s"><text x="35%" y="142" text-anchor="middle" fill="#FF8A80" font-size="13">vx0 max: 1450</text></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="60%" y1="186" x2="13%" y2="186" stroke="#64D2FF" stroke-width="1.4"/><svg x="13%" y="186" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#64D2FF"/></svg><text x="36%" y="176" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">ICMP: too big</text><text x="36%" y="206" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">MTU 1450</text></g>
+  <g class="fx-in" style="--d:1.40s"><rect x="0%" y="232" width="47%" height="34" rx="7" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="3%" y="254" fill="#F5F5F7" font-size="13">route cache: 1450</text></g>
+  <g class="fx-in" style="--d:1.80s"><line x1="12%" y1="312" x2="59%" y2="312" stroke="#30D158" stroke-width="1.4"/><svg x="59%" y="312" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg><line x1="60%" y1="312" x2="89.5%" y2="312" stroke="#30D158" stroke-width="1.4"/><svg x="89.5%" y="312" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg><text x="35%" y="302" text-anchor="middle" fill="#F5F5F7" font-size="13.5">resent, 1450 bytes</text></g>
+</svg>
+</Figure>
+
+I raised only the Pod MTU to 1500 and left `vx0` at 1450. Then, from Pod 2, I downloaded the 1 MB file that Pod 1 serves. `get.sh` prints the status code and the size received.
+
+<Lab title="Pod 1 got the message and noted 1450 on the route">
+<Shot src="/img/47/pmtud.webp" w={1720} h={537} phone={{ src: '/img/47/pmtud-phone.webp', w: 1170, h: 942 }} name="pmtud" alt="big gets HTTP 200 and 1000000 bytes. The capture in Pod 1 has 10 lines of need to frag mtu 1450 from 10.42.1.1, and the route cache in Pod 1 has mtu 1450" />
+</Lab>
+
+TCP on Linux sets DF (don't fragment) on its packets, which tells everyone on the way not to split them. When such a packet was too big for `vx0`, node 1 dropped it and reported 1450 with `need to frag` (ICMP type 3, code 4). Pod 1 keeps that value on its route to Pod 2 for a while (the route cache) and sends at that size. Finding the limit of a path this way is called PMTUD, Path MTU Discovery.
+
+### Block that message, and only large transfers stall
+
+I cleared the 1450 that Pod 1 had noted on its route (`ip route flush cache`), added a rule on node 1 that drops just `need to frag`, and downloaded again.
+
+<Lab title="The small file arrives, and 1 MB stalls at 0 bytes">
+<Shot src="/img/47/stall.webp" w={1720} h={580} phone={{ src: '/img/47/stall-phone.webp', w: 1170, h: 1062 }} name="stall" alt="With an iptables rule that drops need to frag ICMP, small gets 200 bytes and big times out with HTTP 200 and 0 bytes. The route cache in Pod 1 has no mtu" />
+</Lab>
+
+Ping and `small` are under the limit, so nothing changes for them. Even for `big`, the response headers came separately in a small packet, which is where `HTTP 200` comes from. The 1500-byte packets that carry the body were the first to vanish.
+
+<Figure caption="The rule was gone at 2 seconds, but the transfer resumed at the next resend, 3.1 seconds in">
+<svg width="640" height="244" style="height:244px" role="img" aria-label="While the message is blocked, Pod 1 sends the same large packet at 0, 0.21, 0.62 and 1.44 seconds. The rule is removed at 2 seconds, but the transfer resumes only at the 3.10 second retransmission, when the message arrives" data-shape="horizontal position = time sent" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Pod 1 keeps resending the same size</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Time 0 is the first 1500-byte packet</text>
+<text x="0%" y="72" fill="#A1A1A6" font-size="13">Packets sent by Pod 1</text>
+<rect x="2.00%" y="82" width="96.00%" height="40" rx="4" fill="rgba(255,255,255,.04)"/>
+  <g class="fx-in" style="--d:0.20s"><rect x="2.00%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+  <g class="fx-in" style="--d:0.45s"><rect x="7.82%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+  <g class="fx-in" style="--d:0.70s"><rect x="19.53%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+  <g class="fx-in" style="--d:0.95s"><rect x="42.66%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+  <g class="fx-in" style="--d:1.20s"><rect x="89.53%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+<text x="0%" y="152" fill="#A1A1A6" font-size="13">ICMP message from node 1</text>
+<rect x="2.00%" y="162" width="96.00%" height="40" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="2.00%" y="162" width="56.56%" height="40" rx="4" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-dasharray="4 3"/><text x="30.28%" y="187.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">blocked, never arrives</text>
+  <g class="fx-in" style="--d:1.50s"><line x1="90.23%" y1="125" x2="90.23%" y2="174" stroke="#64D2FF" stroke-width="2"/><svg x="90.23%" y="173" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><rect x="92.07%" y="82" width="5" height="40" rx="2" fill="#30D158"/><text x="87.27%" y="142" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">sent smaller</text></g>
+<text x="87.27%" y="187" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">it arrives</text>
+  <line x1="58.56%" y1="76" x2="58.56%" y2="206" stroke="#FFB340" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="59.88%" y="72" fill="#FFB340" font-size="13" font-weight="700">block removed</text>
+  <line x1="2.00%" y1="212" x2="2.00%" y2="218" stroke="#86868B" stroke-width="1.4"/><text x="2.00%" y="234" text-anchor="middle" fill="#86868B" font-size="13">0</text>
+  <line x1="30.24%" y1="212" x2="30.24%" y2="218" stroke="#86868B" stroke-width="1.4"/><text x="30.24%" y="234" text-anchor="middle" fill="#86868B" font-size="13">1</text>
+  <line x1="58.47%" y1="212" x2="58.47%" y2="218" stroke="#86868B" stroke-width="1.4"/><text x="58.47%" y="234" text-anchor="middle" fill="#86868B" font-size="13">2</text>
+  <line x1="86.71%" y1="212" x2="86.71%" y2="218" stroke="#86868B" stroke-width="1.4"/><text x="86.71%" y="234" text-anchor="middle" fill="#86868B" font-size="13">3 s</text>
+</svg>
+</Figure>
+
+Pod 1 never hears why, so it resends the same size at longer and longer intervals. A path that swallows large packets without a word is called a black hole. A firewall that blocks all ICMP blocks this message too.
+
+<Quiz id="hole" variants={[{"q":"With the message blocked, the 1 MB download got 0 bytes of body. How did HTTP 200 arrive?","a":"The headers came in a small packet","no":["The headers got through on a resend","The headers were sent with DF off"],"why":"Packets under the limit pass even with DF on. The one with only the headers was small and arrived the first time. The drops began with the full-size packets of the body.","at":"came separately in a small packet"},{"q":"In Figure 8, the rule was removed at 2 seconds, but the message arrived at 3.1 seconds. What was it waiting for?","a":"The next resend from Pod 1","no":["A route update on the router","A new request from Pod 2"],"why":"The message is sent when a large packet is dropped. Even with the rule gone, nothing is dropped until Pod 1 sends a large packet again.","at":"resends the same size at longer and longer intervals"}]} />
+
+## The message went to the node, not the Pod
+
+<Figure cover caption="The packet the router dropped came from node 1, so the message stops at node 1">
+<svg width="640" height="440" style="height:440px" role="img" aria-label="Node 1 wraps the 1450 bytes from Pod 1 into 1500, and the router drops it because the next link has an MTU of 1400. The ICMP message carrying MTU 1400 goes only as far as node 1, so Pod 1 keeps sending 1450 bytes" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The ICMP message stops at node 1</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Router to node 2 has MTU 1400, outer DF set</text>
+<rect x="0%" y="62" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="84.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Pod 1</text>
+<text x="97.5%" y="84.0" text-anchor="end" fill="#A1A1A6" font-size="13">keeps sending 1450</text>
+<rect x="0%" y="146" width="100%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="3%" y="168.0" fill="#64D2FF" font-size="14.5" font-weight="700">Node 1</text>
+<text x="97.5%" y="168.0" text-anchor="end" fill="#64D2FF" font-size="13">saves 1400−50=1350</text>
+<rect x="0%" y="250" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="272.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Router</text>
+<text x="97.5%" y="272.0" text-anchor="end" fill="#FF8A80" font-size="13">cannot pass 1500</text>
+<rect x="0%" y="334" width="100%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="356.0" fill="#86868B" font-size="14.5" font-weight="700">Node 2</text>
+<rect x="0%" y="402" width="100%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="424.0" fill="#86868B" font-size="14.5" font-weight="700">Pod 2</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="9%" y1="98" x2="9%" y2="138" stroke="#A1A1A6" stroke-width="2"/><svg x="9%" y="137" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="13%" y="126" fill="#A1A1A6" font-size="13">1450 bytes</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="9%" y1="182" x2="9%" y2="242" stroke="#A1A1A6" stroke-width="2"/><svg x="9%" y="241" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="13%" y="220" fill="#A1A1A6" font-size="13">+50 = 1500 bytes</text></g>
+  <g class="fx-in" style="--d:0.90s"><text x="9%" y="312" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="13%" y="312" fill="#FF8A80" font-size="13">next link: MTU 1400</text>
+  <g class="fx-in" style="--d:1.20s"><line x1="90%" y1="248" x2="90%" y2="188" stroke="#64D2FF" stroke-width="2.4"/><svg x="90%" y="182" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg><text x="87%" y="220" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">ICMP: MTU 1400</text></g>
+<text x="97.5%" y="126" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">hears nothing</text>
+</svg>
+</Figure>
+
+Now for the stall from the top of this post. The Pods and `vx0` are both at 1450, and no ICMP is blocked. Instead, I lowered the MTU between the router and node 2 to 1400 and gave `vx0` the option `df set`, which turns on DF in the outer IP header too.
+
+<Lab title="Node 1 has 1350 on its route. Pod 1 has nothing">
+<Shot src="/img/47/split.webp" w={1720} h={879} phone={{ src: '/img/47/split-phone.webp', w: 1170, h: 1542 }} name="split" alt="big times out at 0 bytes. On eth0 of node 1 there are 5 lines of need to frag mtu 1400 from the router, and 0 lines in Pod 1. The route cache on node 1 has mtu 1350, and the one in Pod 1 has no mtu" />
+</Lab>
+
+A router reports to the source of the packet it dropped. The outer source is node 1. Node 1 noted 1400 on its route to node 2, and 1350, which is 50 less, on its route to Pod 2.
+
+Yet node 1 never told Pod 1. When Linux forwards someone else's packet, it uses the MTU of the device, not the one it learned. `vx0` says 1450, so node 1 keeps taking packets from Pod 1 and wrapping them.
+
+Having learned 1400, node 1 now drops the wrapped 1500-byte packets itself, so the router sends no more messages. Across two downloads, `eth0` showed 5 messages the first time and none the second. The learned value lasts about 10 minutes.
+
+With `net.ipv4.ip_forward_use_pmtu` set to 1, node 1 told Pod 1 about 1350, and the 1 MB arrived. The kernel docs say it is off by default because learned values are easy to forge.
+
+### With outer DF off, the router splits the packet
+
+<Figure caption="1500 bytes become 1396 and 124, then one packet again at node 2">
+<svg width="640" height="322" style="height:322px" role="img" aria-label="The router splits the 1500-byte outer packet from node 1 into 1396 and 124 bytes, and node 2 puts them back together into 1500 bytes" data-shape="bar length = number of bytes" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The router splits it, node 2 rejoins it</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Same link, outer DF off. 20-byte IP header each</text>
+<text x="0%" y="70" fill="#A1A1A6" font-size="13.5">Outer packet from node 1</text>
+<rect x="0%" y="80" width="100%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="102" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1500</text>
+<line x1="6%" y1="118" x2="6%" y2="146" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="145" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<text x="10%" y="140" fill="#F5F5F7" font-size="13.5" font-weight="700">The router splits it in two</text>
+<rect x="0%" y="158" width="93.06666666666666%" height="34" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="46%" y="180" text-anchor="middle" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1396</text>
+<rect x="0%" y="200" width="8.266666666666666%" height="34" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="10.3%" y="222" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">124</text>
+  <line x1="93.3%" y1="148" x2="93.3%" y2="242" stroke="#FFB340" stroke-width="1.4"/>
+<text x="91.8%" y="222" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">limit 1400</text>
+<line x1="6%" y1="240" x2="6%" y2="268" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="267" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<text x="10%" y="262" fill="#F5F5F7" font-size="13.5" font-weight="700">Node 2 puts it back together</text>
+<rect x="0%" y="280" width="100%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="302" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1500</text>
+</svg>
+</Figure>
+
+Outer DF is off unless you pass `df` when creating `vx0`. That is the kernel default. The 1 MB then gets through the same 1400 link. The router split 702 packets in two, and node 2 put them back together. The second fragment gets its own 20-byte IP header, which is why 1396 and 124 add up to 1520.
+
+This only works if the fragments make it all the way. If something on the way drops fragments, the transfer stalls again.
+
+| Outer DF | Changed | 1 MB |
+| --- | --- | --- |
+| off | nothing | complete |
+| off | node 2 drops fragments | 0 bytes |
+| on | nothing | 0 bytes |
+| on | Pods and `vx0` at 1350 | complete |
+
+<Quiz id="outer" variants={[{"q":"In Figure 9, node 1 has noted that the path to Pod 2 takes 1350, yet it keeps accepting 1450 bytes from Pod 1. Why?","a":"Forwarding uses the device MTU","no":["The noted value expires at once","Pod 1 has turned the DF bit off"],"why":"By default, Linux does not use a learned MTU for packets it forwards. vx0 is set to 1450, so 1450 bytes fit. Turning on ip_forward_use_pmtu makes it use the learned value.","at":"uses the MTU of the device, not the one it learned"},{"q":"A VXLAN tunnel with outer DF off crosses a link with an MTU of 1400. A firewall in front of the receiving node starts dropping IP fragments. With a Pod MTU of 1450, what changes?","a":"Only large transfers stall","no":["Even a default ping stops","Nothing changes at all"],"why":"The router fragments the large packets, and they cannot be rebuilt if fragments are dropped. An 84-byte ping is never fragmented, so it still passes.","at":"drops fragments, the transfer stalls again"}]} />
+
+### Find the narrow link with ping and DF
+
+<Figure caption="Replies come back up to 1350. From 1351 to 1450, packets vanish without an error">
+<svg width="640" height="200" style="height:200px" role="img" aria-label="IP packets up to 1350 bytes get a reply, packets from 1351 bytes up to the Pod MTU of 1450 disappear without any message, and anything above 1450 fails right away in the Pod" data-shape="horizontal position = packet size" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Find the size where replies stop</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Ping with inner and outer DF set, one 1400 link</text>
+<rect x="0.4%" y="84" width="24.200000000000003%" height="56" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/>
+<text x="12.5%" y="117" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">reply</text>
+<rect x="25.4%" y="84" width="49.199999999999996%" height="56" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="50.0%" y="117" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">lost without a word</text>
+<rect x="75.4%" y="84" width="24.19999999999999%" height="56" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="87.5%" y="117" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">error</text>
+  <line x1="25.0%" y1="80" x2="25.0%" y2="150" stroke="#F5F5F7" stroke-width="1.4"/>
+<text x="25.0%" y="170" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1350</text>
+<text x="25.0%" y="189" text-anchor="middle" fill="#A1A1A6" font-size="13">largest that fits</text>
+  <line x1="75.0%" y1="80" x2="75.0%" y2="150" stroke="#F5F5F7" stroke-width="1.4"/>
+<text x="75.0%" y="170" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1450</text>
+<text x="75.0%" y="189" text-anchor="middle" fill="#A1A1A6" font-size="13">Pod MTU</text>
+<text x="0%" y="68" fill="#86868B" font-size="13">IP packet size (bytes)</text>
+<text x="0%" y="170" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1300</text>
+<text x="100%" y="170" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1500</text>
+</svg>
+</Figure>
+
+A default ping is 84 bytes, too small to show this problem. With `-M do`, the sender won't split a packet even if it is too big. Raise the size with `-s`.
+
+```text title="ping -c 1 -M do -s <size> 10.42.2.2 in Pod 1"
+-s 1322: 1 received
+-s 1323: 0 received
+-s 1422: 0 received
+-s 1423: ping: local error: message too long, mtu=1450
+```
+
+`-s 1322` plus 8 bytes of ICMP header and 20 of IP header is 1350, which is the narrow link's 1400 minus 50. With outer DF off, even a 1450-byte ping got through in fragments. If fragments are dropped on the way, replies again stop at 1351.
+
+I lowered the Pods and `vx0` to 1350, and the 1 MB arrived with outer DF still on.
+
+If only TCP matters, you can lower the MSS instead. MSS is the most data one TCP packet carries. I had node 1 rewrite it to 1310 in the TCP handshake packets passing through, and the file arrived in full. That is 1350 minus 40 bytes of IP and TCP headers.
+
+## On a Kubernetes node, flannel.1 does this job
+
+<Figure caption="The Pod side and flannel.1 have 1450. eth0 on the node has 1500">
+<svg width="640" height="376" style="height:376px" role="img" aria-label="Inside the node, a Pod packet passes a cali device and flannel.1, both with MTU 1450. flannel.1 adds 50 bytes and the packet leaves through eth0 with MTU 1500. Outside it is UDP 8472 with VNI 1" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">flannel.1 does what vx0 did</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Devices and MTUs on my lab server node</text>
+<rect x="0%" y="56" width="100%" height="284" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="78" fill="#A1A1A6" font-size="13.5">Node</text>
+<rect x="4%" y="92" width="36%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="7%" y="115.0" fill="#F5F5F7" font-size="14.5" font-weight="700">Pod</text>
+<rect x="4%" y="162" width="92%" height="38" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="7%" y="186" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali…</text>
+<text x="93.5%" y="186" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">MTU 1450</text>
+<rect x="4%" y="226" width="92%" height="38" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="7%" y="250" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">flannel.1</text>
+<text x="38%" y="250" fill="#A1A1A6" font-size="13">vx0 in the lab</text>
+<text x="93.5%" y="250" text-anchor="end" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">MTU 1450</text>
+<rect x="4%" y="290" width="92%" height="38" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="7%" y="314" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+<text x="93.5%" y="314" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">MTU 1500</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="12%" y1="130" x2="12%" y2="154" stroke="#A1A1A6" stroke-width="2"/><svg x="12%" y="153" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="12%" y1="202" x2="12%" y2="218" stroke="#A1A1A6" stroke-width="2"/><svg x="12%" y="217" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="12%" y1="266" x2="12%" y2="282" stroke="#64D2FF" stroke-width="2"/><svg x="12%" y="281" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="16%" y="282" fill="#64D2FF" font-size="13" font-weight="700">50 bytes are added here</text></g>
+<line x1="12%" y1="330" x2="12%" y2="362" stroke="#64D2FF" stroke-width="2"/><svg x="12%" y="361" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="16%" y="362" fill="#64D2FF" font-size="13.5" font-weight="700">UDP 8472, VNI 1</text>
+</svg>
+</Figure>
+
+The Kubernetes node on my lab server has a VXLAN device too. On this node, the [CNI plugin `calico`](/en/46) sets up each Pod's veth and address, and flannel, a daemon on every node, handles the path between nodes. The device flannel created is `flannel.1`.
+
+```text title="ip -d link show on the node (relevant lines only)"
+2: eth0: <...> mtu 1500 ...
+5: flannel.1: <...> mtu 1450 ...
+    vxlan id 1 local lab-node-ip dev eth0 ... dstport 8472 nolearning ...
+518: cali...@if3: <...> mtu 1450 ...
+```
+
+A device whose name starts with `cali` is the node end of a Pod's veth pair. On `flannel.1`, the VNI is 1, and the port is 8472, not 4789. The 1450 is the MTU of `eth0` minus 50. flannel only looks at the device on its own node. If a link between the nodes is below 1500, set `MTU` in its config (v0.21.3 and later). That is the outer packet size, so 1400 gives `flannel.1` 1350. The MTU of the `cali` devices is set separately, by [`veth_mtu`](https://github.com/projectcalico/calico/blob/master/manifests/canal.yaml) in Calico. After a change, check with `ip link` that the two match.
+
+flannel doesn't set outer DF on this device, and the full output, before I trimmed it, had no `df set`. That makes it "off" in the earlier table. With a narrow link on the way, large transfers finish if the fragments get through and stall if they are dropped.
+
+flannel also fills in the neighbor table and the FDB.
+
+<Quiz id="node" variants={[{"q":"eth0 on the node has an MTU of 1500, and one link between the nodes has 1420. If the flannel config sets no MTU, what MTU does flannel.1 get?","a":"1450","no":["1420","1370"],"why":"flannel subtracts 50 from eth0 on its own node. The 1420 link does not show up on any device there, so to get 1370 you have to set MTU (v0.21.3 and later) to 1420 in the config.","at":"flannel only looks at the device on its own node"},{"q":"A cluster has several nodes, and flannel.1 is set up exactly as on the node in this post. A capture of UDP port 4789 on eth0 stays empty even while Pods talk across nodes. Why?","a":"flannel uses a different port","no":["flannel sets the VNI to 1","The Pod MTU is set to 1450"],"why":"flannel.1 in this post uses 8472. 4789 is the number assigned to VXLAN, but each device can be given another. The VNI and MTU make no difference to this filter.","at":"the port is 8472, not 4789"}]} />
+
+## Commands used in the lab
+
+You need a disposable Linux machine with Bash, iproute2, tcpdump, ethtool, iptables, curl, python3, and ping from iputils (for `-M do`) installed. Save the files below in one new folder and run everything from there as root. They only create and delete namespaces that start with `jd-`.
+
+```bash title="up.sh"
+#!/usr/bin/env bash
+# jd-p1 ─ jd-n1 ─ jd-r ─ jd-n2 ─ jd-p2. VXLAN joins the two nodes, and the router knows only node addresses
+# Settings: POD=Pod MTU  VX=vx0 MTU  MID=MTU between the router and node 2
+#           DF=outer DF setting of vx0  VNI2=VNI on node 2
+set -eu
+POD=${POD:-1450} VX=${VX:-1450} MID=${MID:-1500} DF=${DF:-unset} VNI2=${VNI2:-42}
+for n in p1 n1 r n2 p2; do
+  ip netns add jd-$n
+  ip netns exec jd-$n sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 \
+    net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+  ip -n jd-$n link set lo up
+done
+for n in n1 r n2; do ip netns exec jd-$n sysctl -qw net.ipv4.ip_forward=1; done
+wire() { # namespace1 device1 namespace2 device2 MTU
+  ip -n jd-$1 link add $2 mtu $5 type veth peer name $4 netns jd-$3 mtu $5
+  ip -n jd-$1 link set $2 up
+  ip -n jd-$3 link set $4 up
+  # Turn off segmentation offloads so captures show the sizes that really go out
+  ip netns exec jd-$1 ethtool -K $2 tso off gso off gro off > /dev/null
+  ip netns exec jd-$3 ethtool -K $4 tso off gso off gro off > /dev/null
+}
+wire p1 eth0 n1 pod $POD
+wire n1 eth0 r to-n1 1500
+wire r to-n2 n2 eth0 $MID
+wire n2 pod p2 eth0 $POD
+ip -n jd-n1 addr add 192.0.2.1/24 dev eth0
+ip -n jd-r addr add 192.0.2.254/24 dev to-n1
+ip -n jd-r addr add 198.51.100.254/24 dev to-n2
+ip -n jd-n2 addr add 198.51.100.2/24 dev eth0
+ip -n jd-n1 route add default via 192.0.2.254
+ip -n jd-n2 route add default via 198.51.100.254
+node() { # own number, own node IP, peer number, peer node IP, VNI
+  ip -n jd-n$1 addr add 10.42.$1.1/24 dev pod
+  ip -n jd-p$1 addr add 10.42.$1.2/24 dev eth0
+  ip -n jd-p$1 route add default via 10.42.$1.1
+  ip -n jd-n$1 link add vx0 address 02:00:00:00:00:a$1 mtu $VX \
+    type vxlan id $5 local $2 dstport 4789 nolearning df $DF
+  ip netns exec jd-n$1 ethtool -K vx0 tso off gso off gro off > /dev/null
+  ip -n jd-n$1 addr add 10.42.$1.0/32 dev vx0
+  ip -n jd-n$1 link set vx0 up
+  ip -n jd-n$1 route add 10.42.$3.0/24 via 10.42.$3.0 dev vx0 onlink
+  ip -n jd-n$1 neigh add 10.42.$3.0 lladdr 02:00:00:00:00:a$3 dev vx0 nud permanent
+  ip netns exec jd-n$1 bridge fdb add 02:00:00:00:00:a$3 dev vx0 dst $4
+}
+node 1 192.0.2.1 2 198.51.100.2 42
+node 2 198.51.100.2 1 192.0.2.1 $VNI2
+```
+
+```bash title="down.sh"
+#!/usr/bin/env bash
+for n in p1 n1 r n2 p2; do
+  ip netns pids jd-$n 2>/dev/null | xargs -r kill
+  ip netns del jd-$n 2>/dev/null
+done
+true
+```
+
+```bash title="cap.sh"
+#!/usr/bin/env bash
+# bash cap.sh n1:vx0 r:to-n1 : capture on each device into n1-vx0.log, r-to-n1.log. bash cap.sh stop : stop
+if [ "$1" = stop ]; then
+  sleep 0.3
+  xargs kill < cap.pid; rm -f cap.pid
+  sleep 0.2
+  sed -i '/^$/d' ./*-*.log  # blank lines tcpdump leaves when it stops
+  exit
+fi
+: > cap.pid
+for t in "$@"; do
+  ip netns exec jd-${t%%:*} tcpdump --immediate-mode -lnnt ${OPTS:-} -i ${t#*:} \
+    "${FILTER:-icmp or udp port 4789}" > ${t/:/-}.log 2> /dev/null &
+  echo $! >> cap.pid
+done
+sleep 0.7
+```
+
+```bash title="web.sh"
+#!/usr/bin/env bash
+# Serve small (200 bytes) and big (1 MB) from Pod 1
+mkdir -p www
+head -c 200 /dev/zero > www/small
+head -c 1000000 /dev/zero > www/big
+ip netns exec jd-p1 python3 -m http.server 80 -d www > /dev/null 2>&1 &
+sleep 0.5
+```
+
+```bash title="get.sh"
+#!/usr/bin/env bash
+# bash get.sh big : from Pod 2, download a file Pod 1 serves, print the status code and size (3 s limit)
+ip netns exec jd-p2 curl -sS -m ${T:-3} -o /dev/null \
+  -w "$1: HTTP %{http_code}, %{size_download} bytes\n" http://10.42.1.2/$1
+```
+
+I ran the commands on screen in these setups. Run `bash down.sh` before switching.
+
+```bash title="Setup for each screen"
+bash up.sh                                       # router, three tables, FDB entry deleted
+bash up.sh                                       # lengths
+POD=1500 bash up.sh; bash web.sh                 # message received, message blocked
+MID=1400 DF=set bash up.sh; bash web.sh          # message sent to the node
+```
+
+`cases.sh` measures the cases without a screenshot. `bash cases.sh` takes about 20 seconds and deletes the namespaces when it finishes.
+
+```bash title="cases.sh"
+#!/usr/bin/env bash
+# Set up each case from the post and print the result
+ns() { ip netns exec "jd-$1" "${@:2}"; }
+lab() { echo "== $1"; bash down.sh; env "${@:2}" bash up.sh; bash web.sh; }
+p() { ns p1 ping -c 1 -W 1 "$@" 10.42.2.2 | grep -oE '[01] received|message too long.*'; }
+block() { ns n1 iptables "$1" OUTPUT -p icmp --icmp-type fragmentation-needed -j DROP; }
+
+lab 'no tunnel, straight to the router' DF=unset
+ns n1 ip route replace 10.42.2.0/24 via 192.0.2.254
+p
+lab 'VNI 43 on node 2 only' VNI2=43
+bash cap.sh n2:eth0 n2:vx0
+p
+bash cap.sh stop
+grep -c vni n2-eth0.log
+grep -c ICMP n2-vx0.log
+lab 'Pod MTU 1500, message blocked for the first 2 s' POD=1500
+block -A
+(sleep 2; block -D) &
+time T=8 bash get.sh big
+lab 'outer link 1400, outer DF off' MID=1400
+bash get.sh big
+ns r nstat -asz IpFragOKs | tail -1
+lab 'outer link 1400, outer DF off, node 2 drops fragments' MID=1400
+ns n2 iptables -t raw -A PREROUTING -f -j DROP
+bash get.sh big
+lab 'outer link 1400, outer DF on' MID=1400 DF=set
+bash get.sh big
+for s in 1322 1323 1422 1423; do echo "-s $s: $(p -M do -s $s 2>&1)"; done
+ns n1 sysctl -w net.ipv4.ip_forward_use_pmtu=1
+bash get.sh big
+lab 'outer link 1400, outer DF on, node 1 sets MSS to 1310' MID=1400 DF=set
+ns n1 iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1310
+bash get.sh big
+lab 'outer link 1400, outer DF on, Pod and vx0 at 1350' MID=1400 DF=set POD=1350 VX=1350
+bash get.sh big
+bash down.sh
+```
+
+To measure the length with an IPv6 outer header, I set up just two nodes. Add the 40-byte IPv6 header to `payload length: 114` in the output and you get 154.
+
+```bash title="v6.sh"
+#!/usr/bin/env bash
+# Connect two nodes directly over IPv6 and check the outer length of the same ping
+for i in 1 2; do ip netns add jd-s$i; done
+ip -n jd-s1 link add eth0 type veth peer name eth0 netns jd-s2
+for i in 1 2; do
+  ip -n jd-s$i addr add 2001:db8::$i/64 dev eth0 nodad
+  ip -n jd-s$i link set eth0 up
+  ip -n jd-s$i link add vx0 type vxlan id 42 local 2001:db8::$i remote 2001:db8::$((3 - i)) dstport 4789
+  ip -n jd-s$i addr add 10.42.9.$i/24 dev vx0
+  ip netns exec jd-s$i sysctl -qw net.ipv6.conf.vx0.disable_ipv6=1   # leave only ping inside
+  ip -n jd-s$i link set vx0 up
+done
+sleep 1
+ip netns exec jd-s1 ping -c 1 10.42.9.2 > /dev/null   # get ARP out of the way
+ip netns exec jd-s1 timeout 3 tcpdump -c 2 -lnnvi eth0 udp port 4789 &
+sleep 1
+ip netns exec jd-s1 ping -c 1 10.42.9.2 > /dev/null
+wait
+ip netns del jd-s1
+ip netns del jd-s2
+```
+
+## Lab setup and limits
+
+- VXLAN and MTU: Ubuntu 24.04 VM · kernel 6.8.0-147 · arm64 · iproute2 6.1.0 · tcpdump 4.99.4
+- `flannel.1`: Rocky Linux 8.10 · kernel 4.18.0-553 · x86_64 · flannel v0.22.1. It is a single node, so its neighbor table and FDB have no lines for other nodes. I confirmed in flannel's source that flannel fills them in.
+- I couldn't repeat the MTU tests on 4.18. The `df` option, which controls outer DF, arrived in kernel 5.0. In the v4.18 source, a device like `flannel.1` always sends with DF off. The 4.18 on my server is patched by the distribution, so I couldn't confirm this by measuring.
+- `up.sh` passes `df unset` even for the default. A device created with no `df` at all also sent outer packets without DF, and the router split the same 702 packets.
+- I turned off TSO, GSO, and GRO, which handle several packets as one large chunk. With them on, a capture may show chunks larger than the MTU.
+- `vx0` was used through routes only, not attached to a bridge. The kernel handles a bridged VXLAN device differently, so results may differ.
+- `net.ipv4.tcp_mtu_probing` was at its default of 0. With it set to 1 in Pod 1, TCP lowered the size on its own while the message was still blocked, and the 1 MB finished in 6.4 seconds. For that run I waited up to 20 seconds with `T=20 bash get.sh big`.
+- A router making fragments is not the same as a VTEP making them. RFC 7348 says a VTEP must not fragment VXLAN packets. Yet with both `vx0` and the Pods at 1500, node 1 fragmented 686 packets itself.
+
+## Wrap-up
+
+If ping and small requests work and only large transfers stall, suspect packet size. VXLAN adds 50 bytes to every packet, and when the outer packet exceeds the MTU of some link, it gets split or dropped. The message about the drop goes to the node that sent the outer packet. The Pod doesn't hear it, so set the Pod MTU correctly ahead of time.
+
+1. If the Pod MTU is larger than the MTU of the VXLAN device, fix that first. Then, from the Pod, ping with DF on and find the size where replies stop. The largest `-s` that got a reply, plus 28, is the Pod MTU that fits this path.
+2. If that value is below the current Pod MTU, there is a narrow link on the way. On the sending node, check outer DF with `ip -d link show <VXLAN device>`. With neither `df set` nor `df inherit`, it is off. If it is off and replies still stopped in step 1, fragments are being dropped.
+3. If you see either one, try one large transfer, then right away run `ip route get <peer node IP>`. A smaller `mtu` means the node got the message. If there is none, the message is blocked. Other TCP traffic between the nodes leaves this value too, which is why step 2 comes first.
+4. Set the Pods and the VXLAN device to the value from step 1. It equals the MTU of the narrowest link minus 50, or minus 70 if the outer header is IPv6. In the flannel config, `MTU` takes the value before subtracting, the MTU of the narrowest link.
+
+## References
+
+- [RFC 7348: Virtual eXtensible Local Area Network (VXLAN)](https://www.rfc-editor.org/rfc/rfc7348)
+- [RFC 1191: Path MTU Discovery](https://www.rfc-editor.org/rfc/rfc1191)
+- [RFC 2923: TCP Problems with Path MTU Discovery](https://www.rfc-editor.org/rfc/rfc2923)
+- [ip-link(8)](https://man7.org/linux/man-pages/man8/ip-link.8.html)
+- [bridge(8)](https://man7.org/linux/man-pages/man8/bridge.8.html)
+- [IP Sysctl, Linux kernel docs](https://docs.kernel.org/networking/ip-sysctl.html)
+- [ip_dst_mtu_maybe_forward in ip.h, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/include/net/ip.h)
+- [vxlan_core.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/drivers/net/vxlan/vxlan_core.c)
+- [flannel VXLAN backend](https://github.com/flannel-io/flannel/blob/master/Documentation/backends.md)
+- [vxlan_network.go, flannel](https://github.com/flannel-io/flannel/blob/master/pkg/backend/vxlan/vxlan_network.go)

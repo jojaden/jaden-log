@@ -1,0 +1,690 @@
+---
+title: "Linux VXLAN과 MTU — ping은 되는데 파일은 왜 멈출까?"
+description: "VXLAN으로 이은 두 파드 사이에 ping은 됐다. 1MB 파일은 HTTP 200을 받고도 본문이 0바이트에서 멈췄다. 라우터는 패킷이 너무 크다고 알렸는데 파드에는 닿지 않았다."
+pubDate: 2026-12-24T18:00:00+09:00
+category: "CS"
+subcategory: "네트워크"
+tags: ["Linux", "VXLAN", "MTU", "PMTUD", "tcpdump"]
+---
+
+<Lead>
+VXLAN으로 이은 두 파드 사이에 ping을 보내니 응답이 왔다. 200바이트 파일도 받았다. 그런데 1MB 파일은 `HTTP 200`을 받고도 본문이 0바이트에서 멈췄다. 가운데 라우터는 패킷이 너무 크다고 알리고 있었다. 그 알림은 왜 파드에 닿지 않았을까?
+</Lead>
+
+[라우팅 편](/45)의 라우터는 목적지 IP를 보고 패킷을 넘겼다. 이번에는 파드1, 노드1, 라우터, 노드2, 파드2를 한 줄로 잇는다. 다섯 모두 네트워크 네임스페이스로 만들었다. 노드의 주소는 192.0.2.1과 198.51.100.2이고, 파드에는 10.42로 시작하는 주소를 줬다.
+
+<Quiz id="pre" pre variants={[{"q":"노드가 파드의 패킷에 새 IP 헤더를 덧씌워 보냈다. 가운데 라우터가 이 패킷이 너무 크다며 버렸다. 라우터의 알림은 누구에게 갈까?","a":"패킷을 싸서 보낸 노드","no":["안쪽 패킷을 만든 파드","패킷을 받으려던 노드"],"why":"알림은 버린 패킷의 출발지로 가고, 바깥 헤더의 출발지는 싼 노드다. 라우터는 안쪽에 적힌 파드 주소로 알림을 보내지 않는다.","at":"라우터는 버린 패킷의 출발지로 알림을 보낸다"}]} />
+
+## 가운데 라우터는 파드 주소를 모른다
+
+<Figure caption="라우터가 모르는 10.42.2.2는 안쪽에 넣고, 아는 노드 주소를 바깥에 쓴다">
+<svg width="640" height="472" style="height:472px" role="img" aria-label="그대로 보낸 패킷은 목적지가 10.42.2.2라 경로가 없는 라우터에서 버려진다. VXLAN으로 싼 패킷은 바깥 목적지가 198.51.100.2라 라우터를 지나 노드2에서 풀리고 파드2에 닿는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">라우터는 노드 주소만 보고 넘긴다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">파드1이 파드2로 보낸 같은 패킷</text>
+<text x="0%" y="68" fill="#F5F5F7" font-size="14" font-weight="700">그대로 보내면</text>
+<rect x="0%" y="80" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="100.0" fill="#F5F5F7" font-size="14.5" font-weight="700">파드1</text>
+<rect x="0%" y="158" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="178.0" fill="#F5F5F7" font-size="14.5" font-weight="700">노드1</text>
+<rect x="0%" y="256" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="276.0" fill="#F5F5F7" font-size="14.5" font-weight="700">라우터</text>
+<text x="44.5%" y="276.0" text-anchor="end" fill="#FF8A80" font-size="13">경로 없음</text>
+<rect x="0%" y="354" width="47%" height="30" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="374.0" fill="#86868B" font-size="14.5" font-weight="700">노드2</text>
+<rect x="0%" y="432" width="47%" height="30" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="452.0" fill="#86868B" font-size="14.5" font-weight="700">파드2</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="4%" y1="113" x2="4%" y2="150" stroke="#A1A1A6" stroke-width="2"/><svg x="4%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="12%" y="122.0" width="32%" height="24" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="15%" y="139.0" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="4%" y1="191" x2="4%" y2="248" stroke="#A1A1A6" stroke-width="2"/><svg x="4%" y="247" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="12%" y="210.0" width="32%" height="24" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="15%" y="227.0" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+<text x="53%" y="68" fill="#F5F5F7" font-size="14" font-weight="700">VXLAN으로 싸면</text>
+<rect x="53%" y="80" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="100.0" fill="#F5F5F7" font-size="14.5" font-weight="700">파드1</text>
+<rect x="53%" y="158" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="178.0" fill="#F5F5F7" font-size="14.5" font-weight="700">노드1</text>
+<rect x="53%" y="256" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="276.0" fill="#F5F5F7" font-size="14.5" font-weight="700">라우터</text>
+<rect x="53%" y="354" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="374.0" fill="#F5F5F7" font-size="14.5" font-weight="700">노드2</text>
+<rect x="53%" y="432" width="47%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="452.0" fill="#F5F5F7" font-size="14.5" font-weight="700">파드2</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="57%" y1="113" x2="57%" y2="150" stroke="#A1A1A6" stroke-width="2"/><svg x="57%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="65%" y="122.0" width="32%" height="24" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="68%" y="139.0" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="57%" y1="191" x2="57%" y2="248" stroke="#A1A1A6" stroke-width="2"/><svg x="57%" y="247" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="62%" y="193" width="38%" height="58" rx="6" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="65%" y="209" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.2</text><rect x="65%" y="215" width="32%" height="23" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="68%" y="231" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="57%" y1="289" x2="57%" y2="346" stroke="#A1A1A6" stroke-width="2"/><svg x="57%" y="345" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="62%" y="291" width="38%" height="58" rx="6" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="65%" y="307" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.2</text><rect x="65%" y="313" width="32%" height="23" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="68%" y="329" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+  <g class="fx-in" style="--d:1.40s"><line x1="57%" y1="387" x2="57%" y2="424" stroke="#A1A1A6" stroke-width="2"/><svg x="57%" y="423" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="65%" y="396.0" width="32%" height="24" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="68%" y="413.0" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text></g>
+<text x="23.5%" y="312" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+<text x="23.5%" y="334" text-anchor="middle" fill="#FF8A80" font-size="13">여기서 버린다</text>
+</svg>
+</Figure>
+
+라우터의 경로표에는 노드 대역 두 줄뿐이다. 파드의 패킷을 그대로 보내면 여기서 버려진다. 노드 사이의 라우터를 고칠 수 없다면 라우터가 아는 주소로 보내야 한다.
+
+VXLAN은 파드의 패킷을 이더넷 프레임째 UDP에 담아 노드끼리 주고받는다. 이렇게 싸고 푸는 장치를 VTEP(VXLAN tunnel endpoint)이라고 한다. 여기서는 노드마다 만든 `vx0`가 VTEP이다.
+
+<Lab title="라우터에는 노드 주소가 적힌 패킷으로 보인다">
+<Shot src="/img/47/router.webp" w={1720} h={773} phone={{ src: '/img/47/router-phone.webp', w: 1170, h: 1572 }} name="router" alt="라우터의 경로표에는 노드 대역 두 줄뿐이고 10.42.2.2는 Network is unreachable. ping은 성공했고 캡처에는 192.0.2.1에서 198.51.100.2로 가는 VXLAN 패킷과 그 안의 ICMP가 함께 찍혔다" />
+</Lab>
+
+패킷마다 바깥과 안쪽이 한 줄씩 찍혔다. 4789는 VXLAN에 배정된 UDP 포트다. `vni 42`의 VNI는 가상 네트워크를 구분하는 번호다.
+
+## 받을 노드는 표 셋이 차례로 정한다
+
+<Figure caption="경로표와 이웃 표를 거쳐 FDB까지 찾으면 노드2의 IP가 나온다">
+<svg width="640" height="392" style="height:392px" role="img" aria-label="파드2의 IP 10.42.2.2로 경로표를 찾아 다음 홉 10.42.2.0을, 이웃 표에서 노드2 vx0의 MAC을, FDB에서 노드2의 IP 198.51.100.2를 얻는다. MAC은 안쪽 프레임에, 노드2의 IP는 바깥 IP 헤더에 적힌다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">표 셋을 거쳐 노드 주소에 닿는다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드1이 파드2로 보낼 때</text>
+<text x="84%" y="54" text-anchor="middle" fill="#A1A1A6" font-size="13">보낼 패킷</text>
+<rect x="68%" y="62" width="32%" height="316" rx="10" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<rect x="72%" y="71" width="24%" height="217" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<rect x="76%" y="80" width="16%" height="58" rx="6" fill="rgba(255,255,255,.14)" stroke="rgba(255,255,255,.4)" stroke-width="1"/>
+<text x="84%" y="113" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">IP</text>
+<text x="84%" y="268" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">MAC</text>
+<text x="84%" y="356" text-anchor="middle" fill="#64D2FF" font-size="14" font-weight="700">바깥 IP</text>
+<rect x="0%" y="62" width="58%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="81" fill="#A1A1A6" font-size="13">파드2의 IP</text>
+<text x="3%" y="101" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="6%" y1="112" x2="6%" y2="142" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="141" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="10%" y="135" fill="#F5F5F7" font-size="13.5" font-weight="700">경로표</text></g>
+<rect x="0%" y="150" width="58%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="169" fill="#A1A1A6" font-size="13">다음 홉 (패킷에 안 적힌다)</text>
+<text x="3%" y="189" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="6%" y1="200" x2="6%" y2="230" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="229" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="10%" y="223" fill="#F5F5F7" font-size="13.5" font-weight="700">이웃 표</text></g>
+<rect x="0%" y="238" width="58%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="257" fill="#A1A1A6" font-size="13">노드2 vx0의 MAC</text>
+<text x="3%" y="277" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">02:…:a2</text>
+  <g class="fx-in" style="--d:1.30s"><line x1="6%" y1="288" x2="6%" y2="318" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="317" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="10%" y="311" fill="#F5F5F7" font-size="13.5" font-weight="700">FDB</text></g>
+<rect x="0%" y="326" width="58%" height="48" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="3%" y="345" fill="#64D2FF" font-size="13">노드2의 IP</text>
+<text x="3%" y="365" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.2</text>
+<line x1="58.5%" y1="86" x2="75.5%" y2="86" stroke="#A1A1A6" stroke-width="1.4"/><svg x="75.5%" y="86" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg>
+<line x1="58.5%" y1="262" x2="71.5%" y2="262" stroke="#A1A1A6" stroke-width="1.4"/><svg x="71.5%" y="262" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg>
+<line x1="58.5%" y1="350" x2="67.5%" y2="350" stroke="#64D2FF" stroke-width="1.4"/><svg x="67.5%" y="350" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg>
+</svg>
+</Figure>
+
+파드1이 적은 목적지는 10.42.2.2뿐이다. 노드1은 표 셋을 차례로 찾아 노드2의 IP를 알아낸다. 경로표가 답한 10.42.2.0은 노드2의 `vx0`에 붙인 주소다. 이웃 표는 그 주소의 MAC을 알려 준다. 보통은 ARP로 묻지만([veth 편](/41)) 여기서는 미리 적어 두어 `PERMANENT`로 나온다. 마지막으로 FDB(forwarding database)가 그 MAC이 있는 노드의 IP를 답한다.
+
+<Lab title="표 셋을 차례로 찾으면 198.51.100.2가 나온다">
+<Shot src="/img/47/lookup.webp" w={1720} h={410} phone={{ src: '/img/47/lookup-phone.webp', w: 1170, h: 702 }} name="lookup" alt="ip route get은 via 10.42.2.0 dev vx0, 이웃 표는 10.42.2.0의 MAC 02:00:00:00:00:a2 PERMANENT, FDB는 그 MAC에 dst 198.51.100.2" />
+</Lab>
+
+MAC은 안쪽 프레임의 목적지가 되고, FDB의 `dst`는 바깥 IP 헤더의 목적지가 된다.
+
+<Figure caption="브리지는 같은 노드의 포트를, vx0는 다른 노드의 IP를 얻는다">
+<svg width="640" height="286" style="height:286px" role="img" aria-label="브리지 br0의 FDB는 MAC으로 같은 노드 안의 포트 pb를 찾고, vx0의 FDB는 MAC으로 다른 노드의 IP 198.51.100.2를 찾는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">같은 MAC 표인데 답이 다르다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">브리지 편의 br0와 이번 글의 vx0</text>
+<rect x="0%" y="62" width="60%" height="98" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="150" fill="#A1A1A6" font-size="13">B의 MAC</text>
+<text x="3%" y="83" fill="#A1A1A6" font-size="13">한 노드 · br0 FDB</text>
+<rect x="3%" y="96" width="18%" height="36" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="12%" y="119" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:0b</text>
+<rect x="39%" y="96" width="18%" height="36" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="48%" y="119" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">포트 pb</text>
+<line x1="21.5%" y1="114" x2="38.5%" y2="114" stroke="#A1A1A6" stroke-width="1.4"/><svg x="38.5%" y="114" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg>
+<rect x="0%" y="176" width="60%" height="98" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="264" fill="#A1A1A6" font-size="13">노드2 vx0의 MAC</text>
+<text x="3%" y="197" fill="#A1A1A6" font-size="13">노드1 · vx0 FDB</text>
+<rect x="3%" y="210" width="18%" height="36" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="12%" y="233" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:a2</text>
+<rect x="74%" y="176" width="26%" height="98" rx="10" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="87%" y="210" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">노드2</text>
+<text x="87%" y="234" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…100.2</text>
+  <g class="fx-in" style="--d:0.40s"><line x1="21.5%" y1="228" x2="73.5%" y2="228" stroke="#64D2FF" stroke-width="1.4"/><svg x="73.5%" y="228" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg><text x="23.5%" y="221" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.2</text></g>
+</svg>
+</Figure>
+
+[브리지 편](/44)의 FDB는 MAC이 어느 포트에 있는지 적은 표였다. `vx0`의 FDB는 MAC마다 상대 노드의 IP를 적는다. 두 표 모두 `bridge fdb`로 본다.
+
+### FDB 줄이 없거나 VNI가 다르면?
+
+<Figure caption="둘 다 ping은 실패했지만, 하나는 노드1을 떠나지 못했고 하나는 노드2까지 갔다">
+<svg width="640" height="358" style="height:358px" role="img" aria-label="정상일 때 요청은 파드2까지 간다. FDB 줄이 없으면 노드1의 vx0에서, 노드2의 VNI가 다르면 노드2의 eth0까지 가서 멈춘다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">무엇이 틀렸느냐에 따라 멈추는 곳이 다르다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">VNI 42로 보낸 ping 요청이 간 거리</text>
+<text x="0%" y="105" fill="#F5F5F7" font-size="13.5">파드1</text>
+  <line x1="30%" y1="100" x2="100%" y2="100" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="145" fill="#F5F5F7" font-size="13.5">노드1 vx0</text>
+  <line x1="30%" y1="140" x2="100%" y2="140" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="185" fill="#F5F5F7" font-size="13.5">노드1 eth0</text>
+  <line x1="30%" y1="180" x2="100%" y2="180" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="225" fill="#F5F5F7" font-size="13.5">라우터</text>
+  <line x1="30%" y1="220" x2="100%" y2="220" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="265" fill="#F5F5F7" font-size="13.5">노드2 eth0</text>
+  <line x1="30%" y1="260" x2="100%" y2="260" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="305" fill="#F5F5F7" font-size="13.5">노드2 vx0</text>
+  <line x1="30%" y1="300" x2="100%" y2="300" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="0%" y="345" fill="#F5F5F7" font-size="13.5">파드2</text>
+  <line x1="30%" y1="340" x2="100%" y2="340" stroke="rgba(255,255,255,.12)" stroke-width="1.4"/>
+<text x="40%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">정상</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="40%" y1="100" x2="40%" y2="332" stroke="#30D158" stroke-width="2.4"/><svg x="40%" y="331" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="62%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">FDB 없음</text>
+  <g class="fx-in" style="--d:0.70s"><line x1="62%" y1="100" x2="62%" y2="126" stroke="#A1A1A6" stroke-width="2.4"/><svg x="62%" y="125" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+<text x="62%" y="148" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+<text x="62%" y="169" text-anchor="middle" fill="#FF8A80" font-size="13">받을 노드 모름</text>
+<text x="86%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">VNI 다름</text>
+  <g class="fx-in" style="--d:1.20s"><line x1="86%" y1="100" x2="86%" y2="246" stroke="#A1A1A6" stroke-width="2.4"/><svg x="86%" y="245" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+<text x="86%" y="268" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+<text x="86%" y="289" text-anchor="middle" fill="#FF8A80" font-size="13">VNI 43만 있음</text>
+</svg>
+</Figure>
+
+노드1의 FDB에서 노드2의 줄을 지우고 다시 ping을 보냈다.
+
+<Lab title="요청은 vx0까지 왔고 eth0로는 나가지 않았다">
+<Shot src="/img/47/nofdb.webp" w={1720} h={620} phone={{ src: '/img/47/nofdb-phone.webp', w: 1170, h: 1182 }} name="nofdb" alt="FDB 줄을 지운 뒤 ping은 100% 손실. n1-vx0 캡처에는 요청 한 줄, n1-eth0 캡처는 비었고 vx0의 tx_dropped는 1" />
+</Lab>
+
+받을 노드를 모르니 `vx0`는 요청을 버렸고 `tx_dropped`가 1이 됐다.
+
+FDB를 되돌리고 이번에는 노드2의 VNI만 43으로 바꿨다. 42로 싼 패킷은 노드2의 `eth0`까지 왔지만 `vx0`에는 나타나지 않았다. 노드2에 42번을 맡은 장치가 없어서다. 두 장치의 버림 카운터도 그대로여서, 어디서 멈췄는지는 캡처로만 알 수 있었다. VXLAN이 안 될 때는 보낸 노드의 `eth0`와 받는 노드의 `eth0`를 먼저 캡처한다.
+
+<Quiz id="stop" variants={[{"q":"그림 2에서 노드1이 찾은 02:…:a2와 198.51.100.2는 각각 어디에 적힐까?","a":"안쪽 프레임과 바깥 IP 헤더","no":["바깥 프레임과 안쪽 IP 헤더","바깥 프레임과 바깥 IP 헤더"],"why":"a2는 노드2 vx0의 MAC이라 vx0가 풀어 볼 안쪽 프레임에 들어간다. 바깥 프레임에는 다음으로 받을 라우터의 MAC이 적힌다.","at":"바깥 IP 헤더의 목적지가 된다"},{"q":"노드3을 새로 이었고 라우터는 노드3의 IP로 패킷을 보낼 수 있다. 노드1의 경로표와 이웃 표에도 노드3의 줄을 넣었다. 노드1이 노드3으로 싸 보내려면 어디에 한 줄이 더 있어야 할까?","a":"노드1의 FDB","no":["라우터의 경로표","파드1의 이웃 표"],"why":"이웃 표까지 찾으면 MAC이 나오고, 그 MAC이 있는 노드의 IP는 FDB가 알려 준다. 라우터는 노드 주소만 알면 되고 파드1은 싸는 일을 모른다.","at":"MAC마다 상대 노드의 IP를 적는다"},{"q":"파드 사이 ping이 실패한다. 보낸 노드의 vx0에는 요청이 보이는데 eth0에는 아무것도 없다. 어디부터 볼까?","a":"보낸 노드의 FDB","no":["받는 노드의 VNI","라우터의 경로표"],"why":"싸서 내보내지 못했으니 받을 노드를 찾는 단계에서 멈췄다. VNI가 다르거나 라우터에 경로가 없을 때는 보낸 노드의 eth0에 패킷이 보인다.","at":"받을 노드를 모르니"},{"q":"그림 4에서 노드2의 VNI를 43으로 바꿨을 때, 42번으로 싼 패킷은 어디까지 갔을까?","a":"노드2의 eth0","no":["노드1의 vx0","노드2의 vx0"],"why":"가운데 라우터는 바깥 IP만 보고 넘기니 노드2에 도착한다. 노드2에는 42번을 맡은 장치가 없어 vx0로 넘어가지 못한다.","at":"노드2에 42번을 맡은 장치가 없어서다"}]} />
+
+## 50바이트는 어디서 나올까?
+
+<Figure caption="바깥 이더넷을 뺀 헤더 넷이 50바이트다">
+<svg width="640" height="350" style="height:350px" role="img" aria-label="바깥 이더넷 14바이트는 세지 않고, 바깥 IPv4 20, UDP 8, VXLAN 8, 안쪽 이더넷 14를 더하면 50바이트다. 캡처한 값은 목적지 198.51.100.2, 포트 4789, VNI 42, 안쪽 목적지 MAC 02:00:00:00:00:a2다" data-shape="칸 폭 = 바이트 수" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">패킷 앞에 붙는 헤더를 세면 50이다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드1 eth0에서 잡은 앞 64바이트(값은 16진수)</text>
+<rect x="0.3%" y="92" width="21.275%" height="46" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="10.9%" y="121" text-anchor="middle" fill="#86868B" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">14</text>
+<rect x="22.175%" y="92" width="30.650000000000002%" height="46" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="37.5%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">20</text>
+<rect x="53.425%" y="92" width="11.900000000000006%" height="46" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="59.4%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">8</text>
+<rect x="65.925%" y="92" width="11.900000000000006%" height="46" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="71.9%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">8</text>
+<rect x="78.425%" y="92" width="21.275000000000006%" height="46" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="89.1%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">14</text>
+  <line x1="22.2%" y1="82" x2="99.7%" y2="82" stroke="#64D2FF" stroke-width="1.4"/>
+  <line x1="22.2%" y1="82" x2="22.2%" y2="89" stroke="#64D2FF" stroke-width="1.4"/>
+  <line x1="99.7%" y1="82" x2="99.7%" y2="89" stroke="#64D2FF" stroke-width="1.4"/>
+<text x="61%" y="74" text-anchor="middle" fill="#64D2FF" font-size="14" font-weight="700">IP 패킷 안의 50바이트</text>
+<text x="0%" y="74" fill="#86868B" font-size="13">세지 않음</text>
+<text x="10.9%" y="158" text-anchor="middle" fill="#86868B" font-size="13">바깥 이더넷</text>
+<text x="37.5%" y="177" text-anchor="middle" fill="#F5F5F7" font-size="13">바깥 IPv4</text>
+<text x="59.4%" y="158" text-anchor="middle" fill="#F5F5F7" font-size="13">UDP</text>
+<text x="71.9%" y="177" text-anchor="middle" fill="#F5F5F7" font-size="13">VXLAN</text>
+<text x="100%" y="158" text-anchor="end" fill="#F5F5F7" font-size="13">안쪽 이더넷</text>
+  <line x1="37.5%" y1="184" x2="37.5%" y2="218" stroke="rgba(255,255,255,.28)" stroke-width="1.4"/>
+<text x="35.5%" y="204" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">c633 6402</text>
+<text x="35.5%" y="221" text-anchor="end" fill="#A1A1A6" font-size="13">노드2의 IP</text>
+  <line x1="59.4%" y1="165" x2="59.4%" y2="258" stroke="rgba(255,255,255,.28)" stroke-width="1.4"/>
+<text x="57.4%" y="244" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">12b5</text>
+<text x="57.4%" y="261" text-anchor="end" fill="#A1A1A6" font-size="13">포트 4789</text>
+  <line x1="71.9%" y1="184" x2="71.9%" y2="298" stroke="rgba(255,255,255,.28)" stroke-width="1.4"/>
+<text x="69.9%" y="284" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">0000 2a</text>
+<text x="69.9%" y="301" text-anchor="end" fill="#A1A1A6" font-size="13">VNI 42</text>
+  <line x1="89.1%" y1="165" x2="89.1%" y2="338" stroke="rgba(255,255,255,.28)" stroke-width="1.4"/>
+<text x="87.1%" y="324" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">0200 0000 00a2</text>
+<text x="87.1%" y="341" text-anchor="end" fill="#A1A1A6" font-size="13">노드2 vx0의 MAC</text>
+</svg>
+</Figure>
+
+노드1의 `eth0`에서 ping 하나를 잡아 바깥과 안쪽 IP 패킷의 길이를 비교했다.
+
+<Lab title="84바이트 패킷이 134바이트가 됐다">
+<Shot src="/img/47/bytes.webp" w={1720} h={430} phone={{ src: '/img/47/bytes-phone.webp', w: 1170, h: 732 }} name="bytes" alt="노드1 eth0의 캡처에서 바깥 UDP 패킷은 length 134, 안쪽 ICMP 패킷은 length 84" />
+</Lab>
+
+MTU는 장치가 한 번에 보내는 IP 패킷의 최대 크기다. 이더넷 헤더는 여기에 들지 않아서 바깥 이더넷 14바이트는 빼고 센다. 안쪽 이더넷은 UDP에 담긴 내용이라 센다. 바깥이 IPv6면 IP 헤더가 20바이트 더 길다. 같은 ping을 IPv6로 싸 보니 154바이트로, 70바이트가 늘었다.
+
+<Figure caption="노드 사이가 1500이면 파드에는 1450까지 줄 수 있다">
+<svg width="640" height="260" style="height:260px" role="img" aria-label="파드 MTU가 1450이면 50바이트를 더해 한도 1500에 닿고, 파드 MTU가 1500이면 1550이 되어 50바이트가 넘친다" data-shape="막대 길이 = 바이트 수" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">앞에 50이 붙어도 1500에 닿아야 한다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드 사이 MTU가 1500일 때</text>
+<text x="0%" y="83" fill="#F5F5F7" font-size="13.5" font-weight="700">파드 1450 → 바깥 1500</text>
+<rect x="0%" y="92" width="3.125%" height="38" rx="2" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<rect x="3.125%" y="92" width="90.625%" height="38" rx="2" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="48%" y="116" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1450</text>
+<text x="0%" y="171" fill="#F5F5F7" font-size="13.5" font-weight="700">파드 1500 → 바깥 1550</text>
+<rect x="0%" y="180" width="3.125%" height="38" rx="2" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<rect x="3.125%" y="180" width="93.75%" height="38" rx="2" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="48%" y="204" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1500</text>
+<rect x="93.75%" y="180" width="3.125%" height="38" fill="#FF8A80"/><rect x="3.125%" y="180" width="93.75%" height="38" rx="2" fill="none" stroke="#F5F5F7" stroke-width="1"/>
+  <line x1="93.75%" y1="60" x2="93.75%" y2="232" stroke="#FFB340" stroke-width="1.4"/>
+<text x="92.25%" y="68" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">한도 1500</text>
+<text x="0%" y="240" fill="#64D2FF" font-size="13">파란 칸 = 붙는 50바이트</text>
+<text x="100%" y="246" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">50 넘침</text>
+</svg>
+</Figure>
+
+그래서 `vx0`와 파드의 MTU를 노드 사이 MTU보다 50 작게 둔다. 이 실습에서도 둘 다 1450이다.
+
+<Quiz id="bytes" variants={[{"q":"VXLAN이 붙이는 크기를 셀 때 바깥 이더넷 14바이트는 빼고 셌다. 왜일까?","a":"MTU에 들지 않아서","no":["나가기 전에 지워져서","안쪽 이더넷이 더 커서"],"why":"MTU에는 그 링크의 이더넷 헤더가 들지 않는다. 안쪽 이더넷은 UDP에 담긴 내용이라 바깥 IP 패킷의 크기에 든다.","at":"바깥 이더넷 14바이트는 빼고 센다"},{"q":"노드 사이의 MTU가 모두 9000이고 바깥은 IPv6다. 파드의 MTU는 얼마까지 줄 수 있을까?","a":"8930","no":["8950","9000"],"why":"바깥이 IPv6면 붙는 크기가 70이라 9000에서 70을 뺀다. 8950은 바깥이 IPv4일 때의 값이다.","at":"70바이트가 늘었다"}]} />
+
+## 크기가 넘치면 버린 쪽이 알려 준다
+
+<Figure caption="노드1이 1500바이트를 버리고 1450을 알리자, 파드1이 줄여서 다시 보냈다">
+<svg width="640" height="354" style="height:354px" role="img" aria-label="파드1이 DF를 켠 1500바이트를 보내면 노드1이 버리고 ICMP로 MTU 1450을 알린다. 파드1은 경로 캐시에 1450을 적고 1450바이트로 다시 보내 노드2에 닿는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">버린 쪽이 크기를 알려 주면 줄여서 보낸다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">파드 MTU 1500, vx0 MTU 1450</text>
+<text x="12%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">파드1</text>
+  <line x1="12%" y1="82" x2="12%" y2="230" stroke="rgba(255,255,255,.2)" stroke-width="1.4"/>
+  <line x1="12%" y1="268" x2="12%" y2="344" stroke="rgba(255,255,255,.2)" stroke-width="1.4"/>
+<text x="60%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">노드1</text>
+  <line x1="60%" y1="82" x2="60%" y2="344" stroke="rgba(255,255,255,.2)" stroke-width="1.4"/>
+<text x="90%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">노드2</text>
+  <line x1="90%" y1="82" x2="90%" y2="344" stroke="rgba(255,255,255,.2)" stroke-width="1.4"/>
+  <g class="fx-in" style="--d:0.20s"><line x1="12%" y1="122" x2="57%" y2="122" stroke="#A1A1A6" stroke-width="1.4"/><svg x="57%" y="122" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg><text x="35%" y="113" text-anchor="middle" fill="#F5F5F7" font-size="13.5">1500바이트, DF</text><text x="60%" y="129" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:0.40s"><text x="35%" y="142" text-anchor="middle" fill="#FF8A80" font-size="13">vx0는 1450까지</text></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="60%" y1="186" x2="13%" y2="186" stroke="#64D2FF" stroke-width="1.4"/><svg x="13%" y="186" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#64D2FF"/></svg><text x="36%" y="176" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">ICMP: 너무 크다</text><text x="36%" y="206" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">MTU 1450</text></g>
+  <g class="fx-in" style="--d:1.40s"><rect x="0%" y="232" width="47%" height="34" rx="7" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="3%" y="254" fill="#F5F5F7" font-size="13">경로 캐시: mtu 1450</text></g>
+  <g class="fx-in" style="--d:1.80s"><line x1="12%" y1="312" x2="59%" y2="312" stroke="#30D158" stroke-width="1.4"/><svg x="59%" y="312" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg><line x1="60%" y1="312" x2="89.5%" y2="312" stroke="#30D158" stroke-width="1.4"/><svg x="89.5%" y="312" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg><text x="35%" y="302" text-anchor="middle" fill="#F5F5F7" font-size="13.5">1450바이트로 다시</text></g>
+</svg>
+</Figure>
+
+파드의 MTU만 1500으로 올리고 `vx0`는 1450으로 두었다. 그리고 파드2에서 파드1의 1MB 파일을 받았다. `get.sh`는 받은 상태 코드와 크기를 찍는 스크립트다.
+
+<Lab title="알림을 받은 파드1이 경로에 1450을 적었다">
+<Shot src="/img/47/pmtud.webp" w={1720} h={537} phone={{ src: '/img/47/pmtud-phone.webp', w: 1170, h: 942 }} name="pmtud" alt="big은 HTTP 200에 1000000바이트. 파드1의 캡처에 10.42.1.1이 보낸 need to frag mtu 1450이 10줄, 파드1의 경로 캐시에 mtu 1450" />
+</Lab>
+
+리눅스의 TCP는 패킷에 DF(don't fragment)를 켠다. 중간에서 자르지 말라는 표시다. 이런 패킷이 `vx0`의 한도를 넘자 노드1은 버리고 `need to frag`(ICMP type 3, code 4)로 1450을 알렸다. 파드1은 이 값을 파드2로 가는 경로에 한동안 적어 두고(경로 캐시) 그 크기로 줄여 보냈다. 보낸 쪽이 이렇게 가는 길의 한도를 알아내는 방법을 PMTUD(Path MTU Discovery)라고 한다.
+
+### 그 알림을 막으면 큰 전송만 멈춘다
+
+파드1이 경로에 적어 둔 1450을 지우고(`ip route flush cache`), 노드1에서 `need to frag`만 버리는 규칙을 넣고 다시 받았다.
+
+<Lab title="작은 파일은 오고 1MB는 0바이트에서 멈췄다">
+<Shot src="/img/47/stall.webp" w={1720} h={580} phone={{ src: '/img/47/stall-phone.webp', w: 1170, h: 1062 }} name="stall" alt="need to frag ICMP를 버리는 iptables 규칙을 넣은 뒤 small은 200바이트를 받았고 big은 HTTP 200에 0바이트로 시간 초과. 파드1의 경로 캐시에 mtu 없음" />
+</Lab>
+
+ping과 `small`은 한도보다 작아서 영향이 없다. `big`도 응답 헤더는 작은 패킷으로 따로 와서 `HTTP 200`까지 찍혔다. 본문을 실은 1500바이트 패킷부터 사라졌다.
+
+<Figure caption="규칙은 2초에 지웠지만, 전송은 다음 재전송 때인 3.1초에 이어졌다">
+<svg width="640" height="244" style="height:244px" role="img" aria-label="알림이 막힌 동안 파드1은 0, 0.21, 0.62, 1.44초에 같은 큰 패킷을 보낸다. 2초에 규칙을 지웠지만 3.10초의 재전송 때 알림이 와서 전송이 이어진다" data-shape="가로 자리 = 보낸 시각" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">이유를 모르니 같은 크기를 다시 보낸다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">첫 1500바이트 패킷을 보낸 때가 0초</text>
+<text x="0%" y="72" fill="#A1A1A6" font-size="13">파드1이 보낸 패킷</text>
+<rect x="2.00%" y="82" width="96.00%" height="40" rx="4" fill="rgba(255,255,255,.04)"/>
+  <g class="fx-in" style="--d:0.20s"><rect x="2.00%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+  <g class="fx-in" style="--d:0.45s"><rect x="7.82%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+  <g class="fx-in" style="--d:0.70s"><rect x="19.53%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+  <g class="fx-in" style="--d:0.95s"><rect x="42.66%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+  <g class="fx-in" style="--d:1.20s"><rect x="89.53%" y="82" width="5" height="40" rx="2" fill="#F5F5F7"/></g>
+<text x="0%" y="152" fill="#A1A1A6" font-size="13">노드1의 ICMP 알림</text>
+<rect x="2.00%" y="162" width="96.00%" height="40" rx="4" fill="rgba(255,255,255,.04)"/>
+<rect x="2.00%" y="162" width="56.56%" height="40" rx="4" fill="rgba(255,138,128,.10)" stroke="rgba(255,138,128,.55)" stroke-dasharray="4 3"/><text x="30.28%" y="187.0" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">막혀서 닿지 않음</text>
+  <g class="fx-in" style="--d:1.50s"><line x1="90.23%" y1="125" x2="90.23%" y2="174" stroke="#64D2FF" stroke-width="2"/><svg x="90.23%" y="173" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><rect x="92.07%" y="82" width="5" height="40" rx="2" fill="#30D158"/><text x="87.27%" y="142" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">줄여서 전송</text></g>
+<text x="87.27%" y="187" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">알림 도착</text>
+  <line x1="58.56%" y1="76" x2="58.56%" y2="206" stroke="#FFB340" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="59.88%" y="72" fill="#FFB340" font-size="13" font-weight="700">막은 규칙을 지움</text>
+  <line x1="2.00%" y1="212" x2="2.00%" y2="218" stroke="#86868B" stroke-width="1.4"/><text x="2.00%" y="234" text-anchor="middle" fill="#86868B" font-size="13">0</text>
+  <line x1="30.24%" y1="212" x2="30.24%" y2="218" stroke="#86868B" stroke-width="1.4"/><text x="30.24%" y="234" text-anchor="middle" fill="#86868B" font-size="13">1</text>
+  <line x1="58.47%" y1="212" x2="58.47%" y2="218" stroke="#86868B" stroke-width="1.4"/><text x="58.47%" y="234" text-anchor="middle" fill="#86868B" font-size="13">2</text>
+  <line x1="86.71%" y1="212" x2="86.71%" y2="218" stroke="#86868B" stroke-width="1.4"/><text x="86.71%" y="234" text-anchor="middle" fill="#86868B" font-size="13">3초</text>
+</svg>
+</Figure>
+
+파드1은 이유를 듣지 못해 같은 크기를 점점 드물게 다시 보낸다. 이렇게 알림 없이 큰 패킷만 사라지는 구간을 블랙홀이라고 한다. 방화벽에서 ICMP를 통째로 막으면 이 알림도 막힌다.
+
+<Quiz id="hole" variants={[{"q":"알림이 막힌 채로 1MB 파일을 받았다. 본문은 0바이트인데 HTTP 200은 어떻게 왔을까?","a":"응답 헤더가 작은 패킷으로 와서","no":["응답 헤더가 재전송으로 도착해서","응답 헤더에는 DF가 꺼져 있어서"],"why":"한도보다 작은 패킷은 DF가 켜져 있어도 그대로 지난다. 헤더만 실은 패킷은 작아서 첫 번에 왔고, 본문을 꽉 채운 패킷부터 버려졌다.","at":"작은 패킷으로 따로 와서"},{"q":"그림 8에서 막은 규칙은 2초에 지웠는데 알림은 3.1초에 왔다. 그 사이에 무엇을 기다렸을까?","a":"파드1의 다음 재전송","no":["라우터의 경로표 갱신","파드2가 보낼 새 요청"],"why":"알림은 큰 패킷이 버려질 때 나간다. 규칙을 지워도 파드1이 큰 패킷을 다시 보내기 전에는 버릴 패킷이 없다.","at":"같은 크기를 점점 드물게 다시 보낸다"}]} />
+
+## 알림은 파드가 아니라 노드로 갔다
+
+<Figure cover caption="라우터가 버린 것은 노드1의 패킷이라, 알림도 노드1까지만 온다">
+<svg width="640" height="440" style="height:440px" role="img" aria-label="파드1의 1450바이트를 노드1이 1500바이트로 싸서 보내고, 라우터는 다음 구간 MTU가 1400이라 버린다. MTU 1400을 알리는 ICMP는 노드1까지만 오고 파드1에는 오지 않아 파드1은 계속 1450바이트로 보낸다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">버렸다는 알림은 노드1에서 끝난다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">라우터와 노드2 사이 MTU 1400, 바깥 DF 켬</text>
+<rect x="0%" y="62" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="84.0" fill="#F5F5F7" font-size="14.5" font-weight="700">파드1</text>
+<text x="97.5%" y="84.0" text-anchor="end" fill="#A1A1A6" font-size="13">계속 1450으로 보낸다</text>
+<rect x="0%" y="146" width="100%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="3%" y="168.0" fill="#64D2FF" font-size="14.5" font-weight="700">노드1</text>
+<text x="97.5%" y="168.0" text-anchor="end" fill="#64D2FF" font-size="13">1400−50=1350으로 기억</text>
+<rect x="0%" y="250" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="272.0" fill="#F5F5F7" font-size="14.5" font-weight="700">라우터</text>
+<text x="97.5%" y="272.0" text-anchor="end" fill="#FF8A80" font-size="13">1500은 못 넘긴다</text>
+<rect x="0%" y="334" width="100%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="356.0" fill="#86868B" font-size="14.5" font-weight="700">노드2</text>
+<rect x="0%" y="402" width="100%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="424.0" fill="#86868B" font-size="14.5" font-weight="700">파드2</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="9%" y1="98" x2="9%" y2="138" stroke="#A1A1A6" stroke-width="2"/><svg x="9%" y="137" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="13%" y="126" fill="#A1A1A6" font-size="13">1450바이트</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="9%" y1="182" x2="9%" y2="242" stroke="#A1A1A6" stroke-width="2"/><svg x="9%" y="241" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="13%" y="220" fill="#A1A1A6" font-size="13">싸서 1500바이트</text></g>
+  <g class="fx-in" style="--d:0.90s"><text x="9%" y="312" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="13%" y="312" fill="#FF8A80" font-size="13">다음 구간 MTU 1400</text>
+  <g class="fx-in" style="--d:1.20s"><line x1="90%" y1="248" x2="90%" y2="188" stroke="#64D2FF" stroke-width="2.4"/><svg x="90%" y="182" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg><text x="87%" y="220" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">ICMP: MTU 1400</text></g>
+<text x="97.5%" y="126" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">알림 없음</text>
+</svg>
+</Figure>
+
+이제 처음에 본 멈춤이다. 파드와 `vx0`는 1450으로 맞췄고 ICMP는 막지 않았다. 대신 라우터와 노드2 사이의 MTU를 1400으로 줄이고, `vx0`에 `df set`을 주어 바깥 IP 헤더에도 DF를 켰다.
+
+<Lab title="노드1의 경로에는 1350이 있고 파드1에는 없다">
+<Shot src="/img/47/split.webp" w={1720} h={879} phone={{ src: '/img/47/split-phone.webp', w: 1170, h: 1542 }} name="split" alt="big은 0바이트에서 시간 초과. 노드1 eth0에 라우터가 보낸 need to frag mtu 1400이 5줄, 파드1에는 0줄. 노드1의 경로 캐시는 mtu 1350, 파드1의 경로 캐시에는 mtu 없음" />
+</Lab>
+
+라우터는 버린 패킷의 출발지로 알림을 보낸다. 바깥 출발지는 노드1이다. 노드1은 노드2로 가는 경로에 1400을, 파드2로 가는 경로에는 50을 뺀 1350을 적었다.
+
+그런데도 노드1은 파드1에게 이 값을 알리지 않았다. 리눅스는 남의 패킷을 넘길 때 배운 MTU 대신 장치의 MTU를 본다. `vx0`는 1450이니 파드1의 패킷을 계속 받아 싼다.
+
+싼 패킷은 1500바이트라, 1400을 배운 노드1이 이제 스스로 버린다. 라우터까지 가지 않으니 알림도 더 오지 않는다. 같은 파일을 두 번 받아 보니 `eth0`에 잡힌 알림은 첫 번에 5줄, 두 번째에 0줄이었다. 배운 값은 10분쯤 남는다.
+
+노드1에서 `net.ipv4.ip_forward_use_pmtu`를 1로 바꾸자 파드1에게 1350을 알렸고 1MB가 다 왔다. 커널 문서는 배운 값이 위조되기 쉬워 이 설정을 기본으로 꺼 둔다고 설명한다.
+
+### 바깥 DF가 꺼져 있으면 라우터가 자른다
+
+<Figure caption="1500바이트가 1396과 124로 나뉘고, 노드2에서 다시 하나가 된다">
+<svg width="640" height="322" style="height:322px" role="img" aria-label="노드1이 보낸 1500바이트 바깥 패킷을 라우터가 1396바이트와 124바이트로 자르고, 노드2가 다시 1500바이트로 붙인다" data-shape="막대 길이 = 바이트 수" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">라우터가 잘라 넘기고 노드2가 붙인다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">같은 구간, 바깥 DF 끔. 조각마다 IP 헤더 20</text>
+<text x="0%" y="70" fill="#A1A1A6" font-size="13.5">노드1이 보낸 바깥 패킷</text>
+<rect x="0%" y="80" width="100%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="102" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1500</text>
+<line x1="6%" y1="118" x2="6%" y2="146" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="145" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<text x="10%" y="140" fill="#F5F5F7" font-size="13.5" font-weight="700">라우터가 둘로 자른다</text>
+<rect x="0%" y="158" width="93.06666666666666%" height="34" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="46%" y="180" text-anchor="middle" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1396</text>
+<rect x="0%" y="200" width="8.266666666666666%" height="34" rx="4" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="10.3%" y="222" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">124</text>
+  <line x1="93.3%" y1="148" x2="93.3%" y2="242" stroke="#FFB340" stroke-width="1.4"/>
+<text x="91.8%" y="222" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">한도 1400</text>
+<line x1="6%" y1="240" x2="6%" y2="268" stroke="#A1A1A6" stroke-width="2"/><svg x="6%" y="267" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<text x="10%" y="262" fill="#F5F5F7" font-size="13.5" font-weight="700">노드2가 다시 붙인다</text>
+<rect x="0%" y="280" width="100%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="302" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1500</text>
+</svg>
+</Figure>
+
+`vx0`를 만들 때 `df`를 적지 않으면 바깥 DF는 꺼진다. 커널의 기본값이다. 그러면 같은 1400 구간에서도 1MB가 온다. 라우터가 702개를 둘로 잘랐고 노드2가 붙였다. 둘째 조각에도 IP 헤더 20바이트가 붙어서 1396과 124의 합은 1520이다.
+
+자르는 방법은 조각이 끝까지 가야 통한다. 가는 길에 조각을 버리는 장비가 있으면 다시 멈춘다.
+
+| 바깥 DF | 바꾼 것 | 1MB |
+| --- | --- | --- |
+| 끔 | 없음 | 다 받음 |
+| 끔 | 노드2가 조각을 버림 | 0바이트 |
+| 켬 | 없음 | 0바이트 |
+| 켬 | 파드와 `vx0`를 1350으로 | 다 받음 |
+
+<Quiz id="outer" variants={[{"q":"그림 9의 노드1은 파드2로 가는 길이 1350이라고 적어 두고도 파드1의 1450바이트를 계속 받았다. 왜일까?","a":"넘길 때는 장치의 MTU를 봐서","no":["적은 값이 바로 지워져서","파드1이 DF를 꺼 두어서"],"why":"리눅스는 남의 패킷을 넘길 때 배운 MTU를 기본으로 쓰지 않는다. vx0는 1450이라 1450바이트가 들어간다. ip_forward_use_pmtu를 켜면 배운 값을 쓴다.","at":"배운 MTU 대신 장치의 MTU를 본다"},{"q":"바깥 DF가 꺼진 VXLAN이 1400 구간을 지난다. 받는 노드 앞의 방화벽이 IP 조각을 버리도록 바뀌었다. 파드 MTU가 1450이면 무엇이 달라질까?","a":"큰 전송만 멈춘다","no":["기본 ping도 멈춘다","달라지지 않는다"],"why":"큰 패킷은 라우터에서 조각나니 조각을 버리면 완성되지 않는다. 84바이트 ping은 잘리지 않아 그대로 지난다.","at":"조각을 버리는 장비가 있으면 다시 멈춘다"}]} />
+
+### 좁은 구간은 DF를 켠 ping으로 찾는다
+
+<Figure caption="1350까지는 응답이 오고, 1351부터 1450까지는 오류도 없이 사라진다">
+<svg width="640" height="200" style="height:200px" role="img" aria-label="IP 패킷 크기가 1350까지는 응답이 오고, 1351부터 파드 MTU인 1450까지는 아무 알림 없이 사라지고, 1450을 넘으면 파드에서 바로 오류가 난다" data-shape="가로 자리 = 패킷 크기" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">소리 없이 끊기는 크기를 찾는다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">DF를 켠 ping. 가는 길에 1400 구간, 바깥 DF 켬</text>
+<rect x="0.4%" y="84" width="24.200000000000003%" height="56" rx="6" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/>
+<text x="12.5%" y="117" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">응답 옴</text>
+<rect x="25.4%" y="84" width="49.199999999999996%" height="56" rx="6" fill="rgba(255,69,58,.10)" stroke="rgba(255,69,58,.45)" stroke-width="1"/>
+<text x="50.0%" y="117" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">아무 말 없이 사라짐</text>
+<rect x="75.4%" y="84" width="24.19999999999999%" height="56" rx="6" fill="rgba(255,159,10,.10)" stroke="rgba(255,159,10,.5)" stroke-width="1"/>
+<text x="87.5%" y="117" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">바로 오류</text>
+  <line x1="25.0%" y1="80" x2="25.0%" y2="150" stroke="#F5F5F7" stroke-width="1.4"/>
+<text x="25.0%" y="170" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1350</text>
+<text x="25.0%" y="189" text-anchor="middle" fill="#A1A1A6" font-size="13">여기까지 온다</text>
+  <line x1="75.0%" y1="80" x2="75.0%" y2="150" stroke="#F5F5F7" stroke-width="1.4"/>
+<text x="75.0%" y="170" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1450</text>
+<text x="75.0%" y="189" text-anchor="middle" fill="#A1A1A6" font-size="13">파드 MTU</text>
+<text x="0%" y="68" fill="#86868B" font-size="13">IP 패킷 크기(바이트)</text>
+<text x="0%" y="170" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1300</text>
+<text x="100%" y="170" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1500</text>
+</svg>
+</Figure>
+
+기본 ping은 84바이트라 이 문제를 드러내지 못한다. `-M do`를 주면 패킷이 너무 커도 보내는 쪽이 스스로 자르지 않는다. `-s`로 크기를 올려 가며 보낸다.
+
+```text title="파드1에서 ping -c 1 -M do -s <크기> 10.42.2.2"
+-s 1322: 1 received
+-s 1323: 0 received
+-s 1422: 0 received
+-s 1423: ping: local error: message too long, mtu=1450
+```
+
+`-s 1322`에 ICMP 헤더 8과 IP 헤더 20을 더하면 1350이다. 좁은 구간의 1400에서 50을 뺀 값과 같다. 바깥 DF가 꺼져 있으면 1450짜리 ping도 조각으로 나뉘어 통과한다. 조각이 버려지는 길이면 이때도 1351부터 응답이 없다.
+
+파드와 `vx0`의 MTU를 1350으로 낮추니 바깥 DF를 켠 채로도 1MB가 다 왔다.
+
+TCP만 고치면 될 때는 MSS를 낮추는 방법도 있다. MSS는 TCP 패킷 하나에 싣는 데이터의 최대 크기다. TCP 연결을 맺는 패킷이 노드1을 지날 때 MSS를 1310으로 고쳐 쓰게 하니 역시 다 왔다. 1350에서 IP와 TCP 헤더 40을 뺀 값이다.
+
+## 쿠버네티스 노드에서는 flannel.1이 이 일을 한다
+
+<Figure caption="파드 쪽 장치와 flannel.1은 1450, 노드의 eth0는 1500이다">
+<svg width="640" height="376" style="height:376px" role="img" aria-label="노드 안에서 파드의 패킷은 MTU 1450인 cali 장치와 flannel.1을 거치고, flannel.1에서 50바이트가 붙어 MTU 1500인 eth0로 나간다. 바깥은 UDP 8472, VNI 1이다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">flannel.1이 vx0가 하던 일을 한다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">실습 서버 노드의 장치와 MTU</text>
+<rect x="0%" y="56" width="100%" height="284" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="78" fill="#A1A1A6" font-size="13.5">노드</text>
+<rect x="4%" y="92" width="36%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="7%" y="115.0" fill="#F5F5F7" font-size="14.5" font-weight="700">파드</text>
+<rect x="4%" y="162" width="92%" height="38" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="7%" y="186" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali…</text>
+<text x="93.5%" y="186" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">MTU 1450</text>
+<rect x="4%" y="226" width="92%" height="38" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="7%" y="250" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">flannel.1</text>
+<text x="38%" y="250" fill="#A1A1A6" font-size="13">실습의 vx0</text>
+<text x="93.5%" y="250" text-anchor="end" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">MTU 1450</text>
+<rect x="4%" y="290" width="92%" height="38" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="7%" y="314" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+<text x="93.5%" y="314" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">MTU 1500</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="12%" y1="130" x2="12%" y2="154" stroke="#A1A1A6" stroke-width="2"/><svg x="12%" y="153" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="12%" y1="202" x2="12%" y2="218" stroke="#A1A1A6" stroke-width="2"/><svg x="12%" y="217" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="12%" y1="266" x2="12%" y2="282" stroke="#64D2FF" stroke-width="2"/><svg x="12%" y="281" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="16%" y="282" fill="#64D2FF" font-size="13" font-weight="700">여기서 50바이트가 붙는다</text></g>
+<line x1="12%" y1="330" x2="12%" y2="362" stroke="#64D2FF" stroke-width="2"/><svg x="12%" y="361" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="16%" y="362" fill="#64D2FF" font-size="13.5" font-weight="700">UDP 8472, VNI 1</text>
+</svg>
+</Figure>
+
+실습 서버의 쿠버네티스 노드에도 VXLAN 장치가 있다. 이 노드에서 파드의 veth와 주소는 [CNI 플러그인 `calico`](/46)가 만들고, 노드 사이의 길은 노드마다 도는 데몬 flannel이 맡는다. 그 flannel이 만든 장치가 `flannel.1`이다.
+
+```text title="노드에서 ip -d link show (필요한 줄만)"
+2: eth0: <...> mtu 1500 ...
+5: flannel.1: <...> mtu 1450 ...
+    vxlan id 1 local lab-node-ip dev eth0 ... dstport 8472 nolearning ...
+518: cali...@if3: <...> mtu 1450 ...
+```
+
+`cali`로 시작하는 장치는 파드와 이어진 veth의 노드 쪽 끝이다. `flannel.1`의 VNI는 1이고 포트는 4789가 아니라 8472다. 1450은 flannel이 노드의 `eth0` MTU에서 50을 뺀 값이다. flannel이 보는 것은 자기 노드의 장치뿐이다. 노드 사이 어딘가가 1500보다 작으면 설정의 `MTU`(v0.21.3부터)로 직접 알려 줘야 한다. 이 값은 바깥 패킷의 크기라서, 1400을 적으면 `flannel.1`은 1350이 된다. `cali` 장치의 MTU는 Calico의 [`veth_mtu`](https://github.com/projectcalico/calico/blob/master/manifests/canal.yaml)가 따로 정한다. 값을 바꾼 뒤에는 `ip link`로 둘이 같은지 본다.
+
+flannel은 이 장치의 바깥 DF를 정하지 않고, 줄이기 전의 전체 출력에도 `df set`이 없었다. 앞의 표에서 "끔"에 해당한다. 가는 길에 좁은 구간이 있어도 조각이 통과하면 큰 전송이 끝까지 가고, 조각이 버려지면 멈춘다.
+
+이웃 표와 FDB의 줄도 flannel이 채운다.
+
+<Quiz id="node" variants={[{"q":"노드의 eth0는 1500이고 노드 사이 회선 한 곳이 1420이다. flannel 설정에 MTU를 적지 않으면 flannel.1의 MTU는 얼마가 될까?","a":"1450","no":["1420","1370"],"why":"flannel은 자기 노드의 eth0에서 50을 뺀다. 회선의 1420은 노드의 장치에 드러나지 않아서, 1370이 되게 하려면 설정의 MTU(v0.21.3부터)에 1420을 적어야 한다.","at":"flannel이 보는 것은 자기 노드의 장치뿐이다"},{"q":"노드가 여러 대이고 flannel.1이 본문의 노드와 똑같이 설정된 클러스터가 있다. eth0를 UDP 포트 4789로 캡처하니 다른 노드의 파드와 통신하는 동안에도 비어 있다. 왜일까?","a":"flannel이 다른 포트를 써서","no":["flannel이 VNI를 1로 써서","파드의 MTU가 1450이어서"],"why":"본문의 flannel.1은 8472를 쓴다. 4789는 VXLAN에 배정된 번호지만 장치마다 다르게 정할 수 있다. VNI와 MTU는 이 필터에 걸리지 않는다.","at":"포트는 4789가 아니라 8472다"}]} />
+
+## 실습에서 쓴 명령
+
+Bash, iproute2, tcpdump, ethtool, iptables, curl, python3와 iputils의 ping(`-M do`를 쓴다)이 있는 실습용 리눅스에서 돌린다. 아래 파일을 새 폴더 하나에 저장하고, 그 폴더에서 모두 root로 실행한다. `jd-`로 시작하는 네임스페이스만 만들고 지운다.
+
+```bash title="up.sh"
+#!/usr/bin/env bash
+# jd-p1 ─ jd-n1 ─ jd-r ─ jd-n2 ─ jd-p2. 노드 둘은 VXLAN으로 잇고 라우터는 노드 주소만 안다
+# 바꿔 볼 값: POD=파드 MTU  VX=vx0 MTU  MID=라우터와 노드2 사이 MTU
+#              DF=vx0의 바깥 DF 설정  VNI2=노드2의 VNI
+set -eu
+POD=${POD:-1450} VX=${VX:-1450} MID=${MID:-1500} DF=${DF:-unset} VNI2=${VNI2:-42}
+for n in p1 n1 r n2 p2; do
+  ip netns add jd-$n
+  ip netns exec jd-$n sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 \
+    net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+  ip -n jd-$n link set lo up
+done
+for n in n1 r n2; do ip netns exec jd-$n sysctl -qw net.ipv4.ip_forward=1; done
+wire() { # 공간1 장치1 공간2 장치2 MTU
+  ip -n jd-$1 link add $2 mtu $5 type veth peer name $4 netns jd-$3 mtu $5
+  ip -n jd-$1 link set $2 up
+  ip -n jd-$3 link set $4 up
+  # 캡처에 실제로 나가는 크기가 찍히게 큰 덩어리로 넘기는 기능을 끈다
+  ip netns exec jd-$1 ethtool -K $2 tso off gso off gro off > /dev/null
+  ip netns exec jd-$3 ethtool -K $4 tso off gso off gro off > /dev/null
+}
+wire p1 eth0 n1 pod $POD
+wire n1 eth0 r to-n1 1500
+wire r to-n2 n2 eth0 $MID
+wire n2 pod p2 eth0 $POD
+ip -n jd-n1 addr add 192.0.2.1/24 dev eth0
+ip -n jd-r addr add 192.0.2.254/24 dev to-n1
+ip -n jd-r addr add 198.51.100.254/24 dev to-n2
+ip -n jd-n2 addr add 198.51.100.2/24 dev eth0
+ip -n jd-n1 route add default via 192.0.2.254
+ip -n jd-n2 route add default via 198.51.100.254
+node() { # 내 번호, 내 노드 IP, 상대 번호, 상대 노드 IP, VNI
+  ip -n jd-n$1 addr add 10.42.$1.1/24 dev pod
+  ip -n jd-p$1 addr add 10.42.$1.2/24 dev eth0
+  ip -n jd-p$1 route add default via 10.42.$1.1
+  ip -n jd-n$1 link add vx0 address 02:00:00:00:00:a$1 mtu $VX \
+    type vxlan id $5 local $2 dstport 4789 nolearning df $DF
+  ip netns exec jd-n$1 ethtool -K vx0 tso off gso off gro off > /dev/null
+  ip -n jd-n$1 addr add 10.42.$1.0/32 dev vx0
+  ip -n jd-n$1 link set vx0 up
+  ip -n jd-n$1 route add 10.42.$3.0/24 via 10.42.$3.0 dev vx0 onlink
+  ip -n jd-n$1 neigh add 10.42.$3.0 lladdr 02:00:00:00:00:a$3 dev vx0 nud permanent
+  ip netns exec jd-n$1 bridge fdb add 02:00:00:00:00:a$3 dev vx0 dst $4
+}
+node 1 192.0.2.1 2 198.51.100.2 42
+node 2 198.51.100.2 1 192.0.2.1 $VNI2
+```
+
+```bash title="down.sh"
+#!/usr/bin/env bash
+for n in p1 n1 r n2 p2; do
+  ip netns pids jd-$n 2>/dev/null | xargs -r kill
+  ip netns del jd-$n 2>/dev/null
+done
+true
+```
+
+```bash title="cap.sh"
+#!/usr/bin/env bash
+# bash cap.sh n1:vx0 r:to-n1 : 장치마다 캡처를 켜고 n1-vx0.log, r-to-n1.log에 적는다. bash cap.sh stop : 끈다
+if [ "$1" = stop ]; then
+  sleep 0.3
+  xargs kill < cap.pid; rm -f cap.pid
+  sleep 0.2
+  sed -i '/^$/d' ./*-*.log  # tcpdump가 꺼지면서 남기는 빈 줄
+  exit
+fi
+: > cap.pid
+for t in "$@"; do
+  ip netns exec jd-${t%%:*} tcpdump --immediate-mode -lnnt ${OPTS:-} -i ${t#*:} \
+    "${FILTER:-icmp or udp port 4789}" > ${t/:/-}.log 2> /dev/null &
+  echo $! >> cap.pid
+done
+sleep 0.7
+```
+
+```bash title="web.sh"
+#!/usr/bin/env bash
+# 파드1에 200바이트 small, 1MB big을 주는 웹 서버를 띄운다
+mkdir -p www
+head -c 200 /dev/zero > www/small
+head -c 1000000 /dev/zero > www/big
+ip netns exec jd-p1 python3 -m http.server 80 -d www > /dev/null 2>&1 &
+sleep 0.5
+```
+
+```bash title="get.sh"
+#!/usr/bin/env bash
+# bash get.sh big : 파드2에서 파드1의 파일을 받아 상태 코드와 받은 크기를 찍는다 (3초까지)
+ip netns exec jd-p2 curl -sS -m ${T:-3} -o /dev/null \
+  -w "$1: HTTP %{http_code}, %{size_download} bytes\n" http://10.42.1.2/$1
+```
+
+화면의 명령은 아래 상태에서 실행했다. 상태를 바꿀 때는 `bash down.sh`부터 한다.
+
+```bash title="화면마다 만든 상태"
+bash up.sh                                       # 라우터, 표 셋, FDB 줄을 지운 화면
+bash up.sh                                       # 길이
+POD=1500 bash up.sh; bash web.sh                 # 알림을 받은 화면과 막은 화면
+MID=1400 DF=set bash up.sh; bash web.sh          # 알림이 노드로 간 화면
+```
+
+화면으로 싣지 않은 경우는 `cases.sh` 하나로 잰다. `bash cases.sh`는 20초쯤 걸리고 끝나면 네임스페이스를 지운다.
+
+```bash title="cases.sh"
+#!/usr/bin/env bash
+# 본문의 경우를 하나씩 만들어 결과를 찍는다
+ns() { ip netns exec "jd-$1" "${@:2}"; }
+lab() { echo "== $1"; bash down.sh; env "${@:2}" bash up.sh; bash web.sh; }
+p() { ns p1 ping -c 1 -W 1 "$@" 10.42.2.2 | grep -oE '[01] received|message too long.*'; }
+block() { ns n1 iptables "$1" OUTPUT -p icmp --icmp-type fragmentation-needed -j DROP; }
+
+lab '터널 없이 라우터로' DF=unset
+ns n1 ip route replace 10.42.2.0/24 via 192.0.2.254
+p
+lab '노드2의 VNI만 43' VNI2=43
+bash cap.sh n2:eth0 n2:vx0
+p
+bash cap.sh stop
+grep -c vni n2-eth0.log
+grep -c ICMP n2-vx0.log
+lab '파드 MTU 1500, 알림을 막았다가 2초 뒤에 푼다' POD=1500
+block -A
+(sleep 2; block -D) &
+time T=8 bash get.sh big
+lab '바깥 1400, 바깥 DF 끔' MID=1400
+bash get.sh big
+ns r nstat -asz IpFragOKs | tail -1
+lab '바깥 1400, 바깥 DF 끔, 노드2가 조각을 버림' MID=1400
+ns n2 iptables -t raw -A PREROUTING -f -j DROP
+bash get.sh big
+lab '바깥 1400, 바깥 DF 켬' MID=1400 DF=set
+bash get.sh big
+for s in 1322 1323 1422 1423; do echo "-s $s: $(p -M do -s $s 2>&1)"; done
+ns n1 sysctl -w net.ipv4.ip_forward_use_pmtu=1
+bash get.sh big
+lab '바깥 1400, 바깥 DF 켬, 노드1이 MSS를 1310으로' MID=1400 DF=set
+ns n1 iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1310
+bash get.sh big
+lab '바깥 1400, 바깥 DF 켬, 파드와 vx0 1350' MID=1400 DF=set POD=1350 VX=1350
+bash get.sh big
+bash down.sh
+```
+
+바깥이 IPv6일 때의 길이는 노드 둘만 따로 만들어 쟀다. 출력의 `payload length: 114`에 IPv6 헤더 40을 더하면 154다.
+
+```bash title="v6.sh"
+#!/usr/bin/env bash
+# 노드 둘을 IPv6로 바로 잇고 같은 ping의 바깥 길이를 본다
+for i in 1 2; do ip netns add jd-s$i; done
+ip -n jd-s1 link add eth0 type veth peer name eth0 netns jd-s2
+for i in 1 2; do
+  ip -n jd-s$i addr add 2001:db8::$i/64 dev eth0 nodad
+  ip -n jd-s$i link set eth0 up
+  ip -n jd-s$i link add vx0 type vxlan id 42 local 2001:db8::$i remote 2001:db8::$((3 - i)) dstport 4789
+  ip -n jd-s$i addr add 10.42.9.$i/24 dev vx0
+  ip netns exec jd-s$i sysctl -qw net.ipv6.conf.vx0.disable_ipv6=1   # 안쪽에는 ping만 남긴다
+  ip -n jd-s$i link set vx0 up
+done
+sleep 1
+ip netns exec jd-s1 ping -c 1 10.42.9.2 > /dev/null   # ARP를 먼저 끝낸다
+ip netns exec jd-s1 timeout 3 tcpdump -c 2 -lnnvi eth0 udp port 4789 &
+sleep 1
+ip netns exec jd-s1 ping -c 1 10.42.9.2 > /dev/null
+wait
+ip netns del jd-s1
+ip netns del jd-s2
+```
+
+## 실습 환경과 한계
+
+- VXLAN과 MTU: Ubuntu 24.04 VM · 커널 6.8.0-147 · arm64 · iproute2 6.1.0 · tcpdump 4.99.4
+- `flannel.1`: Rocky Linux 8.10 · 커널 4.18.0-553 · x86_64 · flannel v0.22.1. 노드가 한 대라 이웃 표와 FDB에 다른 노드의 줄은 없다. 그 줄을 flannel이 채운다는 것은 flannel 소스에서 확인했다.
+- MTU 실험을 4.18에서 다시 재지는 못했다. 바깥 DF를 고르는 `df` 옵션은 커널 5.0에 들어왔다. 커널 v4.18 소스에서는 `flannel.1` 같은 장치가 늘 DF를 끈 채로 보낸다. 서버의 4.18은 배포판이 고친 커널이라 이것도 재서 확인하지는 못했다.
+- `up.sh`는 기본값일 때도 `df unset`을 적어 넘긴다. `df`를 아예 빼고 만든 장치도 바깥 패킷에 DF가 없었고, 라우터가 자른 수도 702개로 같았다.
+- 패킷 여러 개를 큰 덩어리 하나로 묶어 다루는 기능(TSO, GSO, GRO)은 껐다. 켜 두면 캡처에 MTU보다 큰 덩어리가 찍힐 수 있다.
+- `vx0`를 브리지에 꽂지 않고 경로로만 썼다. 브리지에 꽂은 VXLAN 장치는 커널이 다른 길로 처리하니 결과가 다를 수 있다.
+- `net.ipv4.tcp_mtu_probing`은 기본값 0이었다. 파드1에서 1로 바꾸면 알림이 막힌 채로도 TCP가 크기를 줄여, 1MB를 6.4초 만에 다 받았다. 이때는 `T=20 bash get.sh big`으로 20초까지 기다렸다.
+- 라우터가 조각을 만드는 것과 VTEP이 만드는 것은 다르다. RFC 7348은 VTEP이 VXLAN 패킷을 조각내지 말라고 한다. 그런데 `vx0`와 파드를 모두 1500으로 두자 노드1이 686개를 스스로 조각냈다.
+
+## 정리
+
+ping과 작은 요청은 되는데 큰 전송만 멈추면 크기를 의심한다. VXLAN은 패킷마다 50바이트를 더하고, 그 바깥 패킷이 어느 구간의 MTU를 넘으면 잘리거나 버려진다. 버렸다는 알림은 바깥 패킷을 보낸 노드로 간다. 파드가 직접 듣지 못하니 파드의 MTU를 미리 맞춰 둔다.
+
+1. 파드의 MTU가 VXLAN 장치보다 크면 그것부터 맞춘다. 그다음 파드에서 DF를 켠 ping으로 응답이 끊기는 크기를 찾는다. 응답이 온 가장 큰 `-s` 값에 28을 더하면 이 길에 맞는 파드 MTU다.
+2. 그 값이 지금 파드의 MTU보다 작으면 가는 길에 좁은 구간이 있다. 보내는 노드에서 `ip -d link show <VXLAN 장치>`로 바깥 DF를 본다. `df set`도 `df inherit`도 없으면 꺼진 것이다. 꺼졌는데도 1번에서 응답이 끊겼다면 조각이 버려지는 경우다.
+3. 둘 중 하나가 보이면 큰 전송을 한 번 시도하고 바로 `ip route get <상대 노드 IP>`를 친다. 작은 `mtu`가 나오면 노드가 알림을 받은 것이고, 나오지 않으면 알림이 막힌 것이다. 노드끼리의 다른 TCP도 이 값을 남긴다. 그래서 2번을 먼저 본다.
+4. 파드와 VXLAN 장치의 MTU를 1번에서 구한 값으로 맞춘다. 가장 좁은 구간의 MTU에서 50을 뺀 값과 같다. 바깥이 IPv6면 70을 뺀다. flannel 설정의 `MTU`에는 빼기 전의 값, 곧 가장 좁은 구간의 MTU를 적는다.
+
+## 참고 자료
+
+- [RFC 7348: Virtual eXtensible Local Area Network (VXLAN)](https://www.rfc-editor.org/rfc/rfc7348)
+- [RFC 1191: Path MTU Discovery](https://www.rfc-editor.org/rfc/rfc1191)
+- [RFC 2923: TCP Problems with Path MTU Discovery](https://www.rfc-editor.org/rfc/rfc2923)
+- [ip-link(8)](https://man7.org/linux/man-pages/man8/ip-link.8.html)
+- [bridge(8)](https://man7.org/linux/man-pages/man8/bridge.8.html)
+- [IP Sysctl, Linux 커널 문서](https://docs.kernel.org/networking/ip-sysctl.html)
+- [ip.h의 ip_dst_mtu_maybe_forward, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/include/net/ip.h)
+- [vxlan_core.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/drivers/net/vxlan/vxlan_core.c)
+- [flannel의 VXLAN 백엔드](https://github.com/flannel-io/flannel/blob/master/Documentation/backends.md)
+- [vxlan_network.go, flannel](https://github.com/flannel-io/flannel/blob/master/pkg/backend/vxlan/vxlan_network.go)
