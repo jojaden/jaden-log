@@ -112,7 +112,7 @@ export const SERIES: Series[] = [
   {
     title: { ko: 'Calico와 클러스터 네트워크 시리즈', en: 'Calico and cluster networking' },
     parts: [
-      { label: { ko: 'Calico의 L3 라우팅과 Felix', en: 'Layer 3 routing and Felix' } },
+      { id: '49', label: { ko: 'Calico의 L3 라우팅과 Felix', en: 'Layer 3 routing and Felix' } },
       { label: { ko: 'BGP와 경로 전파', en: 'Distributing routes with BGP' } },
       { label: { ko: 'VXLAN·IP-in-IP·직접 라우팅', en: 'VXLAN, IP-in-IP and direct routing' } },
       { label: { ko: 'NetworkPolicy 적용 지점', en: 'Where NetworkPolicy takes effect' } },

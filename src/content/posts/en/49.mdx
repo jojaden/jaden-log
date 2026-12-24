@@ -1,0 +1,637 @@
+---
+title: "Calico and Felix — why can't I reach a Running Pod?"
+description: "New Pod e is Running and 1/1. It has an IP, and the node even has a route to that IP. Requests from another Pod still get no reply."
+pubDate: 2026-12-24T22:00:00+09:00
+category: "Infra"
+subcategory: "Kubernetes"
+tags: ["Kubernetes", "Calico", "Felix", "CNI", "iptables"]
+---
+
+<Lead>
+New Pod `e` is Running and `1/1`. It has an IP, and the node even has a route to that IP. Requests from another Pod still get no reply. What is missing?
+</Lead>
+
+<Lab title="c on the same node replies, new Pod e does not">
+<Shot src="/img/49/s1.webp" w={1720} h={517} phone={{ src: '/img/49/s1-phone.webp', w: 1170, h: 732 }} name="s1" alt="Pod e is 1/1 Running and jd-k-worker2 has a /32 route to it through a cali device. The request from a to e gets no reply, and the one from a to c gets HTTP 200" />
+</Lab>
+
+`ask` runs `curl` from the first Pod to the second. `a` runs on `jd-k-worker`, and `c` and `e` run on `jd-k-worker2`. I'll call them node 1 and node 2. On node 2 I had already frozen one Calico program, called Felix.
+
+<Quiz id="pre" pre variants={[{"q":"You delete the one route on a node that leads to Pod b and do nothing else. If Calico is healthy on that node, what happens to the route?","a":"It returns on its own within two minutes","no":["It returns the moment you delete it","It returns only after you recreate the Pod"],"why":"Felix does not notice the deletion itself. It rereads all routes on a schedule and fills the gap then, with no need to recreate the Pod.","at":"came back on its own"}]} />
+
+## Who writes what on a node
+
+<Figure cover caption="The CNI plugin writes once per Pod, and Felix keeps writing for as long as it runs">
+<svg width="640" height="436" style="height:436px" role="img" aria-label="Felix on the node watches Pod, IPPool, and NetworkPolicy on the Kubernetes API server and syncs routes and rules in the kernel. Typha can sit in between. The CNI plugin creates the device when a Pod is created, and BIRD reads kernel routes and tells other nodes" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Felix copies values into the kernel</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">One node running Calico alone, top to bottom</text>
+<rect x="0%" y="56" width="100%" height="52" rx="10" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="78" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Kubernetes API server (datastore)</text>
+<text x="50%" y="98" text-anchor="middle" fill="#A1A1A6" font-size="13">Pod · IPPool · NetworkPolicy</text>
+<rect x="0%" y="178" width="100%" height="254" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="200" fill="#F5F5F7" font-size="13.5" font-weight="700">Node 1</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="50%" y1="108" x2="50%" y2="126" stroke="#30D158" stroke-width="1.4"/><rect x="38%" y="126" width="24%" height="30" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="50%" y="146" text-anchor="middle" fill="#A1A1A6" font-size="13">Typha</text><line x1="50%" y1="156" x2="50%" y2="206" stroke="#30D158" stroke-width="2.2"/><svg x="50%" y="205" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="64.5%" y="146" fill="#86868B" font-size="13">for many nodes</text>
+<text x="53%" y="200" fill="#30D158" font-size="13">watches</text>
+<rect x="2%" y="214" width="29%" height="58" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="16.5%" y="238.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">CNI plugin</text><text x="16.5%" y="258.0" text-anchor="middle" fill="#A1A1A6" font-size="13">once per Pod</text>
+<rect x="34.5%" y="214" width="31.0%" height="58" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="50.0%" y="238.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text><text x="50.0%" y="258.0" text-anchor="middle" fill="#A1A1A6" font-size="13">always on</text>
+<rect x="69%" y="214" width="29%" height="58" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="238.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">BIRD</text><text x="83.5%" y="258.0" text-anchor="middle" fill="#A1A1A6" font-size="13">BGP to peers</text>
+  <g class="fx-in" style="--d:0.60s"><line x1="16.5%" y1="272" x2="16.5%" y2="336" stroke="#F5F5F7" stroke-width="2"/><svg x="16.5%" y="335" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="19%" y="312" fill="#A1A1A6" font-size="13">creates</text></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="50%" y1="272" x2="50%" y2="336" stroke="#30D158" stroke-width="2.4"/><svg x="50%" y="335" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="52.5%" y="312" fill="#30D158" font-size="13" font-weight="700">syncs</text></g>
+  <g class="fx-in" style="--d:1.30s"><line x1="83.5%" y1="342" x2="83.5%" y2="280" stroke="#F5F5F7" stroke-width="2"/><svg x="83.5%" y="274" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#F5F5F7"/></svg><text x="81%" y="312" text-anchor="end" fill="#A1A1A6" font-size="13">reads</text></g>
+<rect x="2%" y="344" width="96%" height="76" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="5%" y="366" fill="#F5F5F7" font-size="13.5" font-weight="700">Kernel</text>
+<text x="16.5%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13">cali device</text>
+<text x="50%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13">routes · rules</text>
+<text x="83.5%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13">routes</text>
+</svg>
+</Figure>
+
+Calico runs one `calico-node` Pod on each node, with several programs inside.
+
+<Lab title="felix and bird run separately in one container">
+<Shot src="/img/49/s2.webp" w={1720} h={885} phone={{ src: '/img/49/s2-phone.webp', w: 1170, h: 1842 }} name="s2" alt="jd-k-worker runs calico component felix, confd, node, and bird. The route table has two Pod /32 routes with metric 1024 and the /26 ranges of other nodes on tunl0 with proto 80. The rule table has one line per cali device and a DROP at the end" />
+</Lab>
+
+| Name | What it does |
+| --- | --- |
+| Datastore | Holds Pods and settings. Here, the Kubernetes API |
+| CNI plugin | [Runs once](/en/46) per Pod to create its device and route |
+| Felix | Watches the datastore and syncs routes and rules in the kernel |
+| BIRD | Tells other nodes about routes over BGP, a protocol routers use to share them. confd writes its config |
+| Typha | On large clusters, fans datastore updates out to Felix |
+
+The `calico.yaml` I used runs without Typha. `rules` in the screenshot prints matched packets, next stop, and outgoing device for each rule covered below.
+
+None of these programs carries packets. The kernel does. A Pod's device [isn't plugged into a bridge](/en/41), so the node [looks at its route table](/en/45) and forwards the packet. Each node works as a router, and Felix writes its configuration.
+
+Felix also wrote the `tunl0` routes to other nodes. `tunl0` puts a Pod's packet inside a packet between nodes, a method called IPIP. Felix writes these routes by default since v3.33. Before that, BIRD did.
+
+## A Pod needs a device, a route, and a rule
+
+<Figure caption="The CNI plugin creates the device and the /32 first, and only Felix reaches the rule">
+<svg width="640" height="316" style="height:316px" role="img" aria-label="The CNI plugin creates the cali device and the /32 route. Felix writes the /32 route and the cali-to-wl-dispatch rule. Only Felix reaches the rule" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+  <defs><marker id="m49b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#86868B"/></marker></defs>
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Rules come only from Felix</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">What node 1 holds for Pod b</text>
+<text x="46%" y="74" fill="#A1A1A6" font-size="13">Device</text>
+<rect x="46%" y="82" width="54%" height="50" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="73.0%" y="102.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">califf6fc…</text><text x="73.0%" y="122.0" text-anchor="middle" fill="#A1A1A6" font-size="13">far end of Pod eth0</text>
+<text x="46%" y="162" fill="#A1A1A6" font-size="13">Route</text>
+<rect x="46%" y="170" width="54%" height="50" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="73.0%" y="190.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.194/32</text><text x="73.0%" y="210.0" text-anchor="middle" fill="#A1A1A6" font-size="13">this IP, that device</text>
+<text x="46%" y="250" fill="#30D158" font-size="13" font-weight="700">Rule</text>
+<rect x="46%" y="258" width="54%" height="50" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="73.0%" y="278.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali-to-wl-dispatch</text><text x="73.0%" y="298.0" text-anchor="middle" fill="#A1A1A6" font-size="13">check on the way in</text>
+<rect x="0%" y="98" width="27%" height="60" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="13.5%" y="123.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">CNI plugin</text><text x="13.5%" y="143.0" text-anchor="middle" fill="#A1A1A6" font-size="13">once per Pod</text>
+<rect x="0%" y="222" width="27%" height="60" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="13.5%" y="247.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text><text x="13.5%" y="267.0" text-anchor="middle" fill="#A1A1A6" font-size="13">always on</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="27.5%" y1="118" x2="45.5%" y2="107" stroke="#86868B" stroke-width="1.4" marker-end="url(#m49b)"/></g>
+  <g class="fx-in" style="--d:0.55s"><line x1="27.5%" y1="138" x2="45.5%" y2="192" stroke="#86868B" stroke-width="1.4" marker-end="url(#m49b)"/></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="27.5%" y1="242" x2="45.5%" y2="200" stroke="#86868B" stroke-width="1.4" marker-end="url(#m49b)"/></g>
+  <g class="fx-in" style="--d:1.25s"><line x1="27.5%" y1="262" x2="45.5%" y2="283" stroke="#86868B" stroke-width="1.4" marker-end="url(#m49b)"/></g>
+</svg>
+</Figure>
+
+To deliver a packet to Pod `b`, the kernel on node 1 needs three things: the `cali` device that leads to the Pod, a `/32` route that sends traffic for the IP of `b` to that device, and a rule that decides whether packets may leave through it.
+
+Both programs write the `/32`. The CNI plugin adds it while creating the Pod, and later Felix (v3.32 and up) replaces it with one that has `metric 1024`, a route's priority value. On those versions, a `/32` with no `metric`, like the one for `e` in the first screenshot, is one Felix hasn't touched yet.
+
+Only Felix writes the rule. `cali-to-wl-dispatch` is an iptables chain that sorts packets entering Pods by device (`wl` stands for workload). It has one line per device, which hands packets to a `cali-tw-` chain with that Pod's policies. With several devices, similar names may be grouped into subchains such as `cali-to-wl-dispatch-a`. The last line drops packets headed for any device not listed.
+
+<Quiz id="pieces" variants={[{"q":"The CNI plugin works, but Felix has not started yet on that node. What will a Pod created now be missing?","a":"The rule for packets entering the Pod","no":["The cali device of the Pod on the node","The /32 route to the IP of the Pod"],"why":"The CNI plugin adds the device and the route while creating the Pod. The rule appears only once Felix runs.","at":"Only Felix writes the rule"},{"q":"A node running Calico v3.33 has /32 routes for two Pods. One has metric 1024 and the other has no metric. Who wrote the one without a metric?","a":"The CNI plugin","no":["Felix","The kubelet on the node"],"why":"Since v3.32, Felix writes the same route again with metric 1024. Without it, the route is still the one the CNI plugin added.","at":"touched yet"},{"q":"What takes a packet headed for a Pod and hands it to the device of that Pod?","a":"The kernel on the node","no":["Felix on the node","The BIRD daemon on the node"],"why":"Felix only writes the routes and rules the kernel looks at. That is why packets keep using written routes even while Felix is away.","at":"None of these programs carries packets"}]} />
+
+## Without the /32, the node drops the packet
+
+<Figure caption="With the /32 gone, the packet falls to the /26 blackhole route below it">
+<svg width="640" height="396" style="height:396px" role="img" aria-label="With the /32, the packet leaves by the cali device and reaches b. Without it, the packet matches the blackhole /26 on the same node and is dropped before the default route" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Lose one line and the node drops it</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The route a packet to b matches</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">With the /32</text>
+<rect x="0%" y="86" width="76%" height="128" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<rect x="2%" y="96" width="72%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="4%" y="117" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.194/32</text>
+<text x="72%" y="117" text-anchor="end" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali…</text>
+<rect x="2%" y="134" width="72%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="155" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.192/26</text>
+<text x="72%" y="155" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">blackhole</text>
+<rect x="2%" y="172" width="72%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="193" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default</text>
+<text x="72%" y="193" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="74%" y1="112" x2="85%" y2="112" stroke="#30D158" stroke-width="1.4"/><svg x="85%" y="112" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg><rect x="86%" y="92" width="14%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="93.0%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">b</text></g>
+<text x="0%" y="252" fill="#F5F5F7" font-size="13.5" font-weight="700">After deleting the /32</text>
+<rect x="0%" y="264" width="76%" height="128" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<rect x="2%" y="274" width="72%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="4%" y="295" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.194/32</text>
+<text x="72%" y="295" text-anchor="end" fill="#86868B" font-size="13">none</text>
+<rect x="2%" y="312" width="72%" height="32" rx="6" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/>
+<text x="4%" y="333" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.192/26</text>
+<text x="72%" y="333" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">blackhole</text>
+<rect x="2%" y="350" width="72%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="371" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default</text>
+<text x="72%" y="371" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="74%" y1="328" x2="83%" y2="328" stroke="#FF8A80" stroke-width="1.4"/><svg x="83%" y="328" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FF8A80"/></svg><text x="89%" y="335" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="89%" y="362" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">dropped</text>
+</svg>
+</Figure>
+
+I deleted only the `/32` of `b`. `ip route show match` lists every route that fits an address. The kernel picks the narrowest.
+
+<Lab title="The Pod stays 1/1, and requests from a get no reply">
+<Shot src="/img/49/s3.webp" w={1720} h={709} phone={{ src: '/img/49/s3-phone.webp', w: 1170, h: 1182 }} name="s3" alt="Three routes match the IP of b: default, a blackhole /26, and the /32 on a cali device. After the /32 is deleted, only default and the blackhole remain. Pod b is 1/1 Running, and a gets no reply from b" />
+</Lab>
+
+`blackhole` means drop. This `/26` is the block of Pod IPs assigned to node 1, so packets for its unused addresses are dropped here. Once the `/32` was gone, the healthy Pod `b` looked like an unused address too.
+
+`kubectl get pod` showed nothing wrong. This Pod has no probes, so `1/1` only means its container is running, not that the node has a route to it.
+
+## A deleted route returns at the next check
+
+<Figure caption="The time without it varies, but the returns are a little over 90 seconds apart">
+<svg width="640" height="250" style="height:250px" role="img" aria-label="The /32 was deleted five times. The time without it varies, but the moments it came back sit a little over 90 seconds apart" data-shape="bar length = time missing" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">It comes back at the next check</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Red bars show how long the /32 was missing</text>
+<text x="0%" y="72" fill="#30D158" font-size="13.5" font-weight="700">Green line: Felix checks the routes</text>
+<rect x="0%" y="118" width="100%" height="46" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.30s"><rect x="7.142857142857142%" y="118" width="10.735294117647058%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="16.6781512605042%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">51 s</text>
+  <line x1="17.8781512605042%" y1="84" x2="17.8781512605042%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <g class="fx-in" style="--d:0.65s"><rect x="35.77731092436975%" y="118" width="1.617647058823529%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="36.19495798319328%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">8 s</text>
+  <line x1="37.39495798319328%" y1="84" x2="37.39495798319328%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="18.4781512605042%" y1="194" x2="36.79495798319328%" y2="194" stroke="#86868B" stroke-width="1.4"/>
+<text x="27.636554621848738%" y="214" text-anchor="middle" fill="#A1A1A6" font-size="13">93 s</text>
+  <g class="fx-in" style="--d:1.00s"><rect x="40.42016806722689%" y="118" width="17.563025210084042%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="56.78319327731093%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">84 s</text>
+  <line x1="57.98319327731093%" y1="84" x2="57.98319327731093%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="37.99495798319328%" y1="194" x2="57.38319327731093%" y2="194" stroke="#86868B" stroke-width="1.4"/>
+<text x="47.689075630252105%" y="214" text-anchor="middle" fill="#A1A1A6" font-size="13">98 s</text>
+  <g class="fx-in" style="--d:1.35s"><rect x="68.4453781512605%" y="118" width="9.495798319327733%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="76.74117647058823%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">45 s</text>
+  <line x1="77.94117647058823%" y1="84" x2="77.94117647058823%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="58.58319327731093%" y1="194" x2="77.34117647058824%" y2="194" stroke="#86868B" stroke-width="1.4"/>
+<text x="67.96218487394958%" y="214" text-anchor="middle" fill="#A1A1A6" font-size="13">95 s</text>
+  <g class="fx-in" style="--d:1.70s"><rect x="92.64705882352942%" y="118" width="6.092436974789905%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="97.53949579831932%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">29 s</text>
+  <line x1="98.73949579831933%" y1="84" x2="98.73949579831933%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="78.54117647058823%" y1="194" x2="98.13949579831933%" y2="194" stroke="#86868B" stroke-width="1.4"/>
+<text x="88.34033613445378%" y="214" text-anchor="middle" fill="#A1A1A6" font-size="13">99 s</text>
+<text x="0%" y="240" fill="#A1A1A6" font-size="13">Time between checks</text>
+</svg>
+</Figure>
+
+The deleted `/32` came back on its own. I deleted it five times, waiting a different time before each deletion.
+
+<Lab title="The waits vary, but the returns are evenly spaced">
+<Shot src="/img/49/s4.webp" w={1720} h={327} phone={{ src: '/img/49/s4-phone.webp', w: 1170, h: 462 }} name="s4" alt="Output of five deletions of the /32 with the time it came back and how long it took" />
+</Lab>
+
+It took anywhere from 8 to 84 seconds, but the returns are evenly spaced, 93 to 99 seconds apart. Felix didn't react to the deletion itself. Every 90 seconds (the default `routeRefreshInterval`, plus up to 10% of random delay) it reads all the routes in the kernel, compares them with the list it expects, and adds what is missing.
+
+### Rules come back with the next write
+
+<Figure caption="While updating the rules for a new Pod, Felix also restored the deleted rule of b">
+<svg width="640" height="232" style="height:232px" role="img" aria-label="After the rule and the /32 were deleted together and a new Pod started, the rule came back at once and the /32 came back at the next route check" data-shape="bar length = time missing" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">A new Pod brought the rule back first</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Rule and /32 of b both deleted at 0 s</text>
+<text x="0%" y="116" fill="#F5F5F7" font-size="13.5" font-weight="700">Rule</text>
+<rect x="18%" y="92" width="82%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.30s"><rect x="18.0%" y="92" width="1.1999999999999993%" height="38" rx="3" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/></g>
+<text x="20.709342560553633%" y="116" fill="#30D158" font-size="13" font-weight="700">back in 0.5 s</text>
+<text x="0%" y="176" fill="#F5F5F7" font-size="13.5" font-weight="700">/32</text>
+<rect x="18%" y="152" width="82%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.80s"><rect x="18.0%" y="152" width="70.65051903114187%" height="38" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="53.325259515570934%" y="176" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">missing for 50 s</text>
+  <line x1="18%" y1="78" x2="18%" y2="206" stroke="#FFB340" stroke-width="1.4"/>
+<text x="18%" y="72" fill="#FFB340" font-size="13" font-weight="700">new Pod x starts</text>
+  <line x1="88.65051903114187%" y1="146" x2="88.65051903114187%" y2="206" stroke="#30D158" stroke-width="1.4"/>
+<text x="88.65051903114187%" y="224" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">route check</text>
+<text x="18%" y="224" fill="#86868B" font-size="13">0 s</text>
+</svg>
+</Figure>
+
+Next I deleted both the rule and the `/32` of `b`, then started a Pod on that node.
+
+<Lab title="The rule came back at once, the route at the next check">
+<Shot src="/img/49/s5.webp" w={1720} h={241} phone={{ src: '/img/49/s5-phone.webp', w: 1170, h: 342 }} name="s5" alt="After the rule and the route are deleted together, the rule is back within a second and the route is back at the next route check" />
+</Lab>
+
+Before changing a rule table, Felix rereads the whole table. That's how the missing rule of `b` came back. With nothing to change, it rereads every 3 minutes (`iptablesRefreshInterval`), and after a write it checks again at the 5, 10, and 20 second marks, doubling each time. On two quiet nodes, a deleted rule took 89 and 119 seconds to return, but only 4 on both when deleted again right after.
+
+### Felix goes by the device and the tag
+
+<Figure caption="Felix treats routes on cali devices and routes tagged proto 80 as its own">
+<svg width="640" height="316" style="height:316px" role="img" aria-label="The route added on the cali device and the one added on eth0 with proto 80 were removed. The plain route on eth0 stayed" data-shape="enclosing box = outgoing device" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Unknown routes on cali get removed</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Three routes added by hand on node 2</text>
+<rect x="0%" y="58" width="100%" height="118" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">calidbc51…</text>
+<text x="97%" y="80" text-anchor="end" fill="#86868B" font-size="13">routes out this device</text>
+<rect x="2.5%" y="92" width="95.0%" height="34" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="5%" y="114" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.74.1</text>
+<text x="43%" y="114" fill="#A1A1A6" font-size="13">by Felix</text>
+  <g class="fx-in" style="--d:0.34s"><text x="95%" y="114" text-anchor="end" fill="#A1A1A6" font-size="13" font-weight="700">kept</text></g>
+<rect x="2.5%" y="132" width="95.0%" height="34" rx="6" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="5%" y="154" fill="#FF8A80" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.7</text>
+<text x="43%" y="154" fill="#A1A1A6" font-size="13">by hand</text>
+  <g class="fx-in" style="--d:0.65s"><text x="95%" y="154" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">removed</text></g>
+<rect x="0%" y="190" width="100%" height="118" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="212" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+<text x="97%" y="212" text-anchor="end" fill="#86868B" font-size="13">routes out this device</text>
+<rect x="2.5%" y="224" width="95.0%" height="34" rx="6" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="5%" y="246" fill="#FF8A80" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.8</text>
+<text x="43%" y="246" fill="#A1A1A6" font-size="13">by hand, proto 80</text>
+  <g class="fx-in" style="--d:0.68s"><text x="95%" y="246" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">removed</text></g>
+<rect x="2.5%" y="264" width="95.0%" height="34" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="5%" y="286" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.9</text>
+<text x="43%" y="286" fill="#A1A1A6" font-size="13">by hand</text>
+  <g class="fx-in" style="--d:0.98s"><text x="95%" y="286" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">kept</text></g>
+</svg>
+</Figure>
+
+The same check also removes routes that shouldn't be there. To see how Felix tells which routes are Calico's, I added three by hand on node 2. `proto` records who added a route, and 80 is Calico's number.
+
+<Lab title="Only the plain route on eth0 survived">
+<Shot src="/img/49/s6.webp" w={1720} h={370} phone={{ src: '/img/49/s6-phone.webp', w: 1170, h: 582 }} name="s6" alt="198.51.100.7 on the cali device and 198.51.100.8 on eth0 with proto 80 are removed at the same time. After 200 seconds only 198.51.100.9 on eth0 is left" />
+</Lab>
+
+The `/32` routes of Pods don't carry 80 (they show `proto boot` in the earlier screenshot). Instead, a route on a `cali` device counts as Felix's own no matter who added it (the default for `removeExternalRoutes`). If the device is less than 10 seconds old, though, Felix leaves unknown routes on it alone. Right after the CNI plugin adds a `/32`, Felix may not have heard about the Pod yet.
+
+<Quiz id="tick" variants={[{"q":"Felix just checked the routes. Ten seconds later the /32 of a Pod is deleted, and nothing else changes on the node. How long is the Pod unreachable?","a":"80 to 90 seconds","no":["5 to 10 seconds","170 to 180 seconds"],"why":"The next check comes 90 to 99 seconds after the last one. Ten seconds have passed, so about 80 to 90 remain.","at":"compares them with the list it expects"},{"q":"The rule and the /32 of Pod b were deleted together. When a new Pod started on the node, only the rule of b came back at once. Why did the rule come first?","a":"Felix rereads the table before writing to it","no":["Felix notices the moment a rule is deleted","The CNI plugin adds the rules again as well"],"why":"Felix read the table to add rules for the new Pod and found the missing line. The regular interval for rules is 3 minutes, longer than for routes.","at":"Felix rereads the whole table"},{"q":"In Figure 6, only one of the two routes added on eth0 was removed. What set them apart?","a":"The proto number on the route","no":["The order they were added in","The destination range they point to"],"why":"Both use the same device and the same IP range. Calico uses proto 80, so Felix took that route as its own and removed it.","at":"records who added a route"}]} />
+
+## When Felix freezes, new writes wait
+
+<Figure caption="Work done by the CNI plugin goes through, and rules stop at Felix">
+<svg width="640" height="386" style="height:386px" role="img" aria-label="While Felix is frozen, new Pod e gets a device and a /32 from the CNI plugin but no rule, so it is unreachable. Deleted Pod d loses its device and /32, and its rule stays. The policy that blocks c never reaches the kernel, so c stays reachable" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The new Pod has a path but no rule</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Three changes made while Felix is frozen</text>
+<rect x="43%" y="62" width="14%" height="316" rx="6" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/>
+<text x="50%" y="82" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Felix</text>
+<text x="50%" y="100" text-anchor="middle" fill="#FFB340" font-size="13">frozen</text>
+<text x="0%" y="104" fill="#F5F5F7" font-size="13.5" font-weight="700">Create e</text>
+<text x="0%" y="124" fill="#A1A1A6" font-size="13">new Pod</text>
+  <g class="fx-in" style="--d:0.20s"><text x="24%" y="116" fill="#A1A1A6" font-size="13">CNI</text>  <line x1="33%" y1="112" x2="43%" y2="112" stroke="#F5F5F7" stroke-width="1.4"/><line x1="57%" y1="112" x2="64%" y2="112" stroke="#F5F5F7" stroke-width="1.4"/><svg x="64%" y="112" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#F5F5F7"/></svg>  <line x1="43%" y1="112" x2="57%" y2="112" stroke="#F5F5F7" stroke-width="1.4" stroke-dasharray="4 3"/></g>
+<text x="66%" y="117" fill="#F5F5F7" font-size="13">device, /32 added</text>
+  <g class="fx-in" style="--d:0.50s"><text x="24%" y="157" fill="#FFB340" font-size="13">Rule</text>  <line x1="33%" y1="152" x2="39%" y2="152" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="158" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+<text x="66%" y="157" fill="#FF8A80" font-size="13" font-weight="700">no rule</text>
+<text x="66%" y="177" fill="#FF8A80" font-size="13" font-weight="700">e unreachable</text>
+  <line x1="0%" y1="190" x2="42%" y2="190" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+  <line x1="58%" y1="190" x2="100%" y2="190" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="214" fill="#F5F5F7" font-size="13.5" font-weight="700">Delete d</text>
+<text x="0%" y="234" fill="#A1A1A6" font-size="13">old Pod</text>
+  <g class="fx-in" style="--d:0.70s"><text x="24%" y="226" fill="#A1A1A6" font-size="13">CNI</text>  <line x1="33%" y1="222" x2="43%" y2="222" stroke="#F5F5F7" stroke-width="1.4"/><line x1="57%" y1="222" x2="64%" y2="222" stroke="#F5F5F7" stroke-width="1.4"/><svg x="64%" y="222" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#F5F5F7"/></svg>  <line x1="43%" y1="222" x2="57%" y2="222" stroke="#F5F5F7" stroke-width="1.4" stroke-dasharray="4 3"/></g>
+<text x="66%" y="227" fill="#F5F5F7" font-size="13">device, /32 gone</text>
+  <g class="fx-in" style="--d:1.00s"><text x="24%" y="267" fill="#FFB340" font-size="13">Rule</text>  <line x1="33%" y1="262" x2="39%" y2="262" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="268" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+<text x="66%" y="267" fill="#F5F5F7" font-size="13">rule stays</text>
+<text x="66%" y="287" fill="#A1A1A6" font-size="13">points nowhere</text>
+  <line x1="0%" y1="300" x2="42%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+  <line x1="58%" y1="300" x2="100%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="324" fill="#F5F5F7" font-size="13.5" font-weight="700">Policy</text>
+<text x="0%" y="344" fill="#A1A1A6" font-size="13">block c</text>
+  <g class="fx-in" style="--d:1.50s"><text x="24%" y="339" fill="#FFB340" font-size="13">Rule</text>  <line x1="33%" y1="334" x2="39%" y2="334" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="340" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+<text x="66%" y="339" fill="#F5F5F7" font-size="13">rules unchanged</text>
+<text x="66%" y="359" fill="#A1A1A6" font-size="13">c still reachable</text>
+</svg>
+</Figure>
+
+Back to `e` from the first screenshot. I froze only Felix on node 2 with `SIGSTOP`, a signal that pauses a process without ending it. Then I created new Pod `e`, deleted existing Pod `d`, and added a policy that blocks connections into `c`.
+
+<Lab title="The device of e isn't listed, so its packets hit the last DROP">
+<Shot src="/img/49/s7.webp" w={1720} h={1018} phone={{ src: '/img/49/s7-phone.webp', w: 1170, h: 1422 }} name="s7" alt="While Felix is frozen, a to c returns 200. New Pod e is 1/1 Running with a /32 but gets no reply, its device is missing from the rule table, and the DROP counter went up. d has 0 routes and 1 rule. After the policy is created, a to c still returns 200. Once Felix resumes, e returns 200, c gives no reply, and d has 0 rules" />
+</Lab>
+
+`e` had its device and its `/32`. All that was missing was one rule. Packets from `a` were about to leave through the device of `e` when they hit the `DROP` line, and its count went from 0 to 2.
+
+Everything `c` needed was already in the kernel, so it kept working. The device of `d` disappeared and took the `/32` with it, and only the rule stayed. The policy never reached the kernel, so it didn't block connections to `c`. Two seconds after Felix resumed, all three were in sync.
+
+Traffic keeps flowing, but so do the connections you asked to block, and deleted routes don't come back.
+
+### READY changes late
+
+<Figure caption="New Pods are already blocked while READY still says 1/1">
+<svg width="640" height="292" style="height:292px" role="img" aria-label="New Pods are blocked from the moment Felix freezes, but READY stays 1/1 for over 30 seconds before it turns 0/1. A little over a minute in, the container restarts. Requests from a to c work throughout" data-shape="bar length = time in that state" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">READY stays 1/1 for over 30 seconds</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Felix frozen at 0 s and left alone</text>
+<text x="0%" y="84" fill="#F5F5F7" font-size="13.5" font-weight="700">Felix</text>
+  <g class="fx-in" style="--d:0.20s"><rect x="24.0%" y="62" width="59.70744010088272%" height="34" rx="4" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="53.85372005044136%" y="84" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">frozen</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="83.70744010088272%" y="62" width="16.29255989911728%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="91.85372005044135%" y="84" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">runs</text></g>
+<text x="0%" y="134" fill="#F5F5F7" font-size="13.5" font-weight="700">READY</text>
+  <g class="fx-in" style="--d:0.50s"><rect x="24.0%" y="112" width="36.13114754098361%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="42.06557377049181%" y="134" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">1/1</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="60.13114754098361%" y="112" width="32.20176544766708%" height="34" rx="4" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="76.23203026481715%" y="134" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">0/1</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="92.33291298865069%" y="112" width="7.6670870113493095%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="96.16645649432535%" y="134" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">1/1</text></g>
+<text x="0%" y="184" fill="#F5F5F7" font-size="13.5" font-weight="700">to old Pod</text>
+  <g class="fx-in" style="--d:0.80s"><rect x="24.0%" y="162" width="76.0%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="62.0%" y="184" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">works throughout</text></g>
+<text x="0%" y="234" fill="#F5F5F7" font-size="13.5" font-weight="700">to new Pod</text>
+  <g class="fx-in" style="--d:1.10s"><rect x="24.0%" y="212" width="59.70744010088272%" height="34" rx="4" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="53.85372005044136%" y="234" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">blocked</text></g>
+  <g class="fx-in" style="--d:1.10s"><rect x="83.70744010088272%" y="212" width="16.29255989911728%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="91.85372005044135%" y="234" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">works</text></g>
+  <line x1="24.0%" y1="258" x2="24.0%" y2="268" stroke="#86868B" stroke-width="1.4"/>
+<text x="24.0%" y="284" text-anchor="start" fill="#A1A1A6" font-size="13">0 s</text>
+  <line x1="60.13114754098361%" y1="258" x2="60.13114754098361%" y2="268" stroke="#86868B" stroke-width="1.4"/>
+<text x="60.13114754098361%" y="284" text-anchor="middle" fill="#A1A1A6" font-size="13">38 s</text>
+  <line x1="83.70744010088272%" y1="258" x2="83.70744010088272%" y2="268" stroke="#86868B" stroke-width="1.4"/>
+<text x="83.70744010088272%" y="284" text-anchor="end" fill="#A1A1A6" font-size="13">62 s</text>
+  <line x1="92.33291298865069%" y1="258" x2="92.33291298865069%" y2="268" stroke="#86868B" stroke-width="1.4"/>
+<text x="92.33291298865069%" y="284" text-anchor="start" fill="#A1A1A6" font-size="13">71 s</text>
+</svg>
+</Figure>
+
+I froze Felix again, started a new Pod, and kept checking `calico-node` and both Pods.
+
+<Lab title="The new Pod is blocked while READY says 1/1">
+<Shot src="/img/49/s8.webp" w={1720} h={327} phone={{ src: '/img/49/s8-phone.webp', w: 1170, h: 702 }} name="s8" alt="After Felix freezes, new Pod e gives no reply even while ready=1/1. READY turns 0/1, and after restarts=1, e returns HTTP 200 and READY is 1/1 again. c returns HTTP 200 throughout" />
+</Lab>
+
+Kubernetes checks on Felix every 10 seconds. Three failed readiness checks turn READY to `0/1`, and six failed liveness checks restart the container. A check with no answer fails after 10 seconds, so it took close to 40 seconds to reach `0/1`. The previous experiment ended sooner, which is why it shows `ready=1/1 restarts=0` at both ends. All 225 new connections from `a` to `c` got a reply, even during the restart.
+
+<Quiz id="frozen" variants={[{"q":"Felix is frozen on the node that runs Pod c. You create a policy that blocks connections into c and open a new connection right away. What happens?","a":"It connects as before","no":["The policy blocks it","It is blocked after 30 s"],"why":"The policy exists only in the Kubernetes API, and the rules in the kernel have not changed. They do not change when READY turns 0/1 either.","at":"never reached the kernel"},{"q":"On node 2, Felix is frozen and the CNI plugin works. Where were the packets from a on node 1 to new Pod e on node 2 stopped?","a":"The rule table on node 2","no":["The route table on node 2","The route table on node 1"],"why":"The CNI plugin had already added the /32 for e. Its device was not in the rule table, so the last line caught the packets.","at":"All that was missing was one rule"},{"q":"A new Pod has been unreachable for 10 seconds, and calico-node on that node says 1/1. How should you read that 1/1?","a":"Felix may be frozen and still show 1/1","no":["A frozen Felix would show 0/1 by now","It means the rules were checked as well"],"why":"The check runs every 10 seconds and must fail three times. In this lab READY stayed 1/1 for over 30 seconds.","at":"Three failed readiness checks"}]} />
+
+## Felix follows the datastore even when it's wrong
+
+<Figure caption="When podIP changed, Felix moved the /32 to the wrong address">
+<svg width="640" height="440" style="height:440px" role="img" aria-label="After podIP in the Pod object was set to a wrong value, Felix wrote a /32 for that value and removed the /32 of the real IP. eth0 in the Pod did not change, but packets from a no longer arrive" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Felix copies a wrong value as is</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Only podIP and podIPs of Pod c were changed</text>
+<rect x="0%" y="56" width="100%" height="50" rx="10" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="4%" y="86" fill="#F5F5F7" font-size="13.5" font-weight="700">Pod object of c</text>
+<text x="96%" y="86" text-anchor="end" fill="#FFB340" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">podIP: 10.42.74.60</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="74%" y1="106" x2="74%" y2="138" stroke="#FFB340" stroke-width="2.2"/><svg x="74%" y="137" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg></g>
+<rect x="52%" y="146" width="44%" height="36" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="74.0%" y="169.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text>
+  <g class="fx-in" style="--d:0.60s"><line x1="74%" y1="182" x2="74%" y2="214" stroke="#FFB340" stroke-width="2.2"/><svg x="74%" y="213" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg></g>
+<text x="70%" y="206" text-anchor="end" fill="#FFB340" font-size="13">as is</text>
+<rect x="0%" y="222" width="100%" height="116" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="244" fill="#F5F5F7" font-size="13.5" font-weight="700">Kernel on node 2</text>
+<rect x="3%" y="254" width="94%" height="34" rx="6" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/>
+<text x="6%" y="276" fill="#FFB340" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.74.60</text>
+<text x="94%" y="276" text-anchor="end" fill="#FFB340" font-size="13">added, to c’s device</text>
+<rect x="3%" y="296" width="94%" height="34" rx="6" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="6%" y="318" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.74.1</text>
+<text x="94%" y="318" text-anchor="end" fill="#FF8A80" font-size="13">removed by Felix</text>
+  <g class="fx-in" style="--d:1.00s"><line x1="22%" y1="338" x2="22%" y2="352" stroke="#FF8A80" stroke-width="1.4" stroke-dasharray="4 3"/><text x="22%" y="372" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="27%" y="371" fill="#FF8A80" font-size="13">packets from a</text>
+<rect x="0%" y="388" width="100%" height="46" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="416.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">eth0 of Pod c still has 10.42.74.1</text>
+</svg>
+</Figure>
+
+The `/32` can be wrong even while Felix is healthy. I left Pod `c` alone and changed only its IP in the Kubernetes API (`podIP` and `podIPs`) to an unused address. The kubelet would soon put the right value back, so I froze it too.
+
+<Lab title="The /32 added by hand worked until Felix removed it">
+<Shot src="/img/49/s9.webp" w={1720} h={586} phone={{ src: '/img/49/s9-phone.webp', w: 1170, h: 822 }} name="s9" alt="After podIP changes, the route on the device of c points to the wrong IP and requests to the real IP get no reply. Adding the /32 of the real IP by hand brings HTTP 200, but it is removed a little later and there is no reply again. When podIP is restored, so is the route" />
+</Lab>
+
+Felix didn't check `podIP` against `eth0` in the Pod. It wrote a `/32` for the new value and removed the real one. The one I added by hand worked right away, but the next check removed it as an unknown route.
+
+So if a `/32` you added by hand disappears again within a minute and a half, look at what Felix is reading, not at who deletes it.
+
+### A stale copy in Typha does the same
+
+<Figure caption="As the issue describes it: working from a copy without the new Pod, Felix removed its /32">
+<svg width="640" height="274" style="height:274px" role="img" aria-label="The API server has the new Pod, but the copy in Typha is stale and does not. Felix works from that copy, treats the /32 of the new Pod as an unknown route, and removes it. The cali device stays" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">A stale copy removed a good route</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Issue #5173, Calico v3.21.1</text>
+<rect x="0%" y="60" width="29%" height="74" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="14.5%" y="92.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">API server</text><text x="14.5%" y="112.0" text-anchor="middle" fill="#A1A1A6" font-size="13">has new Pod</text>
+<rect x="35.5%" y="60" width="29.0%" height="74" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="50.0%" y="92.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Typha</text><text x="50.0%" y="112.0" text-anchor="middle" fill="#FFB340" font-size="13">missing it</text>
+  <g class="fx-in" style="--d:0.60s"><line x1="29.5%" y1="97" x2="35.2%" y2="97" stroke="#A1A1A6" stroke-width="1.4"/><svg x="35.2%" y="97" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg></g>
+<rect x="71%" y="60" width="29%" height="74" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="85.5%" y="92.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text><text x="85.5%" y="112.0" text-anchor="middle" fill="#A1A1A6" font-size="13">missing it</text>
+  <g class="fx-in" style="--d:1.00s"><line x1="65.0%" y1="97" x2="70.7%" y2="97" stroke="#FFB340" stroke-width="1.4"/><svg x="70.7%" y="97" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FFB340"/></svg></g>
+  <g class="fx-in" style="--d:1.10s"><line x1="85.5%" y1="134" x2="85.5%" y2="178" stroke="#FFB340" stroke-width="2.2"/><svg x="85.5%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg><text x="83%" y="164" text-anchor="end" fill="#FFB340" font-size="13">unknown, so remove</text></g>
+<rect x="0%" y="186" width="100%" height="82" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="208" fill="#F5F5F7" font-size="13.5" font-weight="700">Kernel on that node</text>
+<rect x="3%" y="218" width="45%" height="38" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="25.5%" y="242.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali device</text>
+<rect x="52%" y="218" width="45%" height="38" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="74.5%" y="242" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">/32</text>
+</svg>
+</Figure>
+
+[Issue #5173](https://github.com/projectcalico/calico/issues/5173) for Calico v3.21.1 reports that the `cali` device was there but the Pod's `/32` had been removed. On an affected node, it hit every new Pod and some existing ones. Those nodes were all connected to one Typha, which was serving stale data. The Felix log in the issue calls it an `unexpected route`, holds off at first, and removes it 14 seconds after the device came up. Restarting that Typha cleared the problem. The bug came in with v3.21.0 and was fixed in v3.21.3. I didn't reproduce it, but it's the behavior my experiment shows: given wrong input, Felix syncs to it.
+
+<Quiz id="wrong" variants={[{"q":"You add a missing /32 by hand. It works, then disappears again about a minute later. Felix is running fine. What do you check first?","a":"podIP in the Pod object","no":["The cali device on the node","The iptables rules on the node"],"why":"It worked by hand, so the device and the rules are fine. If Felix removed the route, the data it reads does not have that IP.","at":"look at what Felix is reading"},{"q":"After the podIP of Pod c was set to a wrong value, requests to its real IP failed. What had changed?","a":"The routes on the node","no":["The eth0 address in the Pod","The cali device of the Pod"],"why":"Felix wrote a route for the wrong IP and removed the one for the real IP. The address and the device of the Pod stayed the same.","at":"for the new value and removed the real one"},{"q":"In issue #5173, the /32 of a new Pod was removed. Why did Felix see it as an unknown route?","a":"Typha’s data did not include the new Pod","no":["The API server did not have the new Pod","The node did not have the new Pod’s device"],"why":"All affected nodes were connected to one Typha that served stale data. The issue says the device was still there.","at":"was serving stale data"}]} />
+
+## In Canal, flanneld takes the routes to other nodes
+
+<Figure caption="Felix still handles Pod /32 routes and rules, and flanneld writes only the range routes">
+<svg width="640" height="302" style="height:302px" role="img" aria-label="With Calico alone, Felix writes the rules, the /32 routes, and the range routes to other nodes. With Canal, Felix writes the rules and the /32 routes, and flanneld writes the range routes" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Canal hands one route to flanneld</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Who writes each piece of the node’s kernel</text>
+<text x="11.5%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Calico only</text>
+<text x="50%" y="74" text-anchor="middle" fill="#A1A1A6" font-size="13.5">Kernel</text>
+<text x="88.5%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Canal</text>
+<rect x="32%" y="98" width="36%" height="52" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="119.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Rules</text><text x="50.0%" y="139.0" text-anchor="middle" fill="#A1A1A6" font-size="13">into the Pod</text>
+<rect x="32%" y="170" width="36%" height="52" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="191.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">/32</text><text x="50.0%" y="211.0" text-anchor="middle" fill="#A1A1A6" font-size="13">local Pods</text>
+<rect x="32%" y="242" width="36%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="50.0%" y="263.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Range route</text><text x="50.0%" y="283.0" text-anchor="middle" fill="#A1A1A6" font-size="13">other nodes</text>
+<rect x="0%" y="98" width="23%" height="196" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="11.5%" y="201.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text>
+<rect x="77%" y="98" width="23%" height="124" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="88.5%" y="165.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text>
+<rect x="77%" y="242" width="23%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="88.5%" y="273.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">flanneld</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="23%" y1="124" x2="31.5%" y2="124" stroke="#30D158" stroke-width="1.4"/><svg x="31.5%" y="124" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="77%" y1="124" x2="68.8%" y2="124" stroke="#30D158" stroke-width="1.4"/><svg x="68.8%" y="124" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:0.40s"><line x1="23%" y1="196" x2="31.5%" y2="196" stroke="#30D158" stroke-width="1.4"/><svg x="31.5%" y="196" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="77%" y1="196" x2="68.8%" y2="196" stroke="#30D158" stroke-width="1.4"/><svg x="68.8%" y="196" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="23%" y1="268" x2="31.5%" y2="268" stroke="#30D158" stroke-width="1.4"/><svg x="31.5%" y="268" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:1.20s"><line x1="77%" y1="268" x2="68.8%" y2="268" stroke="#FFB340" stroke-width="1.4"/><svg x="68.8%" y="268" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#FFB340"/></svg></g>
+</svg>
+</Figure>
+
+Canal combines Calico and flannel. I installed it on the same setup.
+
+<Lab title="Other nodes go through flannel.1, and there is no blackhole route">
+<Shot src="/img/49/s10.webp" w={1720} h={733} phone={{ src: '/img/49/s10-phone.webp', w: 1170, h: 1512 }} name="s10" alt="With Canal, jd-k-worker runs felix and flanneld but no bird. The /24 ranges of other nodes go to flannel.1, and Pod /32 routes have metric 1024. After the /32 of b is deleted, ip route get picks the default route on eth0" />
+</Lab>
+
+[flanneld reads Node objects](/en/48) and writes the routes to other nodes. The Pod `/32` routes and the rules are still Felix's job. With Felix frozen, a new Pod was unreachable here too.
+
+A missing `/32` played out differently. With no `blackhole` route here, the kernel picked the default route for the IP of `b`. Packets go out through `eth0` instead of being dropped. The sender gets no reply either way.
+
+## What to check when a Running Pod is unreachable
+
+<Figure caption="Go from the top, and at the first missing piece look to its right">
+<svg width="640" height="402" style="height:402px" role="img" aria-label="On the node of the receiving Pod, start with the /32. If it is missing, check the device. No device points to the CNI plugin. A device with no /32 after 100 seconds points to podIP. If the /32 is there, check the rule. No rule points to Felix, and a rule points to policy and the app" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The missing piece tells you where to look</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">In order, on the receiving Pod’s node</text>
+<circle cx="3.5%" cy="89" r="10" fill="none" stroke="#30D158" stroke-width="1.4"/><text x="3.5%" y="93.5" text-anchor="middle" fill="#30D158" font-size="12.5" font-weight="700">1</text>
+<rect x="8%" y="62" width="38%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="27.0%" y="84.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Is there a /32?</text><text x="27.0%" y="104.0" text-anchor="middle" fill="#A1A1A6" font-size="13">route to that IP</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="46%" y1="89" x2="58%" y2="89" stroke="#FF8A80" stroke-width="1.4"/><svg x="58%" y="89" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FF8A80"/></svg><text x="52%" y="80" text-anchor="middle" fill="#FF8A80" font-size="13">no</text></g>
+<rect x="59%" y="62" width="41%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="79.5%" y="84.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Is there a device?</text><text x="79.5%" y="104.0" text-anchor="middle" fill="#A1A1A6" font-size="13">if not, CNI plugin</text>
+  <g class="fx-in" style="--d:0.40s"><line x1="79.5%" y1="116" x2="79.5%" y2="150" stroke="#F5F5F7" stroke-width="2"/><svg x="79.5%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="82%" y="141" fill="#A1A1A6" font-size="13">yes</text></g>
+<rect x="59%" y="158" width="41%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="79.5%" y="180.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">podIP of the Pod</text><text x="79.5%" y="200.0" text-anchor="middle" fill="#A1A1A6" font-size="13">no /32 after 100 s</text>
+  <g class="fx-in" style="--d:0.70s"><line x1="27%" y1="116" x2="27%" y2="246" stroke="#F5F5F7" stroke-width="2"/><svg x="27%" y="245" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="29.5%" y="188" fill="#A1A1A6" font-size="13">yes</text></g>
+<circle cx="3.5%" cy="281" r="10" fill="none" stroke="#30D158" stroke-width="1.4"/><text x="3.5%" y="285.5" text-anchor="middle" fill="#30D158" font-size="12.5" font-weight="700">2</text>
+<rect x="8%" y="254" width="38%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="27.0%" y="276.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Is there a rule?</text><text x="27.0%" y="296.0" text-anchor="middle" fill="#A1A1A6" font-size="13">that device's line</text>
+  <g class="fx-in" style="--d:1.00s"><line x1="46%" y1="281" x2="58%" y2="281" stroke="#FF8A80" stroke-width="1.4"/><svg x="58%" y="281" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FF8A80"/></svg><text x="52%" y="272" text-anchor="middle" fill="#FF8A80" font-size="13">no</text></g>
+<rect x="59%" y="254" width="41%" height="54" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="79.5%" y="276.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text><text x="79.5%" y="296.0" text-anchor="middle" fill="#A1A1A6" font-size="13">frozen or behind</text>
+  <g class="fx-in" style="--d:1.30s"><line x1="27%" y1="308" x2="27%" y2="342" stroke="#F5F5F7" stroke-width="2"/><svg x="27%" y="341" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="29.5%" y="333" fill="#A1A1A6" font-size="13">yes</text></g>
+<rect x="8%" y="350" width="38%" height="44" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="27.0%" y="377.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Policy, then app</text>
+</svg>
+</Figure>
+
+Skip Pods with `hostNetwork: true`, which never have a `cali` device or a `/32`. For the rest, start with the `/32` on the receiving node. A `/32` disappears along with its device, so if it's there, the device is too.
+
+| Check | Command |
+| --- | --- |
+| `/32` | `ip route show <IP>`, using the IP from `ip addr` in the Pod |
+| Device | Read `cat /sys/class/net/eth0/iflink` in the Pod, then find that number in `ip link` on the node |
+| Rule | `iptables-save \| grep -- '-o <cali device> '` |
+| `podIP` | Compare the IP in `kubectl get pod -o wide` with the one in the Pod |
+
+If the rule command prints nothing, check `nft list ruleset` first. Since v3.32, Felix defaults to nftables when kube-proxy uses it.
+
+If only the `/32` is missing, look again in 100 seconds. If it's back, something deleted it. If not, Felix is frozen or reading a wrong value. That value, the WorkloadEndpoint, is built from the Pod object when the datastore is the Kubernetes API, so check `podIP` first. If that's right and you run Typha, see if failing nodes share one.
+
+If only the rule is missing, Felix is behind or frozen, even if `calico-node` says `1/1`. The 40 seconds above were for a fully frozen process. If Felix answers health checks but can't do its work, `1/1` lasts longer. With stale data, it stays `1/1`.
+
+If only requests from other nodes fail, check the sending node for the `/26` route of the receiving node. If everything is there, look at the policies in the `cali-tw-` chain, then at the program in the Pod.
+
+## Commands used in the lab
+
+Run these as root on Linux with Docker, kind, kubectl, curl, and bc. Keep all the files in one folder. Pod IPs may change from cluster to cluster.
+
+```bash title="up.sh: cluster and three Pods"
+# Three nodes with only Calico v3.33.1, and three Pods
+set -e
+kind create cluster --name jd-k --config - <<'Y'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking: { disableDefaultCNI: true, podSubnet: 10.42.0.0/16 }
+nodes: [{ role: control-plane }, { role: worker }, { role: worker }]
+Y
+# Keep system Pods on the control plane. Lab Pods name their node directly, so they still start
+kubectl cordon jd-k-worker > /dev/null; kubectl cordon jd-k-worker2 > /dev/null
+curl -fsSL https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml | kubectl apply -f - > /dev/null
+kubectl -n kube-system rollout status ds/calico-node --timeout=600s
+. ./lab.env
+run a jd-k-worker; run b jd-k-worker; run c jd-k-worker2
+kubectl get pod -o wide
+```
+
+```bash title="lab.env: load with . ./lab.env"
+# on <node> <command>: run a command from this machine inside the node's network
+on() { local n=$1; shift; nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$n")" -n "$@"; }
+# run <name> <node>: start an HTTP server Pod on that node
+run() {
+  kubectl run "$1" --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --overrides="{\"spec\":{\"nodeName\":\"$2\",\"terminationGracePeriodSeconds\":0}}" -- netexec --http-port=8080 > /dev/null
+  kubectl wait --for=condition=Ready "pod/$1" --timeout=120s > /dev/null
+}
+ip_of() { kubectl get pod "$1" -o jsonpath='{.status.podIP}'; }
+# ask <pod> <pod>: open a new connection from the first Pod to the second
+ask() { kubectl exec "$1" -- curl -s -m 2 -o /dev/null -w "$1 -> $2: HTTP %{http_code}\n" "http://$(ip_of "$2"):8080/" 2> /dev/null | sed 's/HTTP 000/no reply/'; }
+# dev_of <node> <IP>: the device that /32 route points to
+dev_of() { on "$1" ip route show "$2" | grep -o 'cali[0-9a-f]*'; }
+# rules <node>: the rules that sort packets entering Pods, subchains included. Matched packets, target, outgoing device
+rules() { docker exec "$1" iptables -L -nvx 2> /dev/null | awk '/^Chain/ {p = $2 ~ /^cali-to-wl-dispatch/} p && $1 ~ /^[0-9]+$/ {print $1, $3, $7}'; }
+felix() { docker exec "$1" pgrep -f 'component felix'; }
+node_pod() { kubectl -n kube-system get pod -l k8s-app=calico-node --field-selector "spec.nodeName=$1" --no-headers | awk '{print "ready=" $2, "restarts=" $4}'; }
+since() { printf '%5.1fs' "$(echo "$(date +%s.%N) - $1" | bc)"; }
+```
+
+```bash title="drift.sh: bash drift.sh jd-k-worker b"
+# drift.sh <node> <pod>: delete the Pod's /32 five times, waiting a different time after each return, and time how long it takes to come back
+. ./lab.env
+ip=$(ip_of "$2"); dev=$(dev_of "$1" "$ip")
+for wait in 10 85 15 50 70; do
+  sleep $wait; t0=$(date +%s.%N); on "$1" ip route del "$ip"
+  printf 'deleted %s  ' "$(date -d "@$t0" +%T)"
+  until [ "$(dev_of "$1" "$ip")" = "$dev" ]; do sleep .1; done
+  echo "back $(date +%T)  after $(since "$t0")"
+done
+```
+
+```bash title="both.sh: bash both.sh jd-k-worker b"
+# both.sh <node> <pod>: delete the Pod's rule and /32 together, then start new Pod x on the same node
+. ./lab.env
+ip=$(ip_of "$2"); dev=$(dev_of "$1" "$ip")
+rule() { docker exec "$1" iptables-save -t filter 2> /dev/null | grep -- "-A cali-to-wl-dispatch.* -o $dev "; }
+docker exec "$1" sh -c "iptables -D $(rule "$1" | sed 's/^-A //')"; on "$1" ip route del "$ip"
+t0=$(date +%s.%N); echo "$(since "$t0") rule and route deleted"
+run x "$1" & 
+until [ -n "$(rule "$1")" ]; do sleep .05; done; echo "$(since "$t0") rule back"
+until [ -n "$(dev_of "$1" "$ip")" ]; do sleep .05; done; echo "$(since "$t0") route back"
+wait; kubectl delete pod x --now > /dev/null
+```
+
+```bash title="stray.sh: bash stray.sh jd-k-worker2 c"
+# stray.sh <node> <pod>: add three routes Calico doesn't know and see what is left after 200 seconds
+. ./lab.env
+dev=$(dev_of "$1" "$(ip_of "$2")"); t0=$(date +%s.%N)
+on "$1" ip route add 198.51.100.7 dev "$dev"
+on "$1" ip route add 198.51.100.8 dev eth0 proto 80
+on "$1" ip route add 198.51.100.9 dev eth0
+on "$1" ip -d route show | grep 198.51.100 | cut -d' ' -f2-6 | sed 's/^/added /'
+left() { on "$1" ip route show | grep -o '^198.51.100.[0-9]*'; }
+prev=$(left "$1")
+while [ "$(echo "$(date +%s.%N) - $t0 < 200" | bc)" = 1 ]; do
+  now=$(left "$1"); for r in $prev; do echo "$now" | grep -qx "$r" || echo "$(since "$t0") $r gone"; done; prev=$now; sleep .2
+done
+echo "$(since "$t0") left: $prev"; on "$1" ip route del 198.51.100.9
+```
+
+```bash title="frozen.sh: bash frozen.sh jd-k-worker2 c"
+# frozen.sh <node> <pod>: freeze only Felix on that node, then try new Pod e, deleted Pod d, and a new policy
+. ./lab.env
+kubectl delete pod d e --ignore-not-found --now > /dev/null; run d "$1"; sleep 3
+dip=$(ip_of d); ddev=$(dev_of "$1" "$dip"); echo "$2: $(dev_of "$1" "$(ip_of "$2")")  d: $ddev"; node_pod "$1"
+pid=$(felix "$1"); docker exec "$1" kill -STOP "$pid"; echo "# Felix stopped"; ask a "$2"
+run e "$1"; kubectl get pod e -o wide --no-headers | awk '{print $1, $2, $3, $6}'
+on "$1" ip route show "$(ip_of e)"; rules "$1" | grep DROP; ask a e; echo "# rules"; rules "$1"
+kubectl delete pod d --now > /dev/null; sleep 1
+echo "d: routes $(on "$1" ip route show "$dip" | wc -l), rules $(rules "$1" | grep -c "$ddev")"
+kubectl apply -f - > /dev/null <<Y
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: deny-$2 }
+spec: { podSelector: { matchLabels: { run: $2 } }, policyTypes: [Ingress] }
+Y
+sleep 2; echo "# policy deny-$2 created"; ask a "$2"; node_pod "$1"
+[ "$(felix "$1")" = "$pid" ] && docker exec "$1" kill -CONT "$pid"; echo "# Felix resumed"; sleep 2
+ask a e; ask a "$2"; echo "d: rules $(rules "$1" | grep -c "$ddev")"; node_pod "$1"
+kubectl delete networkpolicy "deny-$2" > /dev/null; kubectl delete pod e --now > /dev/null
+```
+
+```bash title="probe.sh: bash probe.sh jd-k-worker2 c"
+# probe.sh <node> <pod>: freeze Felix, start new Pod e, and print a line each time calico-node's state or either Pod's reply changes
+. ./lab.env
+t0=$(date +%s.%N); docker exec "$1" kill -STOP "$(felix "$1")"; run e "$1"; prev=; n=0; ok=0
+while [ "$(echo "$(date +%s.%N) - $t0 < 90" | bc)" = 1 ]; do
+  c=$(ask a "$2"); n=$((n + 1)); case $c in *200) ok=$((ok + 1)) ;; esac
+  now="$(node_pod "$1")  $c  $(ask a e)"; [ "$now" != "$prev" ] && echo "$(since "$t0") $now"; prev=$now
+done
+echo "a -> $2: $ok of $n requests answered"; kubectl delete pod e --now > /dev/null
+```
+
+```bash title="wrong.sh: bash wrong.sh jd-k-worker2 c 10.42.74.60"
+# wrong.sh <node> <pod> <unused IP>: set the Pod's status.podIP to a wrong value and watch the node's routes
+. ./lab.env
+ip=$(ip_of "$2"); dev=$(dev_of "$1" "$ip")
+get() { kubectl exec a -- curl -s -m 1 -o /dev/null -w "a -> $ip: HTTP %{http_code}\n" "http://$ip:8080/" 2> /dev/null | sed 's/HTTP 000/no reply/'; }
+routes() { on "$1" ip route show dev "$dev" | awk '{print "  route " $1}'; }
+# Add a marker route and wait until it's removed to learn when Felix checks. Starting just before the next check keeps the kubelet frozen for less time
+on "$1" ip route add 198.51.100.7 dev "$dev"; while on "$1" ip route show | grep -q 198.51.100.7; do sleep .1; done; sleep 70
+# The kubelet would restore podIP right away, so freeze it for a moment
+trap 'docker exec "$1" pkill -CONT -x kubelet' EXIT; docker exec "$1" pkill -STOP -x kubelet
+kubectl patch pod "$2" --subresource=status --type=merge -p "{\"status\":{\"podIP\":\"$3\",\"podIPs\":[{\"ip\":\"$3\"}]}}" > /dev/null
+echo "# podIP $ip -> $3"; sleep 1; routes "$1"; get
+on "$1" ip route add "$ip" dev "$dev"; t0=$(date +%s.%N); echo "# added $ip by hand"; get
+while on "$1" ip route show "$ip" | grep -q .; do sleep .1; done; echo "# $(since "$t0") later"; routes "$1"; get
+docker exec "$1" pkill -CONT -x kubelet; until on "$1" ip route show "$ip" | grep -q .; do sleep .1; done
+echo "# podIP back to $(ip_of "$2")"; routes "$1"; get
+```
+
+For the first screenshot I froze Felix with `docker exec jd-k-worker2 kill -STOP $(felix jd-k-worker2)` and started the Pod with `run e jd-k-worker2`, then waited 12 seconds. Use `-CONT` to resume it. For Canal, I changed `calico.yaml` to `canal.yaml` and `ds/calico-node` to `ds/canal` in `up.sh`, `k8s-app=calico-node` to `k8s-app=canal` in `lab.env`, and 10.244.0.0/16 to 10.42.0.0/16 in the manifest. When you're done, `kind delete cluster --name jd-k` removes everything.
+
+## Lab environment and limits
+
+- Ubuntu 24.04 VM · kernel 6.8.0-147 · arm64 · Docker 29.1.3 · kind development build (v0.34.0-alpha) · Kubernetes v1.38.0 · containerd 2.4.3 · Calico v3.33.1 (flannel v0.24.4 in Canal)
+- `calico.yaml` with its defaults: the Kubernetes API as the datastore, IPIP encapsulation, and no Typha. kube-proxy runs in iptables mode. Felix has `nftablesMode` set to `Auto` (`Disabled` up to v3.31), so it followed kube-proxy and chose iptables (the nf_tables backend). With nftables or eBPF, the rules live elsewhere and the timing may differ.
+- 90 seconds, 3 minutes, and `metric 1024` (`ipv4NormalRoutePriority`, new in v3.32) are the Felix defaults in v3.33. The Canal manifest shortens the rule interval to 60 seconds.
+- I froze Felix with `SIGSTOP`. I didn't measure a Felix that crashes on its own, or one that runs but fails to write rules.
+- The three nodes are containers in one VM with few Pods. With many Pods, Felix may be slower.
+
+## Summary
+
+Felix watches the datastore and keeps routes and rules in the kernel in sync with it. The kernel carries the packets, so existing Pods stay reachable when Felix freezes. Only new writes have to wait: new Pods, new policies, and restoring deleted routes. A deleted `/32` is back within a little over 90 seconds. If it isn't, or if it's removed after you add it, check whether Felix is alive and what `podIP` says in the Pod object.
+
+## References
+
+- [Component architecture, Calico documentation](https://docs.tigera.io/calico/latest/reference/architecture/overview) (what Felix, BIRD, confd, and Typha do)
+- [Typha overview, Calico documentation](https://docs.tigera.io/calico/latest/reference/typha/overview)
+- [Felix configuration, Calico documentation](https://docs.tigera.io/calico/latest/reference/resources/felixconfig) (`routeRefreshInterval`, `iptablesRefreshInterval`, `removeExternalRoutes`)
+- [Resync and grace period in route_table.go, Calico v3.33.1](https://github.com/projectcalico/calico/blob/v3.33.1/felix/routetable/route_table.go)
+- [Route ownership in main_route_table_policy.go, Calico v3.33.1](https://github.com/projectcalico/calico/blob/v3.33.1/felix/routetable/ownershippol/main_route_table_policy.go)
+- [Rule refresh in table.go, Calico v3.33.1](https://github.com/projectcalico/calico/blob/v3.33.1/felix/iptables/table.go)
+- [SetupRoutes in dataplane_linux.go, Calico v3.33.1](https://github.com/projectcalico/calico/blob/v3.33.1/cni-plugin/pkg/dataplane/linux/dataplane_linux.go) (the `/32` from the CNI plugin)
+- [v3.33.0 release notes](https://github.com/projectcalico/calico/blob/v3.33.1/release-notes/v3.33.0-release-notes.md) (Felix now programs IPIP routes)
+- [Route entries get deleted by felix due to stale data from typha, issue #5173](https://github.com/projectcalico/calico/issues/5173)
+- [v3.21.3 release notes](https://github.com/projectcalico/calico/blob/release-v3.21/calico/_includes/release-notes/v3.21.3-release-notes.md) (the fix for the stale data)

@@ -1,0 +1,637 @@
+---
+title: "Calico와 Felix — Running 파드에 왜 연결이 안 될까?"
+description: "새 파드 e는 Running이고 1/1이다. IP도 받았고, 노드에는 그 IP로 가는 경로까지 있다. 그런데 다른 파드에서 보낸 요청에는 응답이 없다."
+pubDate: 2026-12-24T22:00:00+09:00
+category: "Infra"
+subcategory: "Kubernetes"
+tags: ["Kubernetes", "Calico", "Felix", "CNI", "iptables"]
+---
+
+<Lead>
+새 파드 `e`는 Running이고 `1/1`이다. IP도 받았고, 노드에는 그 IP로 가는 경로까지 있다. 그런데 다른 파드에서 보낸 요청에는 응답이 없다. 무엇이 빠졌을까?
+</Lead>
+
+<Lab title="같은 노드의 c는 응답하고, 새로 띄운 e는 응답이 없다">
+<Shot src="/img/49/s1.webp" w={1720} h={517} phone={{ src: '/img/49/s1-phone.webp', w: 1170, h: 732 }} name="s1" alt="파드 e는 1/1 Running이고 jd-k-worker2에 e의 /32 경로가 cali 장치로 나 있다. a에서 e로 보낸 요청은 no reply, a에서 c로 보낸 요청은 HTTP 200" />
+</Lab>
+
+`ask`는 앞 파드에서 뒤 파드로 `curl`을 보내는 함수다. `a`는 `jd-k-worker`에, `c`와 `e`는 `jd-k-worker2`에 있다. 두 노드를 노드 1, 노드 2라고 부른다. 노드 2에서는 Calico의 프로그램 하나를 미리 멈춰 두었다. Felix라는 프로그램이다.
+
+<Quiz id="pre" pre variants={[{"q":"노드에서 파드 b로 가는 경로 한 줄을 손으로 지우고 아무것도 하지 않았다. Calico가 정상으로 도는 노드라면 이 줄은 어떻게 될까?","a":"늦어도 2분 안에 저절로 돌아온다","no":["지운 그 순간에 바로 돌아온다","파드를 지우고 다시 띄워야 돌아온다"],"why":"Felix는 지워진 순간을 알아채지 않고 정해진 때마다 경로를 모두 다시 읽는다. 파드를 다시 띄우지 않아도 그때 채워진다.","at":"손대지 않아도 돌아왔다"}]} />
+
+## 노드에서 누가 무엇을 적나
+
+<Figure cover caption="CNI 플러그인은 파드를 만들 때 한 번, Felix는 떠 있는 내내 커널에 적는다">
+<svg width="640" height="436" style="height:436px" role="img" aria-label="쿠버네티스 API 서버의 Pod, IPPool, NetworkPolicy를 노드의 Felix가 지켜보다가 커널의 경로와 규칙을 맞춘다. 사이에 Typha를 둘 수 있다. CNI 플러그인은 파드를 만들 때 장치를 만들고, BIRD는 커널의 경로를 읽어 다른 노드에 알린다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Felix가 값을 읽어 커널에 옮긴다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Calico만 쓰는 노드 하나, 위에서 아래로</text>
+<rect x="0%" y="56" width="100%" height="52" rx="10" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="78" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">쿠버네티스 API 서버(데이터스토어)</text>
+<text x="50%" y="98" text-anchor="middle" fill="#A1A1A6" font-size="13">Pod · IPPool · NetworkPolicy</text>
+<rect x="0%" y="178" width="100%" height="254" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="200" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 1</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="50%" y1="108" x2="50%" y2="126" stroke="#30D158" stroke-width="1.4"/><rect x="38%" y="126" width="24%" height="30" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="50%" y="146" text-anchor="middle" fill="#A1A1A6" font-size="13">Typha</text><line x1="50%" y1="156" x2="50%" y2="206" stroke="#30D158" stroke-width="2.2"/><svg x="50%" y="205" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="64.5%" y="146" fill="#86868B" font-size="13">노드가 많을 때</text>
+<text x="53%" y="200" fill="#30D158" font-size="13">지켜본다</text>
+<rect x="2%" y="214" width="29%" height="58" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="16.5%" y="238.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">CNI 플러그인</text><text x="16.5%" y="258.0" text-anchor="middle" fill="#A1A1A6" font-size="13">파드를 만들 때</text>
+<rect x="34.5%" y="214" width="31.0%" height="58" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="50.0%" y="238.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text><text x="50.0%" y="258.0" text-anchor="middle" fill="#A1A1A6" font-size="13">늘 지켜본다</text>
+<rect x="69%" y="214" width="29%" height="58" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="238.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">BIRD</text><text x="83.5%" y="258.0" text-anchor="middle" fill="#A1A1A6" font-size="13">이웃과 BGP</text>
+  <g class="fx-in" style="--d:0.60s"><line x1="16.5%" y1="272" x2="16.5%" y2="336" stroke="#F5F5F7" stroke-width="2"/><svg x="16.5%" y="335" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="19%" y="312" fill="#A1A1A6" font-size="13">만든다</text></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="50%" y1="272" x2="50%" y2="336" stroke="#30D158" stroke-width="2.4"/><svg x="50%" y="335" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="52.5%" y="312" fill="#30D158" font-size="13" font-weight="700">맞춘다</text></g>
+  <g class="fx-in" style="--d:1.30s"><line x1="83.5%" y1="342" x2="83.5%" y2="280" stroke="#F5F5F7" stroke-width="2"/><svg x="83.5%" y="274" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#F5F5F7"/></svg><text x="81%" y="312" text-anchor="end" fill="#A1A1A6" font-size="13">읽는다</text></g>
+<rect x="2%" y="344" width="96%" height="76" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="5%" y="366" fill="#F5F5F7" font-size="13.5" font-weight="700">커널</text>
+<text x="16.5%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13">cali 장치</text>
+<text x="50%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13">경로 · 규칙</text>
+<text x="83.5%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13">경로</text>
+</svg>
+</Figure>
+
+Calico는 노드마다 `calico-node` 파드를 하나씩 띄운다. 그 안에서 여러 프로그램이 따로 돈다.
+
+<Lab title="felix와 bird는 한 컨테이너에서 따로 돈다">
+<Shot src="/img/49/s2.webp" w={1720} h={885} phone={{ src: '/img/49/s2-phone.webp', w: 1170, h: 1842 }} name="s2" alt="jd-k-worker에서 calico component felix, confd, node, bird가 돌고 있다. 경로표에는 파드의 /32 두 줄이 metric 1024로, 다른 노드의 /26이 tunl0와 proto 80으로 있다. 규칙 표에는 cali 장치마다 한 줄과 마지막 DROP이 있다" />
+</Lab>
+
+| 이름 | 하는 일 |
+| --- | --- |
+| 데이터스토어 | 파드와 설정이 적힌 곳. 여기서는 쿠버네티스 API |
+| CNI 플러그인 | 파드를 만들 때 [한 번 실행](/46)돼 장치와 경로를 만든다 |
+| Felix | 데이터스토어를 지켜보며 커널의 경로와 규칙을 맞춘다 |
+| BIRD | 노드의 경로를 BGP(라우터끼리 경로를 알려 주는 규약)로 알린다. 설정은 confd가 만든다 |
+| Typha | 노드가 많을 때 데이터스토어의 변경을 받아 Felix들에 나눠 준다 |
+
+이 실습에서 쓴 `calico.yaml`은 Typha 없이 돈다. 화면 맨 아래 `rules`는 뒤에서 볼 규칙 표이고, 한 줄에 걸린 패킷 수, 다음에 갈 곳, 나가는 장치를 적는다.
+
+패킷을 나르는 것은 이 프로그램들이 아니라 커널이다. 파드의 장치는 [브리지에 꽂혀 있지 않아서](/41), 노드가 [경로표를 보고](/45) 패킷을 파드로 넘긴다. 노드 하나하나가 라우터로 일하는 구성이다. Felix는 그 라우터의 설정을 적는다.
+
+다른 노드로 가는 `tunl0` 줄도 이 클러스터에서는 Felix가 적었다. `tunl0`은 파드의 패킷을 노드끼리 주고받는 패킷 안에 넣어 보내는 장치이고, 이 방식을 IPIP라고 한다. IPIP를 쓰는 파드 대역에서는 Calico v3.33부터 Felix가 기본으로 적고, v3.32까지는 BIRD가 기본이었다.
+
+## 파드 하나에 장치, 경로, 규칙이 있어야 한다
+
+<Figure caption="장치와 /32는 CNI 플러그인이 먼저 만들고, 규칙에는 Felix만 닿는다">
+<svg width="640" height="316" style="height:316px" role="img" aria-label="CNI 플러그인은 cali 장치와 /32 경로를 만들고, Felix는 /32 경로와 cali-to-wl-dispatch 규칙을 적는다. 규칙에는 Felix만 닿는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+  <defs><marker id="m49b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#86868B"/></marker></defs>
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">규칙은 Felix에게서만 온다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">파드 b 하나를 위해 노드 1에 적힌 것</text>
+<text x="46%" y="74" fill="#A1A1A6" font-size="13">장치</text>
+<rect x="46%" y="82" width="54%" height="50" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="73.0%" y="102.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">califf6fc…</text><text x="73.0%" y="122.0" text-anchor="middle" fill="#A1A1A6" font-size="13">파드 eth0의 반대쪽</text>
+<text x="46%" y="162" fill="#A1A1A6" font-size="13">경로</text>
+<rect x="46%" y="170" width="54%" height="50" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="73.0%" y="190.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.194/32</text><text x="73.0%" y="210.0" text-anchor="middle" fill="#A1A1A6" font-size="13">이 IP는 위 장치로</text>
+<text x="46%" y="250" fill="#30D158" font-size="13" font-weight="700">규칙</text>
+<rect x="46%" y="258" width="54%" height="50" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="73.0%" y="278.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali-to-wl-dispatch</text><text x="73.0%" y="298.0" text-anchor="middle" fill="#A1A1A6" font-size="13">파드로 들어갈 때 검사</text>
+<rect x="0%" y="98" width="27%" height="60" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="13.5%" y="123.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">CNI 플러그인</text><text x="13.5%" y="143.0" text-anchor="middle" fill="#A1A1A6" font-size="13">파드를 만들 때</text>
+<rect x="0%" y="222" width="27%" height="60" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="13.5%" y="247.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text><text x="13.5%" y="267.0" text-anchor="middle" fill="#A1A1A6" font-size="13">늘 지켜본다</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="27.5%" y1="118" x2="45.5%" y2="107" stroke="#86868B" stroke-width="1.4" marker-end="url(#m49b)"/></g>
+  <g class="fx-in" style="--d:0.55s"><line x1="27.5%" y1="138" x2="45.5%" y2="192" stroke="#86868B" stroke-width="1.4" marker-end="url(#m49b)"/></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="27.5%" y1="242" x2="45.5%" y2="200" stroke="#86868B" stroke-width="1.4" marker-end="url(#m49b)"/></g>
+  <g class="fx-in" style="--d:1.25s"><line x1="27.5%" y1="262" x2="45.5%" y2="283" stroke="#86868B" stroke-width="1.4" marker-end="url(#m49b)"/></g>
+</svg>
+</Figure>
+
+파드 `b`로 패킷이 들어가려면 노드 1의 커널에 세 가지가 있어야 한다. 파드로 이어진 `cali` 장치, `b`의 IP를 그 장치로 보내는 `/32` 경로, 그리고 그 장치로 나가도 되는지 검사하는 규칙이다.
+
+`/32`는 둘 다 적는다. CNI 플러그인이 파드를 만들면서 넣고, 나중에 Felix가 `metric 1024`(경로의 우선순위 값)를 붙인 줄로 바꿔 놓는다(v3.32부터). 그래서 이 버전에서 `metric`이 없는 `/32`는 Felix가 아직 손대지 않은 줄이다. 맨 위 화면에서 `e`의 줄이 그랬다.
+
+규칙은 Felix만 적는다. `cali-to-wl-dispatch`는 파드로 들어가는 패킷을 장치별로 나누는 iptables 체인이다(`wl`은 workload). 장치마다 한 줄씩 있고, 그 줄은 파드의 정책이 적힌 `cali-tw-` 체인으로 패킷을 넘긴다. 장치가 여럿이면 이름이 비슷한 것끼리 `cali-to-wl-dispatch-a` 같은 하위 체인으로 묶이기도 한다. 맨 끝 줄은 여기 적히지 않은 장치로 가는 패킷을 버린다.
+
+<Quiz id="pieces" variants={[{"q":"CNI 플러그인은 잘 도는데 그 노드의 Felix가 아직 뜨지 않았다. 이때 만든 새 파드에 생기지 않는 것은 무엇일까?","a":"파드로 들어가는 패킷의 규칙","no":["노드에 보이는 파드의 cali 장치","파드 IP로 가는 /32 경로"],"why":"장치와 경로는 CNI 플러그인이 파드를 만들면서 넣는다. 규칙은 Felix가 떠야 생긴다.","at":"규칙은 Felix만 적는다"},{"q":"Calico v3.33 노드의 경로표에 파드 두 개의 /32가 있다. 하나에는 metric 1024가 붙어 있고 다른 하나에는 없다. 붙지 않은 줄은 누가 적었을까?","a":"CNI 플러그인","no":["Felix","노드의 kubelet"],"why":"v3.32부터 Felix는 같은 줄을 metric 1024로 다시 적는다. 붙어 있지 않으면 CNI 플러그인이 넣은 뒤 Felix가 아직 손대지 않은 것이다.","at":"Felix가 아직 손대지 않은 줄이다"},{"q":"파드로 가는 패킷을 받아 파드의 장치로 넘기는 일은 무엇이 할까?","a":"노드의 커널","no":["노드의 Felix","노드의 BIRD"],"why":"Felix는 커널이 볼 경로와 규칙을 적을 뿐이다. 그래서 Felix가 없는 동안에도 적힌 길로는 패킷이 간다.","at":"이 프로그램들이 아니라 커널이다"}]} />
+
+## /32가 없으면 노드가 패킷을 버린다
+
+<Figure caption="/32를 지우면 그 아래 있던 /26 blackhole 줄에 걸린다">
+<svg width="640" height="396" style="height:396px" role="img" aria-label="/32가 있으면 cali 장치로 나가 b에 닿는다. 지우면 같은 노드의 /26 blackhole 줄에 걸려 버려지고, 기본 경로까지 가지 않는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">한 줄이 없으면 노드가 버린다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">b로 가는 패킷이 걸리는 줄</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">/32가 있을 때</text>
+<rect x="0%" y="86" width="76%" height="128" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<rect x="2%" y="96" width="72%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="4%" y="117" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.194/32</text>
+<text x="72%" y="117" text-anchor="end" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali…</text>
+<rect x="2%" y="134" width="72%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="155" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.192/26</text>
+<text x="72%" y="155" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">blackhole</text>
+<rect x="2%" y="172" width="72%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="193" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default</text>
+<text x="72%" y="193" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="74%" y1="112" x2="85%" y2="112" stroke="#30D158" stroke-width="1.4"/><svg x="85%" y="112" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg><rect x="86%" y="92" width="14%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="93.0%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">b</text></g>
+<text x="0%" y="252" fill="#F5F5F7" font-size="13.5" font-weight="700">/32를 지운 뒤</text>
+<rect x="0%" y="264" width="76%" height="128" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<rect x="2%" y="274" width="72%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="4%" y="295" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.194/32</text>
+<text x="72%" y="295" text-anchor="end" fill="#86868B" font-size="13">없음</text>
+<rect x="2%" y="312" width="72%" height="32" rx="6" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/>
+<text x="4%" y="333" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.192/26</text>
+<text x="72%" y="333" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">blackhole</text>
+<rect x="2%" y="350" width="72%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="371" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default</text>
+<text x="72%" y="371" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="74%" y1="328" x2="83%" y2="328" stroke="#FF8A80" stroke-width="1.4"/><svg x="83%" y="328" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FF8A80"/></svg><text x="89%" y="335" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="89%" y="362" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">버려진다</text>
+</svg>
+</Figure>
+
+파드는 그대로 두고 `b`의 `/32`만 지워 봤다. `ip route show match`는 그 주소에 맞는 줄을 모두 보여 준다. 커널은 그 가운데 가장 좁은 대역을 고른다.
+
+<Lab title="파드는 1/1 그대로인데 a가 보낸 요청에 응답이 없다">
+<Shot src="/img/49/s3.webp" w={1720} h={709} phone={{ src: '/img/49/s3-phone.webp', w: 1170, h: 1182 }} name="s3" alt="b의 IP에 맞는 경로가 default, blackhole /26, /32 cali 장치 세 줄이다가 /32를 지운 뒤 default와 blackhole만 남는다. 파드 b는 1/1 Running이고 a에서 b로는 no reply" />
+</Lab>
+
+`blackhole`은 패킷을 버리라는 줄이다. 이 `/26`은 노드 1이 맡은 파드 IP 묶음이라, 그 안에서 쓰는 파드가 없는 주소로 온 패킷은 여기서 버려진다. `/32`가 사라지자 멀쩡한 `b`도 없는 주소가 됐다.
+
+`kubectl get pod`에는 아무 표시가 없었다. 이 파드에는 상태 검사(프로브)를 두지 않았으니 `1/1`은 컨테이너가 떠 있다는 뜻뿐이다. 노드의 경로가 있는지는 보지 않는다.
+
+## 지운 줄은 다음 확인 때 돌아온다
+
+<Figure caption="없던 시간은 저마다 다르지만, 돌아온 시각은 90초 남짓 간격이다">
+<svg width="640" height="250" style="height:250px" role="img" aria-label="다섯 번 지운 /32는 없던 시간이 저마다 다르지만, 돌아온 시각은 90초 남짓 간격으로 놓인다" data-shape="막대 길이 = 없던 시간" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">확인할 때가 와야 돌아온다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">빨간 막대는 지운 /32가 없던 시간</text>
+<text x="0%" y="72" fill="#30D158" font-size="13.5" font-weight="700">초록 선: Felix가 경로를 확인한 때</text>
+<rect x="0%" y="118" width="100%" height="46" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.30s"><rect x="7.142857142857142%" y="118" width="10.735294117647058%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="16.6781512605042%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">51초</text>
+  <line x1="17.8781512605042%" y1="84" x2="17.8781512605042%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <g class="fx-in" style="--d:0.65s"><rect x="35.77731092436975%" y="118" width="1.617647058823529%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="36.19495798319328%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">8초</text>
+  <line x1="37.39495798319328%" y1="84" x2="37.39495798319328%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="18.4781512605042%" y1="194" x2="36.79495798319328%" y2="194" stroke="#86868B" stroke-width="1.4"/>
+<text x="27.636554621848738%" y="214" text-anchor="middle" fill="#A1A1A6" font-size="13">93초</text>
+  <g class="fx-in" style="--d:1.00s"><rect x="40.42016806722689%" y="118" width="17.563025210084042%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="56.78319327731093%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">84초</text>
+  <line x1="57.98319327731093%" y1="84" x2="57.98319327731093%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="37.99495798319328%" y1="194" x2="57.38319327731093%" y2="194" stroke="#86868B" stroke-width="1.4"/>
+<text x="47.689075630252105%" y="214" text-anchor="middle" fill="#A1A1A6" font-size="13">98초</text>
+  <g class="fx-in" style="--d:1.35s"><rect x="68.4453781512605%" y="118" width="9.495798319327733%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="76.74117647058823%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">45초</text>
+  <line x1="77.94117647058823%" y1="84" x2="77.94117647058823%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="58.58319327731093%" y1="194" x2="77.34117647058824%" y2="194" stroke="#86868B" stroke-width="1.4"/>
+<text x="67.96218487394958%" y="214" text-anchor="middle" fill="#A1A1A6" font-size="13">95초</text>
+  <g class="fx-in" style="--d:1.70s"><rect x="92.64705882352942%" y="118" width="6.092436974789905%" height="46" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="97.53949579831932%" y="110" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">29초</text>
+  <line x1="98.73949579831933%" y1="84" x2="98.73949579831933%" y2="176" stroke="#30D158" stroke-width="1.4"/>
+  <line x1="78.54117647058823%" y1="194" x2="98.13949579831933%" y2="194" stroke="#86868B" stroke-width="1.4"/>
+<text x="88.34033613445378%" y="214" text-anchor="middle" fill="#A1A1A6" font-size="13">99초</text>
+<text x="0%" y="240" fill="#A1A1A6" font-size="13">확인과 확인 사이</text>
+</svg>
+</Figure>
+
+지운 `/32`는 손대지 않아도 돌아왔다. 돌아온 뒤 다시 지우기까지 기다리는 시간을 바꿔 가며 다섯 번 쟀다.
+
+<Lab title="걸린 시간은 제각각이지만 돌아온 시각은 고르다">
+<Shot src="/img/49/s4.webp" w={1720} h={327} phone={{ src: '/img/49/s4-phone.webp', w: 1170, h: 462 }} name="s4" alt="/32를 다섯 번 지우고 돌아온 시각과 걸린 시간을 적은 출력" />
+</Lab>
+
+걸린 시간은 8초에서 84초까지 흩어져 있다. 돌아온 시각만 보면 간격이 93초에서 99초 사이로 고르다. Felix는 줄이 지워진 순간에는 움직이지 않았다. 90초마다(`routeRefreshInterval`의 기본값, 매번 10%까지 늦춘다) 커널의 경로를 모두 읽어 있어야 할 목록과 견주고, 그때 빠진 줄을 넣는다.
+
+### 규칙은 새로 쓸 일이 생기면 함께 돌아온다
+
+<Figure caption="새 파드 때문에 규칙 표를 고치면서 지워진 b의 규칙도 채웠다">
+<svg width="640" height="232" style="height:232px" role="img" aria-label="규칙과 /32를 함께 지우고 새 파드를 띄우자 규칙은 곧바로 돌아왔고, /32는 다음 경로 확인 때 돌아왔다" data-shape="막대 길이 = 없던 시간" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">새 파드가 뜨자 규칙만 먼저 돌아왔다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">b의 규칙과 /32를 0초에 함께 지웠다</text>
+<text x="0%" y="116" fill="#F5F5F7" font-size="13.5" font-weight="700">규칙</text>
+<rect x="18%" y="92" width="82%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.30s"><rect x="18.0%" y="92" width="1.1999999999999993%" height="38" rx="3" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/></g>
+<text x="20.709342560553633%" y="116" fill="#30D158" font-size="13" font-weight="700">0.5초 만에 돌아옴</text>
+<text x="0%" y="176" fill="#F5F5F7" font-size="13.5" font-weight="700">/32</text>
+<rect x="18%" y="152" width="82%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.80s"><rect x="18.0%" y="152" width="70.65051903114187%" height="38" rx="3" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/></g>
+<text x="53.325259515570934%" y="176" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">50초 동안 없음</text>
+  <line x1="18%" y1="78" x2="18%" y2="206" stroke="#FFB340" stroke-width="1.4"/>
+<text x="18%" y="72" fill="#FFB340" font-size="13" font-weight="700">새 파드 x를 띄움</text>
+  <line x1="88.65051903114187%" y1="146" x2="88.65051903114187%" y2="206" stroke="#30D158" stroke-width="1.4"/>
+<text x="88.65051903114187%" y="224" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">경로 확인</text>
+<text x="18%" y="224" fill="#86868B" font-size="13">0초</text>
+</svg>
+</Figure>
+
+이번에는 `b`의 규칙과 `/32`를 함께 지우고, 같은 노드에 새 파드를 하나 띄웠다.
+
+<Lab title="규칙은 바로, 경로는 다음 확인 때 돌아왔다">
+<Shot src="/img/49/s5.webp" w={1720} h={241} phone={{ src: '/img/49/s5-phone.webp', w: 1170, h: 342 }} name="s5" alt="규칙과 경로를 함께 지운 뒤 규칙은 1초 안에, 경로는 다음 경로 확인 때 돌아온 출력" />
+</Lab>
+
+Felix는 규칙 표를 고칠 일이 생기면 먼저 표를 통째로 다시 읽는다. 새 파드의 규칙을 넣으러 갔다가 `b`의 규칙이 빠진 것까지 채운 것이다. 고칠 일이 없으면 3분마다(`iptablesRefreshInterval`) 읽고, 표를 쓴 지 5초, 10초, 20초 뒤처럼 두 배씩 늘려 가며 다시 확인한다. 조용한 노드 두 대에서 규칙만 지웠을 때는 89초와 119초가 걸렸고, 돌아온 직후 다시 지웠을 때는 둘 다 4초였다.
+
+### 모르는 경로는 장치와 표시를 보고 지운다
+
+<Figure caption="cali 장치로 가는 줄과 proto 80 줄은 Felix가 자기 것으로 본다">
+<svg width="640" height="316" style="height:316px" role="img" aria-label="cali 장치로 넣은 경로와 eth0에 proto 80으로 넣은 경로는 지워지고, eth0에 그냥 넣은 경로는 남는다" data-shape="담긴 상자 = 나가는 장치" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">cali 장치의 모르는 줄은 지워진다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드 2에 경로 셋을 손으로 넣었다</text>
+<rect x="0%" y="58" width="100%" height="118" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">calidbc51…</text>
+<text x="97%" y="80" text-anchor="end" fill="#86868B" font-size="13">이 장치로 나가는 경로</text>
+<rect x="2.5%" y="92" width="95.0%" height="34" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="5%" y="114" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.74.1</text>
+<text x="43%" y="114" fill="#A1A1A6" font-size="13">Felix가 적음</text>
+  <g class="fx-in" style="--d:0.34s"><text x="95%" y="114" text-anchor="end" fill="#A1A1A6" font-size="13" font-weight="700">남음</text></g>
+<rect x="2.5%" y="132" width="95.0%" height="34" rx="6" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="5%" y="154" fill="#FF8A80" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.7</text>
+<text x="43%" y="154" fill="#A1A1A6" font-size="13">손으로</text>
+  <g class="fx-in" style="--d:0.65s"><text x="95%" y="154" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">지워짐</text></g>
+<rect x="0%" y="190" width="100%" height="118" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="212" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+<text x="97%" y="212" text-anchor="end" fill="#86868B" font-size="13">이 장치로 나가는 경로</text>
+<rect x="2.5%" y="224" width="95.0%" height="34" rx="6" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="5%" y="246" fill="#FF8A80" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.8</text>
+<text x="43%" y="246" fill="#A1A1A6" font-size="13">손으로, proto 80</text>
+  <g class="fx-in" style="--d:0.68s"><text x="95%" y="246" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">지워짐</text></g>
+<rect x="2.5%" y="264" width="95.0%" height="34" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="5%" y="286" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.9</text>
+<text x="43%" y="286" fill="#A1A1A6" font-size="13">손으로</text>
+  <g class="fx-in" style="--d:0.98s"><text x="95%" y="286" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">남음</text></g>
+</svg>
+</Figure>
+
+Felix는 없는 줄을 채울 때 있으면 안 되는 줄도 지운다. 노드의 모든 경로가 Calico의 것은 아니니 가려서 지워야 한다. 무엇을 보고 가리는지 알아보려고 노드 2에 경로 셋을 손으로 넣었다. `proto`는 경로를 누가 넣었는지 적어 두는 칸이고, 80은 Calico가 쓰는 번호다.
+
+<Lab title="셋 가운데 eth0에 그냥 넣은 줄만 남았다">
+<Shot src="/img/49/s6.webp" w={1720} h={370} phone={{ src: '/img/49/s6-phone.webp', w: 1170, h: 582 }} name="s6" alt="cali 장치에 넣은 198.51.100.7과 eth0에 proto 80으로 넣은 198.51.100.8이 같은 때에 지워지고, 200초 뒤 eth0의 198.51.100.9만 남은 출력" />
+</Lab>
+
+파드의 `/32`에는 80이 붙지 않는다(앞 화면의 `proto boot`). 대신 `cali` 장치로 가는 경로는 누가 넣었든 자기 것으로 본다(`removeExternalRoutes`의 기본값). 다만 장치가 생긴 지 10초가 안 됐으면 모르는 줄이어도 지우지 않는다. CNI 플러그인이 `/32`를 넣은 직후라면, 새 파드가 생겼다는 소식이 API 서버에서 Felix까지 아직 오지 않았을 수 있다.
+
+<Quiz id="tick" variants={[{"q":"Felix가 방금 경로를 확인했다. 그로부터 10초 뒤에 파드의 /32가 지워졌고 노드에 다른 변화는 없다. 이 파드로는 얼마 동안 연결이 안 될까?","a":"80초에서 90초","no":["5초에서 10초","170초에서 180초"],"why":"다음 확인은 앞 확인에서 90초에서 99초 뒤에 온다. 이미 10초가 지났으니 80초 남짓 남았다.","at":"있어야 할 목록과 견주고"},{"q":"파드 b의 규칙과 /32가 함께 지워진 노드에 새 파드를 띄우자 b의 규칙만 바로 돌아왔다. 왜 규칙이 먼저 돌아왔을까?","a":"새 규칙을 쓰기 전에 표를 다시 읽어서","no":["규칙이 지워진 순간을 Felix가 알아채서","CNI 플러그인이 규칙도 다시 넣어서"],"why":"새 파드의 규칙을 쓰려고 표를 읽다가 빠진 줄을 찾았다. 규칙의 주기는 3분으로 경로보다 오히려 길다.","at":"표를 통째로 다시 읽는다"},{"q":"그림 6에서 eth0에 넣은 두 줄 가운데 하나만 지워졌다. 무엇이 둘을 갈랐을까?","a":"경로에 붙은 proto 번호","no":["경로를 넣은 순서","경로가 가리키는 목적지 대역"],"why":"두 줄은 장치도 IP 대역도 같다. proto 80은 Calico가 쓰는 번호라 Felix가 자기 줄로 보고 지웠다.","at":"80은 Calico가 쓰는 번호다"}]} />
+
+## Felix가 멈추면 새로 쓸 것이 밀린다
+
+<Figure caption="CNI 플러그인이 하는 일은 그대로 되고, 규칙은 Felix에서 멈춘다">
+<svg width="640" height="386" style="height:386px" role="img" aria-label="Felix가 멈춘 동안 새 파드 e는 CNI 플러그인이 만든 장치와 /32는 있지만 규칙이 없어 막힌다. 지운 파드 d는 장치와 /32가 없어지고 규칙만 남는다. c를 막는 정책은 커널에 닿지 않아 c로 계속 통한다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">새 파드에는 길만 있고 규칙이 없다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Felix를 멈춘 동안 생긴 세 가지 일</text>
+<rect x="43%" y="62" width="14%" height="316" rx="6" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/>
+<text x="50%" y="82" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Felix</text>
+<text x="50%" y="100" text-anchor="middle" fill="#FFB340" font-size="13">멈춤</text>
+<text x="0%" y="104" fill="#F5F5F7" font-size="13.5" font-weight="700">e 생성</text>
+<text x="0%" y="124" fill="#A1A1A6" font-size="13">새 파드</text>
+  <g class="fx-in" style="--d:0.20s"><text x="24%" y="116" fill="#A1A1A6" font-size="13">CNI</text>  <line x1="33%" y1="112" x2="43%" y2="112" stroke="#F5F5F7" stroke-width="1.4"/><line x1="57%" y1="112" x2="64%" y2="112" stroke="#F5F5F7" stroke-width="1.4"/><svg x="64%" y="112" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#F5F5F7"/></svg>  <line x1="43%" y1="112" x2="57%" y2="112" stroke="#F5F5F7" stroke-width="1.4" stroke-dasharray="4 3"/></g>
+<text x="66%" y="117" fill="#F5F5F7" font-size="13">장치와 /32 생김</text>
+  <g class="fx-in" style="--d:0.50s"><text x="24%" y="157" fill="#FFB340" font-size="13">규칙</text>  <line x1="33%" y1="152" x2="39%" y2="152" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="158" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+<text x="66%" y="157" fill="#FF8A80" font-size="13" font-weight="700">규칙 없음</text>
+<text x="66%" y="177" fill="#FF8A80" font-size="13" font-weight="700">e로 못 간다</text>
+  <line x1="0%" y1="190" x2="42%" y2="190" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+  <line x1="58%" y1="190" x2="100%" y2="190" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="214" fill="#F5F5F7" font-size="13.5" font-weight="700">d 삭제</text>
+<text x="0%" y="234" fill="#A1A1A6" font-size="13">있던 파드</text>
+  <g class="fx-in" style="--d:0.70s"><text x="24%" y="226" fill="#A1A1A6" font-size="13">CNI</text>  <line x1="33%" y1="222" x2="43%" y2="222" stroke="#F5F5F7" stroke-width="1.4"/><line x1="57%" y1="222" x2="64%" y2="222" stroke="#F5F5F7" stroke-width="1.4"/><svg x="64%" y="222" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#F5F5F7"/></svg>  <line x1="43%" y1="222" x2="57%" y2="222" stroke="#F5F5F7" stroke-width="1.4" stroke-dasharray="4 3"/></g>
+<text x="66%" y="227" fill="#F5F5F7" font-size="13">장치와 /32 없어짐</text>
+  <g class="fx-in" style="--d:1.00s"><text x="24%" y="267" fill="#FFB340" font-size="13">규칙</text>  <line x1="33%" y1="262" x2="39%" y2="262" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="268" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+<text x="66%" y="267" fill="#F5F5F7" font-size="13">규칙은 남음</text>
+<text x="66%" y="287" fill="#A1A1A6" font-size="13">갈 곳 없는 규칙</text>
+  <line x1="0%" y1="300" x2="42%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+  <line x1="58%" y1="300" x2="100%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="324" fill="#F5F5F7" font-size="13.5" font-weight="700">정책</text>
+<text x="0%" y="344" fill="#A1A1A6" font-size="13">c를 막아라</text>
+  <g class="fx-in" style="--d:1.50s"><text x="24%" y="339" fill="#FFB340" font-size="13">규칙</text>  <line x1="33%" y1="334" x2="39%" y2="334" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="340" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+<text x="66%" y="339" fill="#F5F5F7" font-size="13">규칙 그대로</text>
+<text x="66%" y="359" fill="#A1A1A6" font-size="13">c로 계속 통한다</text>
+</svg>
+</Figure>
+
+이제 맨 위의 `e`로 돌아간다. 노드 2의 Felix만 얼려 두고(`SIGSTOP`, 프로세스를 끝내지 않고 멈추는 신호) 새 파드 `e`를 띄우고, 있던 파드 `d`를 지우고, `c`로 들어오는 연결을 막는 정책을 만들었다.
+
+<Lab title="e의 장치는 표에 없어 마지막 DROP 줄에 걸렸다">
+<Shot src="/img/49/s7.webp" w={1720} h={1018} phone={{ src: '/img/49/s7-phone.webp', w: 1170, h: 1422 }} name="s7" alt="Felix를 멈춘 동안 a에서 c는 200, 새 파드 e는 1/1 Running이고 /32가 있지만 no reply이며 규칙 표에 e의 장치가 없고 DROP 카운터가 올랐다. d는 경로 0, 규칙 1. 정책을 만든 뒤에도 a에서 c는 200. Felix를 풀자 e는 200, c는 no reply, d의 규칙 0" />
+</Lab>
+
+`e`에는 장치와 `/32`가 있었지만 규칙이 없었다. `a`가 보낸 패킷은 `e`의 장치로 가다가 `DROP` 줄에 걸렸고, 걸린 패킷 수가 0에서 2로 올랐다. 빠진 것은 규칙 한 줄이었다.
+
+나머지 결과도 누가 적는 조각인지에 따라 갈렸다. `c`는 필요한 것이 이미 커널에 있어서 계속 통했다. `d`는 장치가 없어지면서 `/32`도 함께 없어졌고 규칙만 남았다. 정책은 만들어졌지만 커널에는 닿지 않아 `c`로 가는 연결을 막지 못했다. Felix를 풀고 2초 뒤에 보니 셋 다 맞춰져 있었다.
+
+통신이 끊기지 않으니 괜찮아 보이지만, 멈춘 동안에는 막으라고 한 연결도 계속 열려 있다. 지워진 줄을 되돌리는 것도 Felix가 하는 일이라 그동안에는 기대할 수 없다.
+
+### READY는 늦게 바뀐다
+
+<Figure caption="새 파드가 막히기 시작한 뒤에도 READY는 한동안 1/1이다">
+<svg width="640" height="292" style="height:292px" role="img" aria-label="Felix가 멈춘 순간부터 새 파드로는 막히지만 READY는 30초 넘게 1/1로 남아 있다가 0/1이 되고, 1분 남짓에 컨테이너가 다시 시작된다. a에서 c로는 내내 통한다" data-shape="막대 길이 = 그 상태였던 시간" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">READY는 30초 넘게 그대로다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">0초에 Felix를 멈추고 그대로 두었다</text>
+<text x="0%" y="84" fill="#F5F5F7" font-size="13.5" font-weight="700">Felix</text>
+  <g class="fx-in" style="--d:0.20s"><rect x="24.0%" y="62" width="59.70744010088272%" height="34" rx="4" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="53.85372005044136%" y="84" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">멈춤</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="83.70744010088272%" y="62" width="16.29255989911728%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="91.85372005044135%" y="84" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">돈다</text></g>
+<text x="0%" y="134" fill="#F5F5F7" font-size="13.5" font-weight="700">READY</text>
+  <g class="fx-in" style="--d:0.50s"><rect x="24.0%" y="112" width="36.13114754098361%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="42.06557377049181%" y="134" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">1/1</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="60.13114754098361%" y="112" width="32.20176544766708%" height="34" rx="4" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="76.23203026481715%" y="134" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">0/1</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="92.33291298865069%" y="112" width="7.6670870113493095%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="96.16645649432535%" y="134" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">1/1</text></g>
+<text x="0%" y="184" fill="#F5F5F7" font-size="13.5" font-weight="700">있던 파드로</text>
+  <g class="fx-in" style="--d:0.80s"><rect x="24.0%" y="162" width="76.0%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="62.0%" y="184" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">계속 통한다</text></g>
+<text x="0%" y="234" fill="#F5F5F7" font-size="13.5" font-weight="700">새 파드로</text>
+  <g class="fx-in" style="--d:1.10s"><rect x="24.0%" y="212" width="59.70744010088272%" height="34" rx="4" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="53.85372005044136%" y="234" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">막힌다</text></g>
+  <g class="fx-in" style="--d:1.10s"><rect x="83.70744010088272%" y="212" width="16.29255989911728%" height="34" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="91.85372005044135%" y="234" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">통한다</text></g>
+  <line x1="24.0%" y1="258" x2="24.0%" y2="268" stroke="#86868B" stroke-width="1.4"/>
+<text x="24.0%" y="284" text-anchor="start" fill="#A1A1A6" font-size="13">0초</text>
+  <line x1="60.13114754098361%" y1="258" x2="60.13114754098361%" y2="268" stroke="#86868B" stroke-width="1.4"/>
+<text x="60.13114754098361%" y="284" text-anchor="middle" fill="#A1A1A6" font-size="13">38초</text>
+  <line x1="83.70744010088272%" y1="258" x2="83.70744010088272%" y2="268" stroke="#86868B" stroke-width="1.4"/>
+<text x="83.70744010088272%" y="284" text-anchor="end" fill="#A1A1A6" font-size="13">62초</text>
+  <line x1="92.33291298865069%" y1="258" x2="92.33291298865069%" y2="268" stroke="#86868B" stroke-width="1.4"/>
+<text x="92.33291298865069%" y="284" text-anchor="start" fill="#A1A1A6" font-size="13">71초</text>
+</svg>
+</Figure>
+
+같은 노드의 Felix를 다시 멈추고 이번에는 풀지 않았다. 새 파드를 띄운 뒤, `calico-node`의 상태와 두 파드의 응답을 되풀이해 봤다.
+
+<Lab title="새 파드가 막힌 채로 READY는 1/1이다">
+<Shot src="/img/49/s8.webp" w={1720} h={327} phone={{ src: '/img/49/s8-phone.webp', w: 1170, h: 702 }} name="s8" alt="Felix를 멈춘 뒤 ready=1/1인 동안에도 새 파드 e는 no reply다. READY가 0/1이 되고, 재시작이 1이 된 뒤 e가 HTTP 200으로 바뀌고 다시 1/1이 된다. c는 내내 HTTP 200" />
+</Lab>
+
+쿠버네티스는 10초마다 Felix의 상태를 묻는다. 준비됐는지 묻는 검사가 세 번 실패하면 `0/1`이 되고, 살아 있는지 묻는 검사가 여섯 번 실패하면 컨테이너를 다시 시작한다. 답이 없으면 10초를 기다렸다가 실패로 치므로, 이번에는 `0/1`이 되기까지 40초 가까이 걸렸다. 앞 절의 실험은 그 전에 끝나서 처음과 끝에 모두 `ready=1/1 restarts=0`이다. 여기서도 `a`에서 `c`로 맺은 새 연결은 225번 모두 응답을 받았다. 컨테이너가 다시 시작되는 동안에도 끊기지 않았다.
+
+<Quiz id="frozen" variants={[{"q":"파드 c가 있는 노드에서 Felix가 멈춰 있다. c로 들어오는 연결을 막는 정책을 만들고 바로 새 연결을 맺으면 어떻게 될까?","a":"전처럼 연결된다","no":["정책대로 막힌다","30초 뒤에 막힌다"],"why":"정책은 쿠버네티스 API에만 있고 커널의 규칙은 그대로다. READY가 0/1로 바뀌어도 규칙은 바뀌지 않는다.","at":"커널에는 닿지 않아"},{"q":"노드 2는 Felix가 멈춰 있고 CNI 플러그인은 잘 돈다. 노드 1의 a가 노드 2의 새 파드 e로 보낸 패킷은 어디에서 막혔을까?","a":"노드 2의 규칙 표","no":["노드 2의 경로표","노드 1의 경로표"],"why":"e로 가는 /32는 CNI 플러그인이 넣어 두었다. 그 장치가 규칙 표에 없어서 맨 끝 줄에 걸렸다.","at":"빠진 것은 규칙 한 줄이었다"},{"q":"새 파드로 연결이 안 된 지 10초가 지났고 그 노드의 calico-node는 1/1이다. 이 1/1을 어떻게 읽어야 할까?","a":"멈췄어도 아직 1/1일 수 있다","no":["멈췄다면 벌써 0/1이어야 한다","규칙까지 확인했다는 뜻이다"],"why":"10초마다 묻고 세 번 실패해야 0/1이 된다. 이 실습에서도 30초 넘게 1/1로 남아 있었다.","at":"세 번 실패하면"}]} />
+
+## 데이터스토어가 틀리면 틀린 대로 맞춘다
+
+<Figure caption="podIP가 바뀌자 Felix는 틀린 주소로 /32를 옮겼다">
+<svg width="640" height="440" style="height:440px" role="img" aria-label="Pod 객체의 podIP를 틀린 값으로 바꾸자 Felix가 그 값으로 /32를 적고 실제 IP의 /32를 지웠다. 파드의 eth0는 그대로인데 a가 보낸 패킷은 닿지 못한다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">틀린 값도 그대로 옮긴다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">파드 c의 podIP와 podIPs만 바꿨다</text>
+<rect x="0%" y="56" width="100%" height="50" rx="10" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="4%" y="86" fill="#F5F5F7" font-size="13.5" font-weight="700">c의 Pod 객체</text>
+<text x="96%" y="86" text-anchor="end" fill="#FFB340" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">podIP: 10.42.74.60</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="74%" y1="106" x2="74%" y2="138" stroke="#FFB340" stroke-width="2.2"/><svg x="74%" y="137" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg></g>
+<rect x="52%" y="146" width="44%" height="36" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="74.0%" y="169.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text>
+  <g class="fx-in" style="--d:0.60s"><line x1="74%" y1="182" x2="74%" y2="214" stroke="#FFB340" stroke-width="2.2"/><svg x="74%" y="213" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg></g>
+<text x="70%" y="206" text-anchor="end" fill="#FFB340" font-size="13">그대로</text>
+<rect x="0%" y="222" width="100%" height="116" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="244" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 2의 커널</text>
+<rect x="3%" y="254" width="94%" height="34" rx="6" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/>
+<text x="6%" y="276" fill="#FFB340" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.74.60</text>
+<text x="94%" y="276" text-anchor="end" fill="#FFB340" font-size="13">c의 장치로, 새로 적음</text>
+<rect x="3%" y="296" width="94%" height="34" rx="6" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="6%" y="318" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.74.1</text>
+<text x="94%" y="318" text-anchor="end" fill="#FF8A80" font-size="13">Felix가 지움</text>
+  <g class="fx-in" style="--d:1.00s"><line x1="22%" y1="338" x2="22%" y2="352" stroke="#FF8A80" stroke-width="1.4" stroke-dasharray="4 3"/><text x="22%" y="372" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="27%" y="371" fill="#FF8A80" font-size="13">a가 보낸 패킷</text>
+<rect x="0%" y="388" width="100%" height="46" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="416.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">파드 c의 eth0는 그대로 10.42.74.1</text>
+</svg>
+</Figure>
+
+Felix가 멀쩡히 도는데 `/32`가 틀릴 수도 있다. 파드 `c`는 그대로 두고 쿠버네티스 API에 적힌 IP(`podIP`와 `podIPs`)만 쓰지 않는 주소로 바꿔 봤다. 노드의 kubelet이 곧 올바른 값으로 되돌리기 때문에, 보는 동안에는 kubelet도 얼려 두었다.
+
+<Lab title="손으로 넣은 /32는 통했지만 Felix가 다시 지웠다">
+<Shot src="/img/49/s9.webp" w={1720} h={586} phone={{ src: '/img/49/s9-phone.webp', w: 1170, h: 822 }} name="s9" alt="podIP를 바꾸자 c의 장치로 가는 경로가 틀린 IP로 바뀌고 a에서 실제 IP로는 no reply. 실제 IP의 /32를 손으로 넣자 HTTP 200이 되지만 얼마 뒤 지워지고 다시 no reply. podIP가 돌아오자 경로도 돌아온다" />
+</Lab>
+
+Felix는 `podIP`가 파드의 `eth0`와 맞는지 따지지 않았다. 새 값으로 `/32`를 적고, 실제 IP의 `/32`는 지웠다. 실제 IP를 손으로 넣자 바로 통했지만 다음 확인 때 모르는 줄이라 지워졌다.
+
+그래서 손으로 넣은 `/32`가 1분 반 안에 또 사라진다면 누가 지우는지보다 Felix가 무엇을 보고 있는지를 찾아야 한다.
+
+### Typha의 사본이 낡아도 같은 일이 난다
+
+<Figure caption="이슈에 적힌 상황: 새 파드를 모르는 사본을 받아 그 파드의 /32를 지웠다">
+<svg width="640" height="274" style="height:274px" role="img" aria-label="API 서버에는 새 파드가 있지만 Typha의 사본은 낡아 새 파드를 모른다. Felix는 그 사본을 받아 새 파드의 /32를 모르는 경로로 보고 지운다. cali 장치는 남는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">낡은 사본이 멀쩡한 경로를 지웠다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">이슈 #5173, Calico v3.21.1</text>
+<rect x="0%" y="60" width="29%" height="74" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="14.5%" y="92.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">API 서버</text><text x="14.5%" y="112.0" text-anchor="middle" fill="#A1A1A6" font-size="13">새 파드 있음</text>
+<rect x="35.5%" y="60" width="29.0%" height="74" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="50.0%" y="92.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Typha</text><text x="50.0%" y="112.0" text-anchor="middle" fill="#FFB340" font-size="13">새 파드 모름</text>
+  <g class="fx-in" style="--d:0.60s"><line x1="29.5%" y1="97" x2="35.2%" y2="97" stroke="#A1A1A6" stroke-width="1.4"/><svg x="35.2%" y="97" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#A1A1A6"/></svg></g>
+<rect x="71%" y="60" width="29%" height="74" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="85.5%" y="92.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text><text x="85.5%" y="112.0" text-anchor="middle" fill="#A1A1A6" font-size="13">새 파드 모름</text>
+  <g class="fx-in" style="--d:1.00s"><line x1="65.0%" y1="97" x2="70.7%" y2="97" stroke="#FFB340" stroke-width="1.4"/><svg x="70.7%" y="97" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FFB340"/></svg></g>
+  <g class="fx-in" style="--d:1.10s"><line x1="85.5%" y1="134" x2="85.5%" y2="178" stroke="#FFB340" stroke-width="2.2"/><svg x="85.5%" y="177" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg><text x="83%" y="164" text-anchor="end" fill="#FFB340" font-size="13">모르는 줄이라 지운다</text></g>
+<rect x="0%" y="186" width="100%" height="82" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="208" fill="#F5F5F7" font-size="13.5" font-weight="700">그 노드의 커널</text>
+<rect x="3%" y="218" width="45%" height="38" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="25.5%" y="242.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali 장치</text>
+<rect x="52%" y="218" width="45%" height="38" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="74.5%" y="242" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">/32</text>
+</svg>
+</Figure>
+
+Calico v3.21.1의 [이슈 #5173](https://github.com/projectcalico/calico/issues/5173)에는 `cali` 장치는 있는데 그 파드의 `/32`가 지워졌다고 적혀 있다. 문제가 난 노드에서 새 파드는 늘, 있던 파드는 일부가 이렇게 됐다. 그 노드들은 모두 같은 Typha에 붙어 있었고, 그 Typha는 낡은 데이터를 주고 있었다. Felix 로그에는 그 `/32`를 `unexpected route`라고 적고도 바로 지우지 않다가, 장치가 생긴 지 14초에 지운 기록이 남아 있다. 그 Typha를 다시 시작하자 풀렸다. v3.21.0에서 들어온 버그였고, v3.21.3에서 고쳤다. 이 사례는 재현하지 않았다. 위 실험에서 본 것은 입력이 틀리면 Felix가 틀린 대로 맞춘다는 같은 성질이다.
+
+<Quiz id="wrong" variants={[{"q":"사라진 /32를 손으로 넣었더니 통하다가 1분쯤 뒤 또 사라졌다. Felix는 멀쩡히 돌고 있다. 무엇부터 볼까?","a":"Pod 객체에 적힌 podIP","no":["노드에 있는 cali 장치","노드의 iptables 규칙"],"why":"손으로 넣어 통했으니 장치와 규칙은 괜찮다. Felix가 지웠다면 Felix가 보는 값에 그 IP가 없는 것이다.","at":"Felix가 무엇을 보고 있는지를 찾아야 한다"},{"q":"파드 c의 podIP를 틀린 값으로 바꾸자 실제 IP로 보낸 요청이 실패했다. 무엇이 바뀌어서일까?","a":"노드에 적힌 경로","no":["파드의 eth0 주소","파드의 cali 장치"],"why":"Felix가 틀린 IP로 경로를 새로 적고 실제 IP의 경로를 지웠다. 파드 안의 주소와 장치는 그대로였다.","at":"맞는지 따지지 않았다"},{"q":"이슈 #5173에서는 새 파드의 /32가 지워졌다. Felix는 왜 그 줄을 모르는 줄로 봤을까?","a":"Typha의 데이터에 새 파드가 없어서","no":["API 서버에 새 파드가 없어서","노드에 새 파드의 장치가 없어서"],"why":"문제의 노드는 모두 낡은 데이터를 주는 Typha 하나에 붙어 있었다. 장치는 남아 있었다고 적혀 있다.","at":"낡은 데이터를 주고 있었다"}]} />
+
+## Canal에서는 다른 노드로 가는 길만 넘어간다
+
+<Figure caption="파드의 /32와 규칙은 그대로 Felix가 맡고, 대역 경로만 flanneld가 적는다">
+<svg width="640" height="302" style="height:302px" role="img" aria-label="Calico만 쓸 때는 Felix가 규칙, /32, 다른 노드로 가는 대역 경로를 모두 적는다. Canal에서는 규칙과 /32는 Felix가, 대역 경로는 flanneld가 적는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Canal에서는 한 줄만 flanneld로 간다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드의 커널에 적는 주체</text>
+<text x="11.5%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Calico만</text>
+<text x="50%" y="74" text-anchor="middle" fill="#A1A1A6" font-size="13.5">커널</text>
+<text x="88.5%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Canal</text>
+<rect x="32%" y="98" width="36%" height="52" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="119.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">규칙</text><text x="50.0%" y="139.0" text-anchor="middle" fill="#A1A1A6" font-size="13">파드로 들어갈 때</text>
+<rect x="32%" y="170" width="36%" height="52" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="191.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">/32</text><text x="50.0%" y="211.0" text-anchor="middle" fill="#A1A1A6" font-size="13">이 노드의 파드</text>
+<rect x="32%" y="242" width="36%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="50.0%" y="263.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">대역 경로</text><text x="50.0%" y="283.0" text-anchor="middle" fill="#A1A1A6" font-size="13">다른 노드</text>
+<rect x="0%" y="98" width="23%" height="196" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="11.5%" y="201.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text>
+<rect x="77%" y="98" width="23%" height="124" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="88.5%" y="165.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text>
+<rect x="77%" y="242" width="23%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="88.5%" y="273.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">flanneld</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="23%" y1="124" x2="31.5%" y2="124" stroke="#30D158" stroke-width="1.4"/><svg x="31.5%" y="124" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="77%" y1="124" x2="68.8%" y2="124" stroke="#30D158" stroke-width="1.4"/><svg x="68.8%" y="124" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:0.40s"><line x1="23%" y1="196" x2="31.5%" y2="196" stroke="#30D158" stroke-width="1.4"/><svg x="31.5%" y="196" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="77%" y1="196" x2="68.8%" y2="196" stroke="#30D158" stroke-width="1.4"/><svg x="68.8%" y="196" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="23%" y1="268" x2="31.5%" y2="268" stroke="#30D158" stroke-width="1.4"/><svg x="31.5%" y="268" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:1.20s"><line x1="77%" y1="268" x2="68.8%" y2="268" stroke="#FFB340" stroke-width="1.4"/><svg x="68.8%" y="268" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#FFB340"/></svg></g>
+</svg>
+</Figure>
+
+Canal은 Calico와 flannel을 함께 쓰는 구성이다. 같은 노드 세 대에 Canal을 올리고 경로를 봤다.
+
+<Lab title="다른 노드의 대역이 flannel.1로 가고, blackhole 줄이 없다">
+<Shot src="/img/49/s10.webp" w={1720} h={733} phone={{ src: '/img/49/s10-phone.webp', w: 1170, h: 1512 }} name="s10" alt="Canal의 jd-k-worker에는 felix와 flanneld가 돌고 bird는 없다. 다른 노드의 /24는 flannel.1로 가고 파드의 /32는 metric 1024로 있다. b의 /32를 지우면 ip route get이 eth0의 기본 경로를 고른다" />
+</Lab>
+
+다른 노드로 가는 줄은 [flanneld가 Node 객체를 보고](/48) 적는다. 파드의 `/32`와 규칙은 여기서도 Felix 몫이다. Felix를 멈추고 새 파드를 띄우자 Calico만 쓸 때와 똑같이 막혔다.
+
+`/32`가 없을 때는 달랐다. 이 노드에는 `blackhole` 줄이 없어서, 커널이 `b`의 IP에 기본 경로를 골랐다. 패킷이 버려지지 않고 `eth0`로 나가게 된다. 요청을 보낸 쪽에는 둘 다 응답 없음으로 보인다.
+
+## Running인데 안 될 때 보는 차례
+
+<Figure caption="위에서부터 보고, 처음 빠진 조각에서 오른쪽을 본다">
+<svg width="640" height="402" style="height:402px" role="img" aria-label="받는 파드가 있는 노드에서 /32, 장치, 규칙 순서로 본다. /32가 100초 뒤에도 없으면 Pod의 podIP를, 장치가 없으면 CNI 플러그인을, 규칙이 없으면 Felix를 본다. 셋 다 있으면 정책과 앱을 본다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">빠진 조각이 볼 곳을 알려 준다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">받는 파드가 있는 노드에서 차례로</text>
+<circle cx="3.5%" cy="89" r="10" fill="none" stroke="#30D158" stroke-width="1.4"/><text x="3.5%" y="93.5" text-anchor="middle" fill="#30D158" font-size="12.5" font-weight="700">1</text>
+<rect x="8%" y="62" width="38%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="27.0%" y="84.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">/32가 있나</text><text x="27.0%" y="104.0" text-anchor="middle" fill="#A1A1A6" font-size="13">그 IP로 가는 경로</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="46%" y1="89" x2="58%" y2="89" stroke="#FF8A80" stroke-width="1.4"/><svg x="58%" y="89" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FF8A80"/></svg><text x="52%" y="80" text-anchor="middle" fill="#FF8A80" font-size="13">없다</text></g>
+<rect x="59%" y="62" width="41%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="79.5%" y="84.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">장치가 있나</text><text x="79.5%" y="104.0" text-anchor="middle" fill="#A1A1A6" font-size="13">없으면 CNI 플러그인</text>
+  <g class="fx-in" style="--d:0.40s"><line x1="79.5%" y1="116" x2="79.5%" y2="150" stroke="#F5F5F7" stroke-width="2"/><svg x="79.5%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="82%" y="141" fill="#A1A1A6" font-size="13">있다</text></g>
+<rect x="59%" y="158" width="41%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="79.5%" y="180.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Pod의 podIP</text><text x="79.5%" y="200.0" text-anchor="middle" fill="#A1A1A6" font-size="13">100초 뒤 경로 없음</text>
+  <g class="fx-in" style="--d:0.70s"><line x1="27%" y1="116" x2="27%" y2="246" stroke="#F5F5F7" stroke-width="2"/><svg x="27%" y="245" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="29.5%" y="188" fill="#A1A1A6" font-size="13">있다</text></g>
+<circle cx="3.5%" cy="281" r="10" fill="none" stroke="#30D158" stroke-width="1.4"/><text x="3.5%" y="285.5" text-anchor="middle" fill="#30D158" font-size="12.5" font-weight="700">2</text>
+<rect x="8%" y="254" width="38%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="27.0%" y="276.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">규칙이 있나</text><text x="27.0%" y="296.0" text-anchor="middle" fill="#A1A1A6" font-size="13">그 장치의 한 줄</text>
+  <g class="fx-in" style="--d:1.00s"><line x1="46%" y1="281" x2="58%" y2="281" stroke="#FF8A80" stroke-width="1.4"/><svg x="58%" y="281" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FF8A80"/></svg><text x="52%" y="272" text-anchor="middle" fill="#FF8A80" font-size="13">없다</text></g>
+<rect x="59%" y="254" width="41%" height="54" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="79.5%" y="276.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Felix</text><text x="79.5%" y="296.0" text-anchor="middle" fill="#A1A1A6" font-size="13">멈췄거나 늦다</text>
+  <g class="fx-in" style="--d:1.30s"><line x1="27%" y1="308" x2="27%" y2="342" stroke="#F5F5F7" stroke-width="2"/><svg x="27%" y="341" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="29.5%" y="333" fill="#A1A1A6" font-size="13">있다</text></g>
+<rect x="8%" y="350" width="38%" height="44" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="27.0%" y="377.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">정책과 앱을 본다</text>
+</svg>
+</Figure>
+
+`hostNetwork: true`인 파드는 노드의 네트워크를 그대로 써서 `cali` 장치와 `/32`가 원래 없으니 이 차례에서 뺀다. 나머지는 받는 파드가 있는 노드에서 `/32`부터 본다. 장치가 없어지면 `/32`도 함께 없어지므로, `/32`가 있으면 장치는 따로 보지 않아도 된다.
+
+| 볼 것 | 명령 |
+| --- | --- |
+| `/32` | `ip route show <IP>`. IP는 파드 안 `ip addr`에서 읽는다 |
+| 장치 | 파드 안 `cat /sys/class/net/eth0/iflink`의 번호를 노드의 `ip link`에서 찾는다 |
+| 규칙 | `iptables-save \| grep -- '-o <cali 장치> '` |
+| `podIP` | `kubectl get pod -o wide`의 IP를 파드 안의 IP와 견준다 |
+
+규칙 명령이 아무것도 찍지 않으면 `nft list ruleset`부터 본다. kube-proxy가 nftables 모드이면 Felix도 따로 설정하지 않아도 규칙을 nftables로 적는다(v3.32부터의 기본값).
+
+장치는 있는데 `/32`만 없으면 100초쯤 뒤에 한 번 더 본다. 돌아왔다면 무언가가 지운 것이고, 여전히 없다면 Felix가 멈췄거나 Felix가 보는 값이 틀린 것이다. Calico 문서와 로그에는 이 값이 WorkloadEndpoint라는 이름으로 나온다. 데이터스토어가 쿠버네티스 API이면 Pod 객체에서 만들어지므로 `podIP`부터 본다. `podIP`도 맞고 Typha를 쓰고 있으면, 문제가 난 노드가 모두 같은 Typha에 붙어 있는지 본다.
+
+규칙만 없으면 Felix가 늦거나 멈춘 쪽이다. 이때 `calico-node`가 `1/1`이라고 넘기지 않는다. 앞에서 40초 가까이 `1/1`이었던 것은 프로세스를 통째로 멈췄을 때다. 상태 검사에는 답하면서 일을 못 하면 더 오래, 낡은 데이터를 받고 있으면 계속 `1/1`이다.
+
+다른 노드에서 보낼 때만 안 되면 보내는 노드에서 받는 노드의 `/26` 줄을 본다. 다 있는데 안 되면 규칙이 가리키는 `cali-tw-` 체인의 정책과 파드 안의 프로그램을 본다.
+
+## 실습에서 쓴 명령
+
+Docker, kind, kubectl, curl, bc가 있는 리눅스에서 root로 돌린다. 파일은 모두 한 폴더에 둔다. 파드 IP는 클러스터를 만들 때마다 달라질 수 있다.
+
+```bash title="up.sh — 클러스터와 파드 셋"
+# 노드 세 대에 Calico v3.33.1만 설치하고 파드 셋을 띄운다
+set -e
+kind create cluster --name jd-k --config - <<'Y'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking: { disableDefaultCNI: true, podSubnet: 10.42.0.0/16 }
+nodes: [{ role: control-plane }, { role: worker }, { role: worker }]
+Y
+# 시스템 파드는 컨트롤 플레인에만 뜨게 한다. 실습 파드는 노드를 직접 지정하므로 그대로 뜬다
+kubectl cordon jd-k-worker > /dev/null; kubectl cordon jd-k-worker2 > /dev/null
+curl -fsSL https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml | kubectl apply -f - > /dev/null
+kubectl -n kube-system rollout status ds/calico-node --timeout=600s
+. ./lab.env
+run a jd-k-worker; run b jd-k-worker; run c jd-k-worker2
+kubectl get pod -o wide
+```
+
+```bash title="lab.env — . ./lab.env 로 불러 쓴다"
+# on <노드> <명령>: 그 노드의 네트워크에서 이 컴퓨터의 명령을 돌린다
+on() { local n=$1; shift; nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$n")" -n "$@"; }
+# run <이름> <노드>: HTTP 서버 파드를 그 노드에 띄운다
+run() {
+  kubectl run "$1" --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --overrides="{\"spec\":{\"nodeName\":\"$2\",\"terminationGracePeriodSeconds\":0}}" -- netexec --http-port=8080 > /dev/null
+  kubectl wait --for=condition=Ready "pod/$1" --timeout=120s > /dev/null
+}
+ip_of() { kubectl get pod "$1" -o jsonpath='{.status.podIP}'; }
+# ask <파드> <파드>: 앞 파드에서 뒤 파드로 새 연결을 맺는다
+ask() { kubectl exec "$1" -- curl -s -m 2 -o /dev/null -w "$1 -> $2: HTTP %{http_code}\n" "http://$(ip_of "$2"):8080/" 2> /dev/null | sed 's/HTTP 000/no reply/'; }
+# dev_of <노드> <IP>: 그 /32 경로가 가리키는 장치
+dev_of() { on "$1" ip route show "$2" | grep -o 'cali[0-9a-f]*'; }
+# rules <노드>: 파드로 들어가는 패킷을 나누는 규칙(하위 체인 포함). 걸린 패킷 수, 갈 곳, 나가는 장치
+rules() { docker exec "$1" iptables -L -nvx 2> /dev/null | awk '/^Chain/ {p = $2 ~ /^cali-to-wl-dispatch/} p && $1 ~ /^[0-9]+$/ {print $1, $3, $7}'; }
+felix() { docker exec "$1" pgrep -f 'component felix'; }
+node_pod() { kubectl -n kube-system get pod -l k8s-app=calico-node --field-selector "spec.nodeName=$1" --no-headers | awk '{print "ready=" $2, "restarts=" $4}'; }
+since() { printf '%5.1fs' "$(echo "$(date +%s.%N) - $1" | bc)"; }
+```
+
+```bash title="drift.sh — bash drift.sh jd-k-worker b"
+# drift.sh <노드> <파드>: 돌아온 뒤 기다리는 시간을 바꿔 가며 파드의 /32를 다섯 번 지우고, 돌아올 때까지 잰다
+. ./lab.env
+ip=$(ip_of "$2"); dev=$(dev_of "$1" "$ip")
+for wait in 10 85 15 50 70; do
+  sleep $wait; t0=$(date +%s.%N); on "$1" ip route del "$ip"
+  printf 'deleted %s  ' "$(date -d "@$t0" +%T)"
+  until [ "$(dev_of "$1" "$ip")" = "$dev" ]; do sleep .1; done
+  echo "back $(date +%T)  after $(since "$t0")"
+done
+```
+
+```bash title="both.sh — bash both.sh jd-k-worker b"
+# both.sh <노드> <파드>: 파드의 규칙과 /32를 함께 지우고, 같은 노드에 새 파드 x를 띄운다
+. ./lab.env
+ip=$(ip_of "$2"); dev=$(dev_of "$1" "$ip")
+rule() { docker exec "$1" iptables-save -t filter 2> /dev/null | grep -- "-A cali-to-wl-dispatch.* -o $dev "; }
+docker exec "$1" sh -c "iptables -D $(rule "$1" | sed 's/^-A //')"; on "$1" ip route del "$ip"
+t0=$(date +%s.%N); echo "$(since "$t0") rule and route deleted"
+run x "$1" & 
+until [ -n "$(rule "$1")" ]; do sleep .05; done; echo "$(since "$t0") rule back"
+until [ -n "$(dev_of "$1" "$ip")" ]; do sleep .05; done; echo "$(since "$t0") route back"
+wait; kubectl delete pod x --now > /dev/null
+```
+
+```bash title="stray.sh — bash stray.sh jd-k-worker2 c"
+# stray.sh <노드> <파드>: Calico가 모르는 경로 셋을 넣고 200초 뒤에 무엇이 남는지 본다
+. ./lab.env
+dev=$(dev_of "$1" "$(ip_of "$2")"); t0=$(date +%s.%N)
+on "$1" ip route add 198.51.100.7 dev "$dev"
+on "$1" ip route add 198.51.100.8 dev eth0 proto 80
+on "$1" ip route add 198.51.100.9 dev eth0
+on "$1" ip -d route show | grep 198.51.100 | cut -d' ' -f2-6 | sed 's/^/added /'
+left() { on "$1" ip route show | grep -o '^198.51.100.[0-9]*'; }
+prev=$(left "$1")
+while [ "$(echo "$(date +%s.%N) - $t0 < 200" | bc)" = 1 ]; do
+  now=$(left "$1"); for r in $prev; do echo "$now" | grep -qx "$r" || echo "$(since "$t0") $r gone"; done; prev=$now; sleep .2
+done
+echo "$(since "$t0") left: $prev"; on "$1" ip route del 198.51.100.9
+```
+
+```bash title="frozen.sh — bash frozen.sh jd-k-worker2 c"
+# frozen.sh <노드> <파드>: 그 노드의 Felix만 멈춘 채 새 파드 e, 지운 파드 d, 새 정책을 차례로 본다
+. ./lab.env
+kubectl delete pod d e --ignore-not-found --now > /dev/null; run d "$1"; sleep 3
+dip=$(ip_of d); ddev=$(dev_of "$1" "$dip"); echo "$2: $(dev_of "$1" "$(ip_of "$2")")  d: $ddev"; node_pod "$1"
+pid=$(felix "$1"); docker exec "$1" kill -STOP "$pid"; echo "# Felix stopped"; ask a "$2"
+run e "$1"; kubectl get pod e -o wide --no-headers | awk '{print $1, $2, $3, $6}'
+on "$1" ip route show "$(ip_of e)"; rules "$1" | grep DROP; ask a e; echo "# rules"; rules "$1"
+kubectl delete pod d --now > /dev/null; sleep 1
+echo "d: routes $(on "$1" ip route show "$dip" | wc -l), rules $(rules "$1" | grep -c "$ddev")"
+kubectl apply -f - > /dev/null <<Y
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: deny-$2 }
+spec: { podSelector: { matchLabels: { run: $2 } }, policyTypes: [Ingress] }
+Y
+sleep 2; echo "# policy deny-$2 created"; ask a "$2"; node_pod "$1"
+[ "$(felix "$1")" = "$pid" ] && docker exec "$1" kill -CONT "$pid"; echo "# Felix resumed"; sleep 2
+ask a e; ask a "$2"; echo "d: rules $(rules "$1" | grep -c "$ddev")"; node_pod "$1"
+kubectl delete networkpolicy "deny-$2" > /dev/null; kubectl delete pod e --now > /dev/null
+```
+
+```bash title="probe.sh — bash probe.sh jd-k-worker2 c"
+# probe.sh <노드> <파드>: Felix를 멈춘 채 새 파드 e를 띄우고, calico-node의 상태와 두 파드의 응답이 바뀔 때마다 찍는다
+. ./lab.env
+t0=$(date +%s.%N); docker exec "$1" kill -STOP "$(felix "$1")"; run e "$1"; prev=; n=0; ok=0
+while [ "$(echo "$(date +%s.%N) - $t0 < 90" | bc)" = 1 ]; do
+  c=$(ask a "$2"); n=$((n + 1)); case $c in *200) ok=$((ok + 1)) ;; esac
+  now="$(node_pod "$1")  $c  $(ask a e)"; [ "$now" != "$prev" ] && echo "$(since "$t0") $now"; prev=$now
+done
+echo "a -> $2: $ok of $n requests answered"; kubectl delete pod e --now > /dev/null
+```
+
+```bash title="wrong.sh — bash wrong.sh jd-k-worker2 c 10.42.74.60"
+# wrong.sh <노드> <파드> <안 쓰는 IP>: 파드의 status.podIP를 틀린 값으로 바꾸고 노드의 경로를 본다
+. ./lab.env
+ip=$(ip_of "$2"); dev=$(dev_of "$1" "$ip")
+get() { kubectl exec a -- curl -s -m 1 -o /dev/null -w "a -> $ip: HTTP %{http_code}\n" "http://$ip:8080/" 2> /dev/null | sed 's/HTTP 000/no reply/'; }
+routes() { on "$1" ip route show dev "$dev" | awk '{print "  route " $1}'; }
+# 표시용 경로를 넣고 지워지기를 기다려 Felix의 확인 시각을 안다. 다음 확인 직전에 시작해 kubelet을 얼리는 시간을 줄인다
+on "$1" ip route add 198.51.100.7 dev "$dev"; while on "$1" ip route show | grep -q 198.51.100.7; do sleep .1; done; sleep 70
+# kubelet이 podIP를 바로 되돌리므로 잠시 얼린다
+trap 'docker exec "$1" pkill -CONT -x kubelet' EXIT; docker exec "$1" pkill -STOP -x kubelet
+kubectl patch pod "$2" --subresource=status --type=merge -p "{\"status\":{\"podIP\":\"$3\",\"podIPs\":[{\"ip\":\"$3\"}]}}" > /dev/null
+echo "# podIP $ip -> $3"; sleep 1; routes "$1"; get
+on "$1" ip route add "$ip" dev "$dev"; t0=$(date +%s.%N); echo "# added $ip by hand"; get
+while on "$1" ip route show "$ip" | grep -q .; do sleep .1; done; echo "# $(since "$t0") later"; routes "$1"; get
+docker exec "$1" pkill -CONT -x kubelet; until on "$1" ip route show "$ip" | grep -q .; do sleep .1; done
+echo "# podIP back to $(ip_of "$2")"; routes "$1"; get
+```
+
+맨 위 화면은 `docker exec jd-k-worker2 kill -STOP $(felix jd-k-worker2)`로 Felix를 멈추고 `run e jd-k-worker2`로 파드를 띄운 뒤 12초를 기다려 찍었다. 풀 때는 `-CONT`를 쓴다. Canal은 `up.sh`의 `calico.yaml`을 `canal.yaml`로, `ds/calico-node`를 `ds/canal`로, `lab.env`의 `k8s-app=calico-node`를 `k8s-app=canal`로 바꾸고 매니페스트의 10.244.0.0/16을 10.42.0.0/16으로 고쳐 올렸다. 다 쓰면 `kind delete cluster --name jd-k`로 지운다.
+
+## 실습 환경과 한계
+
+- Ubuntu 24.04 VM · 커널 6.8.0-147 · arm64 · Docker 29.1.3 · kind 개발판(v0.34.0-alpha) · Kubernetes v1.38.0 · containerd 2.4.3 · Calico v3.33.1(Canal의 flannel은 v0.24.4)
+- `calico.yaml`의 기본값 그대로다. 데이터스토어는 쿠버네티스 API, 캡슐화는 IPIP, Typha는 쓰지 않는다. kube-proxy는 iptables 모드이고, Felix의 `nftablesMode`는 `Auto`(v3.31까지는 `Disabled`)라 kube-proxy를 따라 iptables(nf_tables 백엔드)를 골랐다. nftables나 eBPF 방식에서는 규칙이 적히는 곳과 다시 읽는 주기가 다를 수 있다.
+- 90초, 3분, `metric 1024`(`ipv4NormalRoutePriority`, v3.32에서 생김)는 v3.33의 Felix 기본값이다. Canal의 매니페스트는 규칙 쪽을 60초로 줄여 놓았다.
+- Felix는 `SIGSTOP`으로 멈췄다. 스스로 죽는 경우나, 떠 있으면서 규칙을 쓰지 못하는 경우는 재지 않았다.
+- 노드 세 대는 한 VM 안의 컨테이너이고 파드는 열 개가 안 된다. 파드가 많은 노드에서 Felix가 따라잡는 시간은 이보다 길 수 있다.
+
+## 정리
+
+Felix는 데이터스토어를 보고 커널의 경로와 규칙을 맞춘다. 패킷은 커널이 나르기 때문에 Felix가 멈춰도 있던 파드로는 통한다. 대신 새 파드, 새 정책, 지워진 줄의 복구처럼 새로 써야 하는 것이 밀린다. 누가 `/32`를 지웠다면 90초 남짓 안에 돌아온다. 돌아오지 않거나 넣어도 지워진다면 Felix가 살아 있는지와 Pod 객체의 `podIP`를 본다.
+
+## 참고 자료
+
+- [Component architecture, Calico 문서](https://docs.tigera.io/calico/latest/reference/architecture/overview) (Felix, BIRD, confd, Typha의 역할)
+- [Typha overview, Calico 문서](https://docs.tigera.io/calico/latest/reference/typha/overview)
+- [Felix configuration, Calico 문서](https://docs.tigera.io/calico/latest/reference/resources/felixconfig) (`routeRefreshInterval`, `iptablesRefreshInterval`, `removeExternalRoutes`)
+- [route_table.go의 다시 읽기와 유예 시간, Calico v3.33.1](https://github.com/projectcalico/calico/blob/v3.33.1/felix/routetable/route_table.go)
+- [main_route_table_policy.go의 자기 경로 판정, Calico v3.33.1](https://github.com/projectcalico/calico/blob/v3.33.1/felix/routetable/ownershippol/main_route_table_policy.go)
+- [table.go의 규칙 다시 읽기, Calico v3.33.1](https://github.com/projectcalico/calico/blob/v3.33.1/felix/iptables/table.go)
+- [dataplane_linux.go의 SetupRoutes, Calico v3.33.1](https://github.com/projectcalico/calico/blob/v3.33.1/cni-plugin/pkg/dataplane/linux/dataplane_linux.go) (CNI 플러그인이 넣는 `/32`)
+- [v3.33.0 릴리스 노트](https://github.com/projectcalico/calico/blob/v3.33.1/release-notes/v3.33.0-release-notes.md) (IPIP 경로를 Felix가 적게 된 변경)
+- [Route entries get deleted by felix due to stale data from typha, 이슈 #5173](https://github.com/projectcalico/calico/issues/5173)
+- [v3.21.3 릴리스 노트](https://github.com/projectcalico/calico/blob/release-v3.21/calico/_includes/release-notes/v3.21.3-release-notes.md) (낡은 데이터를 주던 버그의 수정)
