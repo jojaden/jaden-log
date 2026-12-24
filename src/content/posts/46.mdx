@@ -1,0 +1,685 @@
+---
+title: "쿠버네티스 CNI와 IPAM — 빈 노드에서 파드 IP가 바닥났다"
+description: "파드 IP를 쓰는 파드가 하나도 없는 노드에 파드를 띄웠더니 ContainerCreating에서 멈췄다. 이벤트에는 남은 IP가 없다고 찍혔다."
+pubDate: 2026-12-24T18:00:00+09:00
+category: "Infra"
+subcategory: "Kubernetes"
+tags: ["Kubernetes", "CNI", "IPAM", "Calico", "containerd"]
+---
+
+<Lead>
+파드 IP를 쓰는 파드가 하나도 없는 노드에 파드를 띄웠더니 `ContainerCreating`에서 멈췄다. 이벤트에는 남은 IP가 없다고 찍혔다. 노드에서 주소를 적어 두는 폴더를 열어 보니 다섯 칸이 정말 다 차 있었다. 이 주소는 누가 썼을까?
+</Lead>
+
+<Lab title="IP를 받은 파드는 없는데 주소 파일은 다섯 개다">
+<Shot src="/img/46/stuck.webp" w={1720} h={669} phone={{ src: '/img/46/stuck-phone.webp', w: 1170, h: 1182 }} name="stuck" alt="jd-one은 5초째 ContainerCreating이고 IP는 none. 이벤트는 no IP addresses available in range set 10.42.0.9-10.42.0.14. 폴더에는 10.42.0.10부터 .14까지 파일 다섯 개" />
+</Lab>
+
+이 폴더에 파일을 쓰는 프로그램부터 찾아간다.
+
+<Quiz id="pre" pre variants={[{"q":"파드를 만들며 플러그인 셋을 차례로 부른다. 첫째가 주소를 적었고 셋째는 실행 파일이 없어 실패했다. 지울 때는 셋째부터 거꾸로 부르고, 실패하면 거기서 멈춘다. 첫째가 적은 주소는 어떻게 될까?","a":"적힌 채로 남는다","no":["바로 지워진다","셋째가 대신 지운다"],"why":"지우기가 셋째에서 멈추니 주소를 적은 첫째는 불리지 않는다. 적은 쪽이 불려야 주소가 지워진다.","at":"부터 시작해 첫걸음에서 또 실패하고 끝난다"}]} />
+
+## 파드 IP는 배정된 노드 안에서 정해진다
+
+<Figure caption="스케줄러는 노드까지만 고르고, 주소는 맨 아래 host-local이 고른다">
+<svg width="640" height="564" style="height:564px" role="img" aria-label="스케줄러가 노드를 고르고, 그 노드 안에서 kubelet, containerd, calico, host-local 순서로 부른다. host-local은 주소 다섯 칸 가운데 빈 칸 .12에 적는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">IP는 노드가 정해진 뒤 그 노드 안에서 나온다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">위에서 아래로 부르고, 맨 끝에서 주소를 고른다</text>
+<rect x="14%" y="58" width="72%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="17%" y="81.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kube-scheduler</text>
+<line x1="50%" y1="96" x2="50%" y2="140" stroke="#A1A1A6" stroke-width="1.4"/><svg x="50%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<text x="53%" y="119" fill="#A1A1A6" font-size="13">노드를 고른다</text>
+<rect x="0%" y="132" width="100%" height="420" rx="14" fill="rgba(255,255,255,.025)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="4%" y="157" fill="#A1A1A6" font-size="13" font-weight="700">노드 jd-k-worker</text>
+<rect x="8%" y="168" width="84%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="11%" y="191.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">kubelet</text>
+<text x="89.5%" y="191.0" text-anchor="end" fill="#A1A1A6" font-size="13">노드의 파드 관리</text>
+<rect x="8%" y="252" width="84%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="11%" y="275.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">containerd</text>
+<text x="89.5%" y="275.0" text-anchor="end" fill="#A1A1A6" font-size="13">컨테이너 런타임</text>
+<rect x="8%" y="336" width="84%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="11%" y="359.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">calico</text>
+<text x="89.5%" y="359.0" text-anchor="end" fill="#A1A1A6" font-size="13">CNI 플러그인</text>
+<rect x="8%" y="420" width="84%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="11%" y="443.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">host-local</text>
+<text x="89.5%" y="443.0" text-anchor="end" fill="#A1A1A6" font-size="13">IPAM 플러그인</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="50%" y1="206" x2="50%" y2="244" stroke="#A1A1A6" stroke-width="1.4"/><svg x="50%" y="243" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="53%" y="233" fill="#A1A1A6" font-size="13">파드를 띄우라고 한다</text></g>
+  <g class="fx-in" style="--d:0.55s"><line x1="50%" y1="290" x2="50%" y2="328" stroke="#A1A1A6" stroke-width="1.4"/><svg x="50%" y="327" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="53%" y="317" fill="#A1A1A6" font-size="13">실행한다</text></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="50%" y1="374" x2="50%" y2="412" stroke="#A1A1A6" stroke-width="1.4"/><svg x="50%" y="411" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="53%" y="401" fill="#A1A1A6" font-size="13">주소를 달라고 부른다</text></g>
+  <g class="fx-in" style="--d:1.30s"><line x1="50%" y1="458" x2="50%" y2="490" stroke="#30D158" stroke-width="1.4"/><svg x="50%" y="489" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="53%" y="482" fill="#30D158" font-size="13" font-weight="700">빈 칸에 적는다</text></g>
+<rect x="8.5%" y="500" width="15.8%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="16.4%" y="520.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.10</text>
+<rect x="25.3%" y="500" width="15.8%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="33.2%" y="520.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.11</text>
+<rect x="42.1%" y="500" width="15.799999999999997%" height="30" rx="5" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/>
+<text x="50.0%" y="520.0" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.12</text>
+<rect x="58.9%" y="500" width="15.800000000000004%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="66.8%" y="520.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.13</text>
+<rect x="75.7%" y="500" width="15.799999999999997%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="83.6%" y="520.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.14</text>
+</svg>
+</Figure>
+
+파드를 만들면 스케줄러가 노드를 고른다. 이때까지 파드에는 IP가 없다. 그 노드의 `kubelet`이 컨테이너 런타임인 containerd에 파드를 띄우라고 하면, containerd는 컨테이너보다 먼저 파드의 네트워크 네임스페이스(netns)를 만든다. containerd는 이 네임스페이스를 파일로 고정해 두고, 파드의 pause 컨테이너는 거기에 들어간다. 이 순서는 [CRI 편](/38)에서 다뤘다.
+
+빈 네임스페이스에 장치와 주소를 넣는 일은 containerd가 직접 하지 않는다. **CNI(Container Network Interface) 플러그인**이라는 실행 파일을 불러 맡긴다. 이 노드의 CNI 플러그인은 `calico`다. `calico`는 주소만 고르는 프로그램을 따로 부르는데, 이것이 IPAM(IP Address Management) 플러그인이고 여기서는 `host-local`이다.
+
+예전에는 kubelet에도 CNI 설정을 읽는 옵션이 있었다. 이 옵션은 쿠버네티스 1.24에서 없어졌고, 지금은 런타임이 맡는다.
+
+## 만들 때와 지울 때는 부르는 순서가 반대다
+
+<Figure caption="calico와 host-local이 .12를 적고, 지울 때는 bandwidth부터 거꾸로 올라온다">
+<svg width="640" height="330" style="height:330px" role="img" aria-label="ADD는 calico, portmap, bandwidth 순서로 내려가고 DEL은 bandwidth, portmap, calico 순서로 올라간다. host-local은 calico가 부른다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">지울 때는 거꾸로 부른다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">숫자는 부른 시각의 초, 상자는 목록의 순서</text>
+<text x="9%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ADD</text>
+<text x="91%" y="72" text-anchor="middle" fill="#30D158" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">DEL</text>
+<rect x="22%" y="88" width="56%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="25%" y="111.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">calico</text>
+<rect x="22%" y="200" width="56%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="25%" y="223.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">portmap</text>
+<rect x="22%" y="276" width="56%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="25%" y="299.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bandwidth</text>
+  <line x1="27%" y1="124" x2="27%" y2="154" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <line x1="27%" y1="154" x2="31%" y2="154" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+<rect x="31%" y="138" width="47%" height="32" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="34%" y="159.0" fill="#A1A1A6" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">host-local</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="19%" y1="88" x2="19%" y2="308" stroke="#A1A1A6" stroke-width="2"/><svg x="19%" y="307" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="81%" y1="314" x2="81%" y2="94" stroke="#30D158" stroke-width="2"/><svg x="81%" y="88" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#30D158"/></svg></g>
+<text x="17%" y="111" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">40.047</text>
+<text x="83%" y="111" fill="#30D158" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">44.504</text>
+<text x="17%" y="223" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">40.162</text>
+<text x="83%" y="223" fill="#30D158" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">44.494</text>
+<text x="17%" y="299" text-anchor="end" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">40.197</text>
+<text x="83%" y="299" fill="#30D158" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">44.487</text>
+</svg>
+</Figure>
+
+containerd는 `/etc/cni/net.d`의 설정 파일에서 부를 플러그인 목록을 읽고, 같은 이름의 실행 파일을 `/opt/cni/bin`에서 찾는다.
+
+```json title="/etc/cni/net.d/10-canal.conflist (일부)"
+{
+  "name": "k8s-pod-network",
+  "plugins": [
+    { "type": "calico", "ipam": { "type": "host-local", "subnet": "usePodCidr" } },
+    { "type": "portmap", "snat": true, "capabilities": { "portMappings": true } },
+    { "type": "bandwidth", "capabilities": { "bandwidth": true } }
+  ]
+}
+```
+
+`portmap`은 `hostPort`를 쓰는 파드에 노드의 포트를 이어 주고, `bandwidth`는 속도 제한을 요청한 파드에 제한을 건다. 둘 다 요청하지 않은 파드라도 목록에 있으면 불린다.
+
+누가 누구를 부르는지 보려고 실행 파일마다 기록을 남기는 스크립트를 씌우고 파드를 만들었다 지웠다. 맨 앞의 숫자는 부른 시각의 초다.
+
+<Lab title="containerd가 셋을 부르고, host-local은 calico가 부른다">
+<Shot src="/img/46/order.webp" w={1720} h={776} phone={{ src: '/img/46/order-phone.webp', w: 1170, h: 1152 }} name="order" alt="ADD는 calico, host-local, portmap, bandwidth 순서이고 DEL은 bandwidth, portmap, calico, host-local 순서. host-local을 부른 것은 calico, 나머지는 containerd" />
+</Lab>
+
+파드를 만들 때는 `ADD`를 목록 순서대로, 지울 때는 `DEL`을 거꾸로 부른다. 중간에 하나라도 실패하면 그 자리에서 끝난다. `host-local`은 목록에 플러그인으로 올라 있지 않고 `calico`의 `ipam` 설정에만 있어서 `calico`가 부른다.
+
+### 플러그인 하나를 손으로 부르면?
+
+<Figure caption="할 일은 환경 변수로, 설정은 표준 입력으로 넣는다">
+<svg width="640" height="398" style="height:398px" role="img" aria-label="환경 변수와 표준 입력이 bin/bridge로 들어가고, 네임스페이스 jd-p1에 eth0가 생기며 표준 출력으로 192.0.2.2/29가 나온다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">설정을 넣으면 장치와 주소가 나온다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">플러그인은 실행 파일 하나다</text>
+<rect x="0%" y="78" width="48.5%" height="92" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<rect x="51.5%" y="78" width="48.5%" height="92" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="0%" y="70" fill="#A1A1A6" font-size="13">환경 변수(CNI_ 생략)</text>
+<text x="51.5%" y="70" fill="#A1A1A6" font-size="13">표준 입력(net.json)</text>
+<text x="3%" y="104" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">COMMAND=ADD</text>
+<text x="3%" y="129" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">NETNS=…/jd-p1</text>
+<text x="3%" y="154" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">IFNAME=eth0</text>
+<text x="54.5%" y="104" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">type: bridge</text>
+<text x="54.5%" y="129" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ipam: host-local</text>
+<text x="54.5%" y="154" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.0/29</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="24%" y1="172" x2="24%" y2="202" stroke="#A1A1A6" stroke-width="1.4"/><svg x="24%" y="201" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><line x1="75%" y1="172" x2="75%" y2="202" stroke="#A1A1A6" stroke-width="1.4"/><svg x="75%" y="201" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+<rect x="0%" y="210" width="100%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="233.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bin/bridge</text>
+<text x="97.5%" y="233.0" text-anchor="end" fill="#A1A1A6" font-size="13">실행하고 끝난다</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="24%" y1="248" x2="24%" y2="294" stroke="#30D158" stroke-width="1.4"/><svg x="24%" y="293" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="27%" y="278" fill="#30D158" font-size="13" font-weight="700">만든다</text></g>
+  <g class="fx-in" style="--d:1.10s"><line x1="75%" y1="248" x2="75%" y2="294" stroke="#30D158" stroke-width="1.4"/><svg x="75%" y="293" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="78%" y="278" fill="#30D158" font-size="13" font-weight="700">표준 출력</text></g>
+<rect x="0%" y="302" width="48.5%" height="84" rx="12" fill="rgba(255,255,255,.025)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="325" fill="#A1A1A6" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">netns jd-p1</text>
+<rect x="3%" y="338" width="42.5%" height="34" rx="7" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/>
+<text x="24.2%" y="360" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+<rect x="51.5%" y="302" width="48.5%" height="84" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="54.5%" y="330" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">"address":</text>
+<text x="54.5%" y="356" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">"192.0.2.2/29"</text>
+</svg>
+</Figure>
+
+containerd가 하는 일을 셸에서 그대로 해 본다. `calico`는 클러스터가 있어야 돌아가니 표준 플러그인 `bridge`를 쓴다. [브리지](/44)를 만들어 네임스페이스를 잇는 플러그인이고, 주소는 똑같이 `host-local`에게 묻는다.
+
+```bash title="cni ADD jd-p1 처럼 부른다"
+cni() {
+  ip netns exec jd-host env CNI_COMMAND="$1" CNI_CONTAINERID="$2" \
+    CNI_NETNS="/run/netns/$2" CNI_IFNAME=eth0 CNI_PATH="$PWD/bin" \
+    bin/bridge < net.json
+}
+```
+
+<Lab title="빈 네임스페이스에 eth0와 주소가 생겼다">
+<Shot src="/img/46/hand.webp" w={1720} h={517} phone={{ src: '/img/46/hand-phone.webp', w: 1170, h: 852 }} name="hand" alt="cni ADD jd-p1의 결과 JSON에 jd-br0, veth, eth0와 주소 192.0.2.2/29가 있고, jd-p1의 eth0에 같은 주소가 붙어 있다" />
+</Lab>
+
+플러그인은 계속 떠 있는 프로그램이 아니다. 불릴 때마다 실행되고, 만든 장치와 주소를 JSON으로 찍고 끝난다. 다음 플러그인은 이 결과를 받아서 이어 간다.
+
+### veth와 /32를 만드는 것도 calico다
+
+<Figure caption="veth를 놓고, 파드 안의 경로를 넣고, 마지막에 노드의 /32를 넣는다">
+<svg width="640" height="422" style="height:422px" role="img" aria-label="노드 안의 calico가 1번으로 파드와 노드를 잇는 veth를 만들고, 2번으로 파드 안에 기본 경로를, 3번으로 노드에 10.42.0.13/32 경로를 넣는다" data-shape="번호 = 만든 순서" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">calico가 veth와 양쪽 경로를 만든다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">번호는 만든 순서</text>
+<rect x="0%" y="58" width="100%" height="352" rx="14" fill="rgba(255,255,255,.025)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="4%" y="82" fill="#A1A1A6" font-size="13" font-weight="700">노드</text>
+<rect x="4%" y="94" width="92%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="7%" y="117.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">calico</text>
+<text x="93.5%" y="117.0" text-anchor="end" fill="#A1A1A6" font-size="13">주소를 받은 뒤 1 → 2 → 3</text>
+  <g class="fx-in" style="--d:1.20s"><circle cx="10%" cy="160" r="10" fill="none" stroke="#30D158" stroke-width="1.4"/><text x="10%" y="164.5" text-anchor="middle" fill="#30D158" font-size="12.5" font-weight="700">3</text>  <line x1="54%" y1="183" x2="54%" y2="198" stroke="#86868B" stroke-width="1.4"/><rect x="16%" y="142" width="80%" height="40" rx="7" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/><text x="19%" y="167" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.13/32</text><text x="93.5%" y="167" text-anchor="end" fill="#A1A1A6" font-size="13">노드의 경로</text></g>
+<rect x="16%" y="262" width="80%" height="134" rx="12" fill="rgba(255,255,255,.06)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="19%" y="286" fill="#A1A1A6" font-size="13" font-weight="700">파드</text>
+  <g class="fx-in" style="--d:0.20s"><circle cx="10%" cy="245" r="10" fill="none" stroke="#F5F5F7" stroke-width="1.4"/><text x="10%" y="249.5" text-anchor="middle" fill="#F5F5F7" font-size="12.5" font-weight="700">1</text><rect x="40%" y="198" width="28%" height="28" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="54%" y="217" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali…</text>  <line x1="54%" y1="227" x2="54%" y2="271" stroke="#F5F5F7" stroke-width="1.4"/><rect x="40%" y="272" width="28%" height="28" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="54%" y="291" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text><text x="57%" y="249" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">veth</text></g>
+  <g class="fx-in" style="--d:0.70s"><circle cx="10%" cy="346" r="10" fill="none" stroke="#F5F5F7" stroke-width="1.4"/><text x="10%" y="350.5" text-anchor="middle" fill="#F5F5F7" font-size="12.5" font-weight="700">2</text><rect x="20%" y="324" width="72%" height="44" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="23%" y="351" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default via 169.254.1.1</text></g>
+</svg>
+</Figure>
+
+`calico`도 이렇게 한 번 실행되고 끝난다. [라우팅 편](/45)의 노드에는 파드마다 `/32` 경로가 한 줄씩 있었다. 그 줄도 이 실행 파일이 넣는지 커널 함수를 추적해 봤다. `net`은 네임스페이스 번호이고, 첫 줄의 번호가 노드다.
+
+<Lab title="같은 pid가 veth와 양쪽 경로를 만들었다">
+<Shot src="/img/46/make.webp" w={1720} h={733} phone={{ src: '/img/46/make-phone.webp', w: 1170, h: 1452 }} name="make" alt="pid 215802인 /opt/cni/bin/calico가 veth를 만들고 파드 쪽 경로 두 줄과 노드 쪽 10.42.0.13/32를 넣었다. 이어서 pid 209824인 felix가 같은 /32를 다시 넣었다" />
+</Lab>
+
+pid 215802는 containerd가 실행한 `/opt/cni/bin/calico`다. 이 프로세스가 [veth](/41) 한 쌍을 만들고, 파드 안에 169.254.1.1을 거쳐 나가는 기본 경로를, 노드에 `10.42.0.13/32`를 넣었다. 주소가 앞의 .12와 다른 것은 새로 띄운 파드가 다음 주소를 받아서다.
+
+같은 `/32`를 한 번 더 넣은 pid 209824는 Felix다. 노드마다 하나씩 계속 떠 있으면서 경로가 빠지지 않았는지 맞추는 Calico의 에이전트다.
+
+<Quiz id="order" variants={[{"q":"플러그인 목록에 a, b, c가 적혀 있고, 주소를 고르는 플러그인은 a의 ipam 설정에 있다. 파드를 지울 때 런타임이 가장 먼저 부르는 것은?","a":"c","no":["a","ipam 플러그인"],"why":"DEL은 목록을 거꾸로 돈다. ipam 플러그인은 런타임이 아니라 a가 부르니 a의 차례가 와야 불린다.","at":"을 거꾸로 부른다"},{"q":"그림 2에서 host-local을 부른 것은 누구일까?","a":"calico","no":["containerd","kubelet"],"why":"host-local은 목록의 항목이 아니라 calico의 ipam 설정에 적혀 있다. containerd는 목록에 있는 셋만 부르고, kubelet은 플러그인을 부르지 않는다.","at":"설정에만 있어서"}]} />
+
+## host-local은 주소를 파일 이름으로 적는다
+
+<Figure caption="방금 비운 .2를 두고 다음 칸 .3을 준다. netns만 지우면 .3은 찬 채로 남는다">
+<svg width="640" height="430" style="height:430px" role="img" aria-label="주소 다섯 칸이 네 시점에 어떻게 바뀌는지. ADD로 .2가 차고 DEL로 비고, 다음 ADD는 .3을 채운다. 네임스페이스만 지우면 .3은 찬 채로 남는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">DEL이 없으면 칸은 비지 않는다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">채운 칸 = 그 이름의 파일이 있다</text>
+<text x="0%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">ADD jd-p1 → .2</text>
+<rect x="0.5%" y="88" width="19.0%" height="30" rx="5" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/>
+<text x="10.0%" y="108.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.2</text>
+<rect x="20.5%" y="88" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="30.0%" y="108.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.3</text>
+<rect x="40.5%" y="88" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="50.0%" y="108.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.4</text>
+<rect x="60.5%" y="88" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="70.0%" y="108.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.5</text>
+<rect x="80.5%" y="88" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="90.0%" y="108.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.6</text>
+<text x="0%" y="160" fill="#F5F5F7" font-size="13.5" font-weight="700">DEL jd-p1 → .2를 비운다</text>
+<rect x="0.5%" y="170" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="10.0%" y="190.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.2</text>
+<rect x="20.5%" y="170" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="30.0%" y="190.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.3</text>
+<rect x="40.5%" y="170" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="50.0%" y="190.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.4</text>
+<rect x="60.5%" y="170" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="70.0%" y="190.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.5</text>
+<rect x="80.5%" y="170" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="90.0%" y="190.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.6</text>
+<text x="0%" y="242" fill="#F5F5F7" font-size="13.5" font-weight="700">ADD jd-p2 → 다음 칸 .3</text>
+<rect x="0.5%" y="252" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="10.0%" y="272.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.2</text>
+<rect x="20.5%" y="252" width="19.0%" height="30" rx="5" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/>
+<text x="30.0%" y="272.0" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.3</text>
+<rect x="40.5%" y="252" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="50.0%" y="272.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.4</text>
+<rect x="60.5%" y="252" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="70.0%" y="272.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.5</text>
+<rect x="80.5%" y="252" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="90.0%" y="272.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.6</text>
+<text x="0%" y="324" fill="#30D158" font-size="13.5" font-weight="700">netns jd-p2만 지움 → .3이 남는다</text>
+<rect x="0.5%" y="334" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="10.0%" y="354.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.2</text>
+<rect x="20.5%" y="334" width="19.0%" height="30" rx="5" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/>
+<text x="30.0%" y="354.0" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.3</text>
+<rect x="40.5%" y="334" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="50.0%" y="354.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.4</text>
+<rect x="60.5%" y="334" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="70.0%" y="354.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.5</text>
+<rect x="80.5%" y="334" width="19.0%" height="30" rx="5" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="90.0%" y="354.0" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.6</text>
+  <line x1="0.5%" y1="400" x2="99%" y2="400" stroke="#86868B" stroke-width="1.4"/>
+<line x1="0.5%" y1="400" x2="99%" y2="400" stroke="#86868B" stroke-width="1.4"/><svg x="99%" y="400" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#86868B"/></svg>
+<text x="0%" y="422" fill="#86868B" font-size="13">.6까지 가면 다시 .2부터 찾는다</text>
+</svg>
+</Figure>
+
+플러그인은 할 일을 마치면 끝나니, 어떤 주소를 줬는지는 디스크에 적어 둬야 한다. `host-local`은 준 주소를 이름으로 하는 파일을 만들고, 그 안에 `CNI_CONTAINERID`로 받은 ID를 적는다. 파드라면 샌드박스의 ID다. 샌드박스는 파드의 컨테이너들이 함께 쓸 격리 공간으로, containerd가 컨테이너보다 먼저 만든다.
+
+<Lab title="DEL은 파일을 지우고, netns 삭제는 파일을 그대로 둔다">
+<Shot src="/img/46/book.webp" w={1720} h={796} phone={{ src: '/img/46/book-phone.webp', w: 1170, h: 1182 }} name="book" alt="ADD 뒤 192.0.2.2 파일이 있고 내용은 jd-p1. DEL 뒤 파일이 사라지고 다음 ADD는 192.0.2.3을 받는다. ip netns del 뒤에도 192.0.2.3 파일이 남아 있다" />
+</Lab>
+
+빈 주소는 `last_reserved_ip.0`에 적힌 마지막 주소의 다음부터 찾는다. 그래서 방금 돌려받은 주소는 바로 다시 나가지 않는다. 주소가 돌아오는 때는 `DEL`이 불렸을 때다. 네임스페이스만 지우니 파일은 그대로였다. 거꾸로 네임스페이스가 이미 없어도 `DEL`을 부르면 주소는 돌아왔다(뒤에 실은 스크립트의 5번). `lock`은 두 호출이 같은 주소를 고르지 않게 거는 잠금 파일이다.
+
+<Figure caption="host-local의 기록은 노드마다 따로 있고, Calico IPAM의 기록은 한곳에 모인다">
+<svg width="640" height="410" style="height:410px" role="img" aria-label="host-local은 대역과 기록이 각 노드 안에 있고, Calico IPAM은 두 노드의 블록이 모두 쿠버네티스 API 안에 있다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">host-local은 노드에, Calico IPAM은 API에</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">초록 칸 = 그 노드가 나눠 줄 주소와 기록</text>
+<text x="0%" y="72" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">host-local</text>
+<rect x="0%" y="84" width="48.5%" height="92" rx="12" fill="rgba(255,255,255,.025)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="107" fill="#A1A1A6" font-size="13" font-weight="700">컨트롤 플레인</text>
+<rect x="3%" y="120" width="42.5%" height="40" rx="7" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/>
+<text x="24.2%" y="145" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.0/29</text>
+<rect x="51.5%" y="84" width="48.5%" height="92" rx="12" fill="rgba(255,255,255,.025)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="54.5%" y="107" fill="#A1A1A6" font-size="13" font-weight="700">워커</text>
+<rect x="54.5%" y="120" width="42.5%" height="40" rx="7" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/>
+<text x="75.7%" y="145" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.8/29</text>
+<text x="0%" y="212" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">Calico IPAM</text>
+<rect x="0%" y="224" width="100%" height="86" rx="12" fill="rgba(255,255,255,.07)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="247" fill="#A1A1A6" font-size="13" font-weight="700">쿠버네티스 API</text>
+<rect x="1.5%" y="258" width="45.5%" height="40" rx="7" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/>
+<text x="24.2%" y="283" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.172.0/26</text>
+<line x1="24.2%" y1="356" x2="24.2%" y2="318" stroke="#A1A1A6" stroke-width="1.4"/><svg x="24.2%" y="312" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg>
+<text x="27%" y="339" fill="#A1A1A6" font-size="13">적는다</text>
+<rect x="0%" y="358" width="48.5%" height="40" rx="12" fill="rgba(255,255,255,.025)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="24.2%" y="383" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">컨트롤 플레인</text>
+<rect x="53.0%" y="258" width="45.5%" height="40" rx="7" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/>
+<text x="75.7%" y="283" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.192/26</text>
+<line x1="75.7%" y1="356" x2="75.7%" y2="318" stroke="#A1A1A6" stroke-width="1.4"/><svg x="75.7%" y="312" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg>
+<text x="78.5%" y="339" fill="#A1A1A6" font-size="13">적는다</text>
+<rect x="51.5%" y="358" width="48.5%" height="40" rx="12" fill="rgba(255,255,255,.025)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="75.7%" y="383" text-anchor="middle" fill="#A1A1A6" font-size="13" font-weight="700">워커</text>
+</svg>
+</Figure>
+
+이 클러스터에서는 쿠버네티스의 컨트롤러가 노드마다 파드 대역을 하나씩 떼어 노드의 `spec.podCIDR`에 적는다. 이 기능(`--allocate-node-cidrs`)을 켠 클러스터에서만 그렇다. 설정의 `usePodCidr` 자리에 `calico`가 이 값을 넣어 `host-local`에 넘긴다. [라우팅 편](/45)의 클러스터는 Calico IPAM을 썼다. 이쪽은 주소를 `/26` 블록으로 나눠 노드에 맡기고, 어느 주소를 썼는지는 쿠버네티스 API에 적는다.
+
+<Quiz id="ledger" variants={[{"q":"host-local이 .2, .3, .4를 차례로 줬고 .2가 DEL로 돌아왔다. .5와 .6도 비어 있다. 다음 파드는 어떤 주소를 받을까?","a":".5","no":[".2",".6"],"why":"빈 칸은 마지막에 준 .4의 다음부터 찾는다. .2는 비어 있지만 .6까지 다 쓴 뒤에 차례가 온다.","at":"에 적힌 마지막 주소의 다음부터 찾는다"},{"q":"그림 5의 마지막 줄에서 .3을 비우려면 무엇을 해야 할까?","a":"jd-p2로 DEL을 부른다","no":["jd-p2를 새로 만든다","jd-p1로 DEL을 부른다"],"why":"host-local은 DEL을 받을 때 그 컨테이너 ID가 적힌 파일을 지운다. 네임스페이스가 이미 없어도 된다.","at":"거꾸로 네임스페이스가 이미 없어도"}]} />
+
+## 파드 자리는 110개인데 주소는 다섯 개였다
+
+<Figure caption="여섯째 파드는 자리가 남아 배정됐지만 받을 주소가 없다">
+<svg width="640" height="362" style="height:362px" role="img" aria-label="파드 자리 막대는 110칸 폭이고 주소 막대는 5칸 폭이다. 여섯째 파드는 자리 막대 안에 있지만 주소 막대 밖이다" data-shape="막대 폭 = 개수" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">자리는 110개, 주소는 5개</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">여섯째 파드는 배정까지만 된다</text>
+<text x="0%" y="76" fill="#F5F5F7" font-size="13.5" font-weight="700">스케줄러가 보는 파드 자리</text>
+<text x="100%" y="76" text-anchor="end" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">110</text>
+<rect x="0%" y="86" width="100%" height="84" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<rect x="0%" y="242" width="4.55%" height="84" rx="2" fill="rgba(48,209,88,.55)" stroke="#30D158" stroke-width="1"/>
+<rect x="4.55%" y="242" width="95.45%" height="84" rx="2" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="0%" y="350" fill="#30D158" font-size="13.5" font-weight="700">이 노드가 나눠 줄 주소</text>
+<text x="100%" y="350" text-anchor="end" fill="#30D158" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">5</text>
+  <g class="fx-in" style="--d:0.50s"><line x1="5.00%" y1="172" x2="5.00%" y2="232" stroke="#FF8A80" stroke-width="2"/><svg x="5.00%" y="231" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg><text x="8.5%" y="210" fill="#FF8A80" font-size="13" font-weight="700">여섯째 파드</text><text x="8%" y="290" data-on="1" fill="#FF8A80" font-size="17" font-weight="700">✕</text></g>
+</svg>
+</Figure>
+
+이제 주소가 모자라게 해 본다. 실습용 노드의 대역은 일부러 `/29`로 줄였다. 주소 여덟 개에서 네트워크 주소, 게이트웨이, 브로드캐스트를 빼면 파드 몫은 다섯이다. 이벤트의 범위가 여섯 개로 보이는 것은 게이트웨이인 .9부터 적혀서다. 여기에 파드 여섯 개를 띄웠다.
+
+<Lab title="다섯은 주소를 받았고 하나는 받지 못했다">
+<Shot src="/img/46/full.webp" w={1720} h={669} phone={{ src: '/img/46/full-phone.webp', w: 1170, h: 1242 }} name="full" alt="노드의 podCIDR은 10.42.0.8/29, 파드 자리는 110. 파드 여섯 중 하나의 IP가 none이고 이벤트는 no IP addresses available in range set" />
+</Lab>
+
+여섯째도 스케줄러는 통과했다. 스케줄러는 노드가 알린 파드 자리(110)를 세고, `host-local`에 주소가 몇 개 남았는지는 보지 않는다. 파드는 `ContainerCreating`에 머물고 kubelet은 다시 시도한다. 떠 있던 파드 하나를 지우자 6초 안에 여섯째가 그 주소를 받았다.
+
+이 노드에서는 파드 다섯이 주소 다섯 개를 쓰고 있다. 첫 화면에는 그런 파드가 없었다.
+
+## 파드 하나가 주소 다섯 개를 다 썼다
+
+<Figure cover caption="주소를 적은 뒤에 실패하고, 돌려줄 calico까지는 DEL이 올라가지 못한다">
+<svg width="640" height="396" style="height:396px" role="img" aria-label="ADD는 calico에서 주소를 적고 portmap을 지나 없는 bandwidth에서 실패한다. DEL은 bandwidth에서 시작하자마자 실패해 calico에 닿지 못한다. 시도할 때마다 .10부터 .14까지 한 칸씩 찬다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">DEL이 첫걸음에서 멈춰 주소가 남는다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">bandwidth 실행 파일만 없을 때</text>
+<text x="9%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ADD</text>
+<text x="91%" y="72" text-anchor="middle" fill="#FF8A80" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">DEL</text>
+<rect x="20%" y="86" width="60%" height="36" rx="8" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/>
+<text x="23%" y="109.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">calico</text>
+<text x="77.5%" y="109.0" text-anchor="end" fill="#30D158" font-size="13">host-local이 적는다</text>
+<rect x="20%" y="158" width="60%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="23%" y="181.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">portmap</text>
+<rect x="20%" y="230" width="60%" height="36" rx="8" fill="rgba(255,69,58,.08)" stroke="#FF8A80" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="23%" y="253.0" fill="#FF8A80" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bandwidth</text>
+<text x="77.5%" y="253.0" text-anchor="end" fill="#FF8A80" font-size="13">실행 파일 없음</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="9%" y1="86" x2="9%" y2="234" stroke="#F5F5F7" stroke-width="2.5"/><svg x="9%" y="233" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="9%" y="258" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="17" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:0.80s"><text x="91%" y="254" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="17" font-weight="700">✕</text><line x1="91%" y1="232" x2="91%" y2="98" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/><svg x="91%" y="92" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#86868B"/></svg><text x="100%" y="286" text-anchor="end" fill="#FF8A80" font-size="13" font-weight="700">여기서 끝</text></g>
+<text x="0%" y="322" fill="#F5F5F7" font-size="13.5" font-weight="700">파드 하나를 시도할 때마다 한 칸씩 찬다</text>
+  <g class="fx-in" style="--d:1.20s"><rect x="0.5%" y="356" width="19.0%" height="30" rx="5" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/><text x="10.0%" y="376.0" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.10</text><text x="10%" y="346" text-anchor="middle" fill="#A1A1A6" font-size="13">1번째</text></g>
+  <g class="fx-in" style="--d:1.40s"><rect x="20.5%" y="356" width="19.0%" height="30" rx="5" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/><text x="30.0%" y="376.0" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.11</text><text x="30%" y="346" text-anchor="middle" fill="#A1A1A6" font-size="13">2번째</text></g>
+  <g class="fx-in" style="--d:1.60s"><rect x="40.5%" y="356" width="19.0%" height="30" rx="5" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/><text x="50.0%" y="376.0" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.12</text><text x="50%" y="346" text-anchor="middle" fill="#A1A1A6" font-size="13">3번째</text></g>
+  <g class="fx-in" style="--d:1.80s"><rect x="60.5%" y="356" width="19.0%" height="30" rx="5" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/><text x="70.0%" y="376.0" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.13</text><text x="70%" y="346" text-anchor="middle" fill="#A1A1A6" font-size="13">4번째</text></g>
+  <g class="fx-in" style="--d:2.00s"><rect x="80.5%" y="356" width="19.0%" height="30" rx="5" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/><text x="90.0%" y="376.0" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.14</text><text x="90%" y="346" text-anchor="middle" fill="#A1A1A6" font-size="13">5번째</text></g>
+</svg>
+</Figure>
+
+첫 화면을 만든 방법은 이렇다. 노드에서 `bandwidth` 실행 파일 하나만 치우고 파드를 띄웠다. 목록에는 있는데 파일이 없다.
+
+<Lab title="ADD는 되풀이되고, 목록의 플러그인에는 DEL이 닿지 않는다">
+<Shot src="/img/46/leak.webp" w={1720} h={905} phone={{ src: '/img/46/leak-phone.webp', w: 1170, h: 1392 }} name="leak" alt="calico, host-local, portmap의 ADD가 되풀이된다. 목록의 플러그인이 남긴 DEL 기록은 0줄. containerd 로그에는 bandwidth를 찾지 못해 delete가 실패했다고 나온다. 주소 파일 다섯 개의 샌드박스는 모두 gone" />
+</Lab>
+
+`ADD`는 `calico`가 부른 `host-local`이 주소를 적은 뒤 `bandwidth`에서 실패한다. containerd가 되돌리려고 `DEL`을 부르지만, `DEL`은 `bandwidth`부터 시작해 첫걸음에서 또 실패하고 끝난다. 주소를 돌려줄 `calico`는 불리지 않는다. 화면의 0은 목록의 플러그인과 `host-local`이 남긴 `DEL` 기록의 수이고, 실패한 `DEL`은 containerd의 로그에만 있다. `gone`은 파일에 적힌 샌드박스가 containerd의 목록에 없다는 뜻이다. 한 번 시도할 때마다 한 칸씩 찼고, 5초 만에 다섯 칸이 다 찼다.
+
+그래서 이벤트의 말도 도중에 바뀐다. 처음 다섯 번은 `failed to find plugin "bandwidth"`이고, 그 뒤로는 주소가 없다는 말만 나온다. 마지막 줄만 읽으면 원인을 놓친다. **가장 먼저 찍힌 실패**를 본다.
+
+### 주인 없는 주소는 스스로 돌아오지 않는다
+
+<Figure caption="파일 속 ID가 containerd의 목록에 없으면 주인 없는 주소다">
+<svg width="640" height="316" style="height:316px" role="img" aria-label="10.42.0.12 파일의 ID는 containerd 목록에 있고, 10.42.0.10 파일의 ID는 목록에 없다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">주인이 없는 주소는 돌아오지 않는다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">파일 속 ID를 containerd의 목록과 맞춘다</text>
+<text x="0%" y="72" fill="#A1A1A6" font-size="13">주소 파일</text>
+<text x="100%" y="72" text-anchor="end" fill="#A1A1A6" font-size="13">containerd의 샌드박스</text>
+<rect x="0%" y="84" width="43%" height="58" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="108" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.12</text>
+<text x="3%" y="129" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">8a8da42cf235</text>
+<line x1="43.5%" y1="113" x2="56.5%" y2="113" stroke="#F5F5F7" stroke-width="1.4"/><svg x="56.5%" y="113" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#F5F5F7"/></svg>
+<rect x="57%" y="84" width="43%" height="58" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="60%" y="118" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">8a8da42cf235</text>
+<text x="0%" y="164" fill="#A1A1A6" font-size="13">파드를 지우면 DEL이 불려 돌아온다</text>
+<rect x="0%" y="222" width="43%" height="58" rx="8" fill="rgba(255,69,58,.08)" stroke="#FF8A80" stroke-width="1"/>
+<text x="3%" y="246" fill="#FF8A80" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.10</text>
+<text x="3%" y="267" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">9342002bc046</text>
+<line x1="43.5%" y1="251" x2="54%" y2="251" stroke="#FF8A80" stroke-width="1.4" stroke-dasharray="4 3"/><svg x="54%" y="251" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FF8A80"/></svg>
+<rect x="57%" y="222" width="43%" height="58" rx="8" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="78.5%" y="256" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">없음</text>
+<text x="0%" y="302" fill="#FF8A80" font-size="13" font-weight="700">DEL을 불러 줄 샌드박스가 없다</text>
+</svg>
+</Figure>
+
+`bandwidth`를 제자리에 돌려놓고 containerd를 다시 시작해도 다섯 칸은 그대로였다. 같은 고장을 한 번 더 내고 멈춘 파드를 지워 봤을 때도 비지 않았다. 실패한 샌드박스를 containerd가 이미 목록에서 지워서, `DEL`을 다시 불러 줄 쪽이 없다. `host-local`에는 쓰지 않는 주소를 한꺼번에 걷는 `GC` 명령이 있지만, containerd 2.4.3은 이 명령을 부르지 않는다. containerd는 2.0.0부터 네트워크 설정에 실패한 샌드박스는 정리가 실패해도 잊는다.
+
+주소를 되찾을 때는 파일의 ID를 `crictl pods`와 맞춰 보고, 짝이 없는 파일만 지운다. 목록을 읽은 뒤에 주소를 받은 파드가 있으면 그 주소까지 지울 수 있다. 그러니 그 노드에 새 파드가 배정되지 않게 막고, 뜨지 못해 되풀이하는 파드도 없을 때 돌린다. 여기서는 다섯 칸이 다 차 있어, 스크립트가 칸을 비우기 전에는 어느 파드도 주소를 받을 수 없으니 그대로 돌렸다.
+
+```bash title="reclaim.sh — 노드에서 root로, 새로 주소를 받을 파드가 없을 때 돌린다"
+#!/bin/bash
+# 샌드박스가 없는 주소 파일만 지운다. 노드에서 root로, 새로 주소를 받을 파드가 없을 때 돌린다
+cd /var/lib/cni/networks/k8s-pod-network || exit 1
+pods=$(crictl pods -q --no-trunc) || exit 1
+# crictl이 다른 런타임에 붙으면 목록이 비고, 그대로 가면 쓰는 주소까지 지운다
+[ -n "$pods" ] || { echo "샌드박스 목록이 비어 지우지 않는다. crictl이 붙은 런타임을 확인한다" >&2; exit 1; }
+for f in 10.*; do
+  id=$(head -1 "$f" | tr -d '\r')
+  grep -qx "$id" <<< "$pods" && { echo "keep $f"; continue; }
+  rm -- "$f" && echo "free $f"
+done
+```
+
+다섯 개를 지우자 멈춰 있던 `jd-one`이 15초 안에 떴다. 파드 둘이 떠 있는 노드에서도 돌려 봤다. 쓰는 두 주소는 `keep`, 주인 없는 셋은 `free`로 찍혔다. `crictl`을 비어 있는 다른 containerd에 붙였을 때는 오류 없이 빈 목록이 나왔고, 스크립트는 하나도 지우지 않고 끝났다.
+
+노드가 갑자기 멈춰도 주소가 이렇게 남을까?
+
+<Figure caption="첫 DEL은 calico에서 실패했지만, 샌드박스가 목록에 있어 다시 불린다">
+<svg width="640" height="422" style="height:422px" role="img" aria-label="옛 샌드박스 10d9df가 containerd의 목록에 남아 있다. 켜진 직후의 DEL은 calico에서 실패하고, 12초 뒤의 DEL은 host-local까지 가서 10.42.0.12 파일을 지운다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">목록에 남은 샌드박스는 다시 치운다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드를 껐다 켠 뒤의 두 번. 화살표 끝 = DEL이 닿은 곳</text>
+<rect x="0%" y="58" width="100%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="83.0" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10d9df</text>
+<text x="97.5%" y="83.0" text-anchor="end" fill="#A1A1A6" font-size="13">containerd의 목록에 있다</text>
+<rect x="0%" y="112" width="100%" height="46" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="140" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">host-local</text>
+<rect x="0%" y="166" width="100%" height="46" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="194" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">calico</text>
+<rect x="0%" y="220" width="100%" height="46" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="248" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">portmap</text>
+<rect x="0%" y="274" width="100%" height="46" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="302" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bandwidth</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="50%" y1="326" x2="50%" y2="202" stroke="#F5F5F7" stroke-width="2"/><svg x="50%" y="196" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#F5F5F7"/></svg><text x="50%" y="187" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="15" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="82%" y1="326" x2="82%" y2="144" stroke="#30D158" stroke-width="2.5"/><svg x="82%" y="138" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#30D158"/></svg><text x="82%" y="130" text-anchor="middle" fill="#30D158" font-size="12.5" font-weight="700">지운다</text></g>
+<text x="50%" y="344" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">켜진 직후</text>
+<text x="82%" y="344" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700">12초 뒤</text>
+<text x="0%" y="372" fill="#A1A1A6" font-size="13">주소 파일</text>
+<rect x="0%" y="382" width="82%" height="36" rx="6" fill="rgba(48,209,88,.16)" stroke="#30D158" stroke-width="1"/>
+<rect x="82%" y="382" width="18%" height="36" rx="6" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="3%" y="405" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.12</text>
+<text x="91%" y="405" text-anchor="middle" fill="#A1A1A6" font-size="13">비었다</text>
+</svg>
+</Figure>
+
+파드 셋이 떠 있는 kind 노드를 `docker kill`로 멈추고 다시 켜기를 네 번 했다. 네 번 모두, 파드 셋이 새 샌드박스로 다시 떴을 때 옛 주소는 하나도 남지 않았다. 켜진 뒤에도 옛 샌드박스들은 containerd의 목록에 남아 있어서 `DEL`이 불린다. 그림 10의 실행에서는 켜진 직후의 `DEL`이 실패했다. `calico`가 API 서버에 닿지 못해서다. 12~16초 뒤에 `DEL`이 다시 불려 주소를 돌려줬다. 첫 `DEL`이 30초쯤 걸려 그대로 성공한 실행도 있었다.
+
+<Quiz id="leak" variants={[{"q":"파드가 떠 있는 노드가 갑자기 멈췄다가 다시 켜졌다. containerd의 목록에는 옛 샌드박스가 남아 있고 플러그인도 모두 그대로다. 옛 주소는 어떻게 될까?","a":"켜진 뒤 DEL이 불려 돌아온다","no":["주인이 없어졌으니 파일로 계속 남는다","멈추는 순간 파일이 지워진다"],"why":"목록에 남은 샌드박스는 정리 대상이라 DEL이 불리고, 한 번 실패해도 다시 불린다. 주소가 새는 것은 containerd가 샌드박스를 잊었을 때다.","at":"옛 샌드박스들은 containerd의 목록에 남아 있어서"},{"q":"파드의 이벤트가 위에서부터 failed to find plugin 다섯 줄, no IP addresses available 한 줄이다. 무엇부터 고쳐야 할까?","a":"/opt/cni/bin의 내용","no":["노드의 podCIDR 크기","노드의 파드 자리 수"],"why":"주소가 없다는 말은 실패를 되풀이한 결과다. 대역을 늘려도 실행 파일이 없으면 늘린 주소까지 다시 다 찬다.","at":"마지막 줄만 읽으면 원인을 놓친다"},{"q":"주소 파일 10.42.0.12를 열어 보니 샌드박스 ID가 적혀 있다. 이 파일을 지워도 되는지는 무엇으로 정할까?","a":"crictl pods에 그 ID가 있는지","no":["그 주소로 보낸 ping에 답이 없는지","last_reserved_ip.0에 그 ID가 있는지"],"why":"그 ID의 샌드박스가 있으면 쓰는 주소다. last_reserved_ip.0에는 마지막에 준 주소만 적힌다.","at":"와 맞춰 보고, 짝이 없는 파일만"}]} />
+
+## 설정 파일이 없으면 어디서 멈출까?
+
+<Figure caption="설정이 없으면 두 파드 모두 containerd에 닿지 못하고, 주소가 없을 때는 host-local까지 간다">
+<svg width="640" height="448" style="height:448px" role="img" aria-label="설정 파일이 없을 때 jd-sel은 스케줄러에서, jd-pin은 kubelet에서 멈춘다. 주소가 없는 여섯째 파드는 containerd를 지나 host-local에서 멈춘다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">설정이 없으면 플러그인까지 못 간다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">화살표 끝에서 멈췄다. 점선은 건너뛴 단계</text>
+<text x="48%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">jd-sel</text>
+<text x="67%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">jd-pin</text>
+<text x="87%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">여섯째</text>
+<rect x="0%" y="98" width="100%" height="58" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="132" fill="#F5F5F7" font-size="13" font-weight="700">스케줄러</text>
+<rect x="0%" y="180" width="100%" height="58" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="214" fill="#F5F5F7" font-size="13" font-weight="700">kubelet</text>
+<rect x="0%" y="262" width="100%" height="58" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="296" fill="#F5F5F7" font-size="13" font-weight="700">containerd</text>
+<rect x="0%" y="344" width="100%" height="58" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="3%" y="378" fill="#F5F5F7" font-size="13" font-weight="700">host-local</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="48%" y1="82" x2="48%" y2="116" stroke="#F5F5F7" stroke-width="2"/><svg x="48%" y="115" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="48%" y="141" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="15" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="67%" y1="82" x2="67%" y2="158" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/><line x1="67%" y1="164" x2="67%" y2="198" stroke="#F5F5F7" stroke-width="2"/><svg x="67%" y="197" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="67%" y="223" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="15" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:1.20s"><line x1="87%" y1="82" x2="87%" y2="362" stroke="#F5F5F7" stroke-width="2"/><svg x="87%" y="361" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="87%" y="387" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="15" font-weight="700">✕</text></g>
+<text x="57%" y="438" text-anchor="middle" fill="#A1A1A6" font-size="13">설정 파일 없음</text>
+<text x="87%" y="438" text-anchor="middle" fill="#A1A1A6" font-size="13">주소 없음</text>
+  <line x1="38%" y1="418" x2="76%" y2="418" stroke="#86868B" stroke-width="1.4"/>
+  <line x1="79%" y1="418" x2="95%" y2="418" stroke="#86868B" stroke-width="1.4"/>
+</svg>
+</Figure>
+
+이번에는 `/etc/cni/net.d`에서 설정 파일을 치웠다. 남은 `calico-kubeconfig`는 `calico`가 API 서버에 접속할 때 쓰는 파일이다. 7초 뒤 노드가 `NotReady`가 됐다. 파드는 둘을 띄웠다. `jd-sel`은 `nodeSelector`로 이 노드를 골라 스케줄러를 거치고, `jd-pin`은 `nodeName`으로 노드를 직접 적어 스케줄러를 건너뛴다.
+
+<Lab title="하나는 Pending, 하나는 ContainerCreating이다">
+<Shot src="/img/46/noconf.webp" w={1720} h={796} phone={{ src: '/img/46/noconf-phone.webp', w: 1170, h: 1782 }} name="noconf" alt="jd-k-worker는 NotReady. jd-sel은 Pending이고 이벤트는 untolerated taint. jd-pin은 ContainerCreating이고 이벤트는 NetworkNotReady, cni plugin not initialized" />
+</Lab>
+
+쿠버네티스는 `NotReady`인 노드에 파드를 받지 말라는 표시(taint)를 붙인다. 이 노드만 고른 `jd-sel`은 여기서 막혔다. 이벤트가 노드를 둘로 세는 것은 컨트롤 플레인에도 원래 다른 taint가 있어서다. `jd-pin`은 kubelet이 붙잡았다. 노드의 네트워크를 그대로 쓰는 `hostNetwork` 파드 같은 예외가 아니면, kubelet은 런타임의 네트워크가 준비될 때까지 파드를 띄우라는 요청을 보내지 않는다. 상태는 앞에서 본 것과 같은 `ContainerCreating`이지만 샌드박스를 만들려던 흔적이 없고, 이벤트 이름은 `NetworkNotReady`다. 주소가 없을 때의 이벤트는 `FailedCreatePodSandBox`였다.
+
+이벤트 끝의 `cni plugin not initialized`는 읽은 설정이 없다는 말이다.
+
+<Quiz id="stop" variants={[{"q":"파드가 노드에 배정됐는데 ContainerCreating에서 멈췄다. 이벤트는 NetworkNotReady뿐이고 끝에 cni plugin not initialized라고 적혀 있다. 어디를 먼저 볼까?","a":"/etc/cni/net.d의 설정 파일","no":["host-local의 주소 파일","/opt/cni/bin의 실행 파일"],"why":"not initialized는 런타임이 읽은 설정이 없다는 말이다. 실행 파일이 없으면 failed to find plugin이, 주소가 없으면 no IP addresses가 찍힌다.","at":"는 읽은 설정이 없다는 말이다"},{"q":"그림 11에서 jd-pin은 왜 jd-sel보다 한 칸 더 내려갔을까?","a":"nodeName으로 스케줄러를 건너뛰어서","no":["테인트를 견디는 설정이 런타임에 있어서","네트워크가 그사이 준비되어서"],"why":"nodeName을 적은 파드는 스케줄러가 고르지 않고 그 노드의 kubelet이 바로 맡는다. 네트워크는 여전히 준비되지 않아 거기서 멈춘다.","at":"으로 노드를 직접 적어 스케줄러를 건너뛴다"}]} />
+
+## 실습에서 쓴 명령
+
+손으로 부르는 실습은 `curl`과 iproute2가 있는 리눅스에서 돌린다. 플러그인을 내려받고 네임스페이스를 만든 뒤, 끝날 때 네임스페이스를 지운다.
+
+```bash title="cni-hand.sh — sudo bash cni-hand.sh"
+#!/usr/bin/env bash
+# 컨테이너 런타임이 하는 일을 손으로 한다: netns를 만들고, 플러그인을 부르고, 다시 걷는다
+set -euo pipefail
+cd "$(dirname "$0")"
+V=v1.10.0; A=$(uname -m); A=${A/x86_64/amd64}; A=${A/aarch64/arm64}
+if [ ! -x bin/bridge ]; then
+  T=cni-plugins-linux-$A-$V.tgz; U=https://github.com/containernetworking/plugins/releases/download/$V
+  curl -fsSLO "$U/$T"; curl -fsSL "$U/$T.sha256" | sha256sum -c -
+  mkdir -p bin; tar -xzf "$T" -C bin
+fi
+
+# 노드 역할을 하는 jd-host 안에서만 부른다. 브리지와 경로가 이 네임스페이스에 생긴다
+cleanup() { for n in jd-host jd-p1 jd-p2; do ip netns del $n 2>/dev/null || true; done; rm -rf ips; }
+trap cleanup EXIT
+cleanup
+ip netns add jd-host
+
+cat > net.json <<J
+{
+  "cniVersion": "1.0.0",
+  "name": "jd-net",
+  "type": "bridge",
+  "bridge": "jd-br0",
+  "isGateway": true,
+  "ipam": {
+    "type": "host-local",
+    "subnet": "192.0.2.0/29",
+    "dataDir": "$PWD/ips"
+  }
+}
+J
+
+# cni ADD jd-p1 : 환경 변수로 무엇을 할지, 표준 입력으로 설정을 준다
+cni() {
+  ip netns exec jd-host env CNI_COMMAND="$1" CNI_CONTAINERID="$2" \
+    CNI_NETNS="/run/netns/$2" CNI_IFNAME=eth0 CNI_PATH="$PWD/bin" \
+    bin/bridge < net.json
+  echo
+}
+book() { echo "주소: $(ls ips/jd-net | grep -v lock | xargs)"; }
+
+printf '\n== 1. ADD\n'
+ip netns add jd-p1
+cni ADD jd-p1
+ip -n jd-p1 -4 -br addr show eth0
+book; head -1 ips/jd-net/192.0.2.2; echo
+
+printf '\n== 2. DEL 뒤에는 다음 주소부터 고른다\n'
+cni DEL jd-p1
+book
+ip netns add jd-p2
+cni ADD jd-p2 | grep '"address"'
+
+printf '\n== 3. DEL 없이 netns만 지우면 주소가 남는다\n'
+ip netns del jd-p2
+book
+
+printf '\n== 4. 다 쓰면 ADD가 실패한다\n'
+for i in 1 2 3 4 5; do
+  CNI_COMMAND=ADD CNI_CONTAINERID=jd-x$i CNI_NETNS=none CNI_IFNAME=eth0 CNI_PATH="$PWD/bin" \
+    bin/host-local < net.json | grep -E '"(address|msg)"' || true
+done
+book
+
+printf '\n== 5. netns가 없어도 DEL은 주소를 돌려준다\n'
+cni DEL jd-p2
+book
+```
+
+클러스터는 Docker, kind, kubectl이 있는 리눅스에서 만든다. 앞의 스크립트가 받은 `bin/bandwidth`와 `reclaim.sh`를 같은 폴더에 둔다. 설정의 목록형 `extraArgs`는 kind v0.32.0 이상에서 Kubernetes 1.36 이상 노드를 띄울 때 통한다.
+
+```bash title="cni-leak.sh — 노드당 주소가 다섯 개인 클러스터에서 주소를 흘린다"
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+W=jd-k-worker; L=/var/lib/cni/networks/k8s-pod-network
+cat > kind-46.yaml <<'Y'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: jd-k
+networking:
+  disableDefaultCNI: true
+  podSubnet: 10.42.0.0/16
+kubeadmConfigPatches:
+- |
+  kind: ClusterConfiguration
+  controllerManager:
+    extraArgs:
+    - name: node-cidr-mask-size
+      value: "29"
+nodes:
+- role: control-plane
+- role: worker
+Y
+kind create cluster --config kind-46.yaml
+for n in jd-k-control-plane $W; do docker cp bin/bandwidth $n:/opt/cni/bin/; done
+# 시스템 파드가 워커의 주소를 먼저 쓰지 않게 설치하는 동안 막아 둔다
+kubectl cordon $W
+
+# Canal 설정에 파드 대역을 맞추고 플러그인 목록 끝에 bandwidth를 넣는다
+curl -fsSL https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/canal.yaml |
+  sed -e 's|10\.244\.0\.0/16|10.42.0.0/16|' \
+      -e 's|"capabilities": {"portMappings": true}|&\n        },\n        {\n          "type": "bandwidth",\n          "capabilities": {"bandwidth": true}|' |
+  kubectl apply -f - > /dev/null
+kubectl wait --for=condition=Ready node --all --timeout=180s
+kubectl -n kube-system rollout status ds/canal --timeout=180s
+kubectl wait --for=condition=Available deploy --all -A --timeout=120s
+kubectl uncordon $W
+
+# bandwidth 실행 파일만 치우고 파드 하나를 띄운다
+docker exec $W mv /opt/cni/bin/bandwidth /root/
+kubectl run jd-one --image=alpine:3.22 \
+  --overrides='{"spec":{"nodeName":"jd-k-worker"}}' -- sleep 1d
+sleep 15
+kubectl get pod jd-one -o wide
+kubectl describe pod jd-one | grep Failed
+docker exec $W ls $L
+
+# 실행 파일을 돌려놓고 주인 없는 주소를 지운다
+docker exec $W mv /root/bandwidth /opt/cni/bin/
+docker exec -i $W bash < reclaim.sh
+kubectl wait --for=condition=Ready pod/jd-one --timeout=60s
+
+# 다 봤으면: kind delete cluster --name jd-k
+```
+
+호출 순서를 볼 때는 실행 파일을 `/opt/cni/real`로 복사하고 원래 자리에 이 스크립트를 놓았다. 화면의 `calls.sh`는 이 기록을 시각 순서로 뽑고, `owner.sh`는 주소 파일의 ID를 하나씩 `crictl pods --id`로 조회해 있으면 `alive`, 없으면 `gone`을 찍는다. `wrap.sh`는 노드의 `jq`를 쓴다. kind 노드에는 들어 있다.
+
+```bash title="wrap.sh — calico, host-local, portmap, bandwidth 자리에 놓는다"
+#!/bin/bash
+# 플러그인을 감싸 누가 언제 무엇을 넣어 불렀는지 적고, 진짜 플러그인에 그대로 넘긴다
+n=$(basename "$0"); in=$(cat); by=$(cat /proc/$PPID/comm); s=$(date +%H:%M:%S.%3N)
+out=$(printf %s "$in" | /opt/cni/real/"$n"); rc=$?
+jq -nc --arg s "$s" --arg e "$(date +%H:%M:%S.%3N)" --arg by "$by" --arg n "$n" --arg c "$CNI_COMMAND" \
+  --arg id "$CNI_CONTAINERID" --arg ns "$CNI_NETNS" --arg ifn "$CNI_IFNAME" --arg a "$CNI_ARGS" --arg p "$CNI_PATH" \
+  --argjson rc $rc --arg in "$in" --arg out "$out" \
+  '{start:$s,end:$e,by:$by,plugin:$n,cmd:$c,id:$id,netns:$ns,ifname:$ifn,args:$a,path:$p,rc:$rc,stdin:$in,stdout:$out}' >> /var/log/jd-cni.log
+printf %s "$out"; exit $rc
+```
+
+veth와 경로를 만든 프로세스는 bpftrace로 봤다. 켜 둔 채로 파드를 하나 띄운다.
+
+```bash title="who.bt — sudo bpftrace who.bt"
+tracepoint:sched:sched_process_exec
+/strncmp(str(args->filename), "/opt/cni/bin/calico", 19) == 0/
+{ printf("exec  %-10s pid=%d %s\n", comm, pid, str(args->filename)); }
+
+kprobe:veth_newlink
+{ printf("veth  %-10s pid=%d\n", comm, pid); }
+
+kprobe:fib_table_insert
+{
+  $c = (struct fib_config *)arg2;
+  if ($c->fc_table == 254) {
+    printf("route %-10s pid=%d net=%u %s/%d\n", comm, pid,
+      ((struct net *)arg0)->ns.inum, ntop($c->fc_dst), $c->fc_dst_len);
+  }
+}
+```
+
+## 실습 환경과 한계
+
+- 클러스터: Ubuntu 24.04 VM · 커널 6.8.0-147 · arm64 · kind 개발판(v0.34.0-alpha) 노드 두 대 · Kubernetes v1.38.0 · containerd 2.4.3 · Canal(Calico v3.33.1)
+- `cni-leak.sh`는 배포판인 kind v0.33.0(Kubernetes v1.37.0, containerd 2.3.4)에서도 돌렸고, 똑같이 다섯 칸이 찼다가 비워졌다.
+- 손으로 부른 실습: 같은 VM과 Rocky Linux 8.10(커널 4.18.0-553, x86_64)에서 CNI 플러그인 v1.10.0을 내려받아 돌렸고 결과가 같았다.
+- Canal의 기본 설정에는 `bandwidth`가 없다. RKE2 1.28 실습 서버의 목록과 맞추려고 직접 넣었다. 그 서버의 노드 대역은 `/24`라 파드 자리 110개보다 주소가 많다.
+- 주소가 남는 것은 containerd 2.4.3에서 쟀다. 2.0.0보다 앞선 1.7은 정리에 실패한 샌드박스를 목록에 남기는 코드라 결과가 다를 수 있고, 재 보지 않았다.
+- 그림 8의 순서는 새 클러스터에서 `cni-leak.sh`를 돌려 쟀다. 앞서 주소를 나눠 준 적이 있는 노드라면 시작하는 칸이 다르다.
+- 파드를 지울 때 `DEL`은 여러 번 불리기도 한다. 추적한 파드에서는 세 번이었고, 순서 화면에는 첫 번째만 실었다. `lo`를 켜는 `loopback`은 목록과 따로 불려서 화면에서 뺐다. 주소가 샌 파드에서도 `loopback`의 `DEL`은 성공했다.
+- 노드를 껐다 켜면 Canal이 감싼 실행 파일을 원본으로 덮어쓴다. 그래서 Canal의 초기화 컨테이너(`install-cni`)에 `UPDATE_CNI_BINARIES=false`를 주고 쟀다.
+- 실습에서는 설정 파일을 `mv`로 되돌리자 4초 뒤에도 준비되지 않았고, 내용을 다시 쓰자 준비됐다. containerd 2.4.3은 폴더에 파일이 새로 생길 때는 넘어가고, 파일에 내용이 쓰일 때 설정을 다시 읽는다.
+- 이 클러스터의 설정은 `cniVersion`이 1.0.0이라, 준비됐는지 볼 때 실행 파일까지 찾지는 않는다. 1.1.0으로 바꾸고 `bandwidth` 하나만 목록에 두자, 실행 파일이 없을 때도 준비되지 않았고 끝에는 `failed to find plugin`이 찍혔다.
+- Calico IPAM은 이 클러스터에서 재지 않았다. 블록 값은 [라우팅 편](/45)에서 잰 것이다.
+
+## 정리
+
+파드 IP는 배정된 노드에서, 런타임이 부른 플러그인이 정한다. `ADD`가 적은 주소는 `DEL`이 끝까지 가야 돌아온다. 파드가 IP 없이 멈추면 `kubectl describe pod`에 가장 먼저 찍힌 실패로 볼 곳을 고른다.
+
+| 먼저 찍힌 말 | 멈춘 곳 | 볼 것 |
+| --- | --- | --- |
+| `untolerated taint` | 스케줄러 | 노드의 `Ready` |
+| `not initialized` | kubelet | `/etc/cni/net.d` |
+| `failed to find` | 목록 중간 | `/opt/cni/bin`, 남은 주소 |
+| `no IP addresses` | host-local | `podCIDR`, 주소 파일 |
+
+## 참고 자료
+
+- [CNI 명세](https://github.com/containernetworking/cni/blob/v1.3.1/SPEC.md)
+- [Network Plugins, 쿠버네티스 문서](https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/network-plugins/)
+- [Taints and Tolerations, 쿠버네티스 문서](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)
+- [kubelet.go의 네트워크 준비 검사, Kubernetes v1.38.0](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/kubelet.go)
+- [cni_conf_syncer.go, containerd v2.4.3](https://github.com/containerd/containerd/blob/v2.4.3/internal/cri/server/cni_conf_syncer.go)
+- [sandbox_run.go, containerd v2.4.3](https://github.com/containerd/containerd/blob/v2.4.3/internal/cri/server/sandbox_run.go)
+- [sandbox_run.go, containerd v2.0.0](https://github.com/containerd/containerd/blob/v2.0.0/internal/cri/server/sandbox_run.go) (정리에 실패해도 잊기 시작한 판)
+- [sandbox_run.go, containerd v1.7.27](https://github.com/containerd/containerd/blob/v1.7.27/pkg/cri/server/sandbox_run.go) (정리에 실패한 샌드박스를 남기던 코드)
+- [api.go의 DelNetworkList, libcni v1.3.1](https://github.com/containernetworking/cni/blob/v1.3.1/libcni/api.go)
+- [host-local allocator.go, CNI plugins v1.10.0](https://github.com/containernetworking/plugins/blob/v1.10.0/plugins/ipam/host-local/backend/allocator/allocator.go)
+- [host-local main.go의 GC, CNI plugins v1.10.0](https://github.com/containernetworking/plugins/blob/v1.10.0/plugins/ipam/host-local/main.go)
+- [kubeadm 설정 버전을 고르는 코드, kind v0.33.0](https://github.com/kubernetes-sigs/kind/blob/v0.33.0/pkg/cluster/internal/kubeadm/config.go)
+- [CNI 플러그인 설정, Calico 문서](https://docs.tigera.io/calico/latest/reference/configure-cni-plugins)
+- [IP pool과 blockSize, Calico 문서](https://docs.tigera.io/calico/latest/reference/resources/ippool)
