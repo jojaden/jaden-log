@@ -1,0 +1,692 @@
+---
+title: "Linux iptables and Netfilter — Why a DROP on INPUT Misses"
+description: "I added a rule to INPUT on router R that drops pings. Pings to R itself stopped, but pings passing through R to B kept working."
+pubDate: 2026-12-24T23:00:00+09:00
+category: "CS"
+subcategory: "네트워크"
+tags: ["Linux", "Netfilter", "iptables", "nftables", "conntrack"]
+---
+
+<Lead>
+I added a rule to `INPUT` on router R that drops pings. Pings to R itself stopped, but pings passing through R to B kept working. The rule doesn't mention a destination. Why did it stop only one of them?
+</Lead>
+
+<Lab title="The ping to B got a reply, and the rule matched only one packet">
+<Shot src="/img/50/s1.webp" w={1720} h={430} phone={{ src: '/img/50/s1-phone.webp', w: 1170, h: 732 }} name="s1" alt="After a rule that drops echo-request is added to INPUT on R, a ping from A to 198.51.100.7 gets 1 received and a ping to 192.0.2.254 gets 0 received. The rule matched 1 packet" />
+</Lab>
+
+A and B are on different networks, and R is a Linux router that [forwards packets between them](/en/45). A is `192.0.2.1`, B is `198.51.100.7`, and `192.0.2.254` belongs to R. `ask` sends one ping and prints how many replies came back. On the last line, the first 1 is the number of packets the rule matched (its counter), and the second is the protocol number of ICMP.
+
+<Quiz id="pre" pre variants={[{"q":"R has a rule on INPUT that drops ping requests to any destination. Why wasn’t the ping through R to B dropped?","a":"It never passed the spot with the rule","no":["It met the rule, but the destination differed","R treated it as a known connection"],"why":"Only packets addressed to R pass INPUT. The packet to B goes to FORWARD and never meets this rule.","at":"never came to the place where the rule sits"}]} />
+
+## A rule runs only on hooks the packet passes
+
+<Figure cover caption="The packet from A to B takes the right-hand path and never meets the rule on INPUT">
+<svg width="640" height="496" style="height:496px" role="img" aria-label="A packet entering R goes through PREROUTING and then the routing decision. If the destination is an address of R it goes to INPUT, otherwise to FORWARD. The packet from A to B leaves through FORWARD and POSTROUTING, so it never meets the DROP rule on INPUT" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Packets to B never visit INPUT</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">A ping from A to B inside R’s kernel</text>
+<text x="50%" y="72" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">A → B packet</text>
+<line x1="50%" y1="78" x2="50%" y2="90" stroke="#64D2FF" stroke-width="2.4"/><svg x="50%" y="89" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<rect x="28%" y="98" width="44%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="50.0%" y="120.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">PREROUTING</text>
+<line x1="50%" y1="132" x2="50%" y2="148" stroke="#64D2FF" stroke-width="2.4"/><svg x="50%" y="147" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<rect x="12%" y="156" width="76%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="50.0%" y="177.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Routing decision</text><text x="50.0%" y="197.0" text-anchor="middle" fill="#F5F5F7" font-size="13">Is the destination R itself?</text>
+<line x1="22%" y1="208" x2="22%" y2="238" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="237" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="25%" y="231" fill="#A1A1A6" font-size="13">yes</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="78%" y1="208" x2="78%" y2="238" stroke="#64D2FF" stroke-width="2.4"/><svg x="78%" y="237" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="75%" y="231" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">no</text></g>
+<rect x="2%" y="246" width="40%" height="52" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="22.0%" y="267.0" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">INPUT</text><text x="22.0%" y="287.0" text-anchor="middle" fill="#FF8A80" font-size="13">DROP rule</text>
+  <g class="fx-in" style="--d:0.50s"><rect x="58%" y="246" width="40%" height="52" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="78.0%" y="277.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">FORWARD</text></g>
+<line x1="22%" y1="298" x2="22%" y2="312" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="311" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="2%" y="320" width="40%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="22.0%" y="342.0" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-weight="700">process on R</text>
+<line x1="22%" y1="354" x2="22%" y2="368" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="367" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="2%" y="376" width="40%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="22.0%" y="398.0" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-weight="700">OUTPUT</text>
+<line x1="22%" y1="410" x2="22%" y2="426" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="425" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.70s"><line x1="78%" y1="298" x2="78%" y2="426" stroke="#64D2FF" stroke-width="2.4"/><svg x="78%" y="425" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.90s"><rect x="2%" y="434" width="96%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="50.0%" y="456.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">POSTROUTING</text><line x1="78%" y1="468" x2="78%" y2="484" stroke="#64D2FF" stroke-width="2.4"/><svg x="78%" y="483" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="75%" y="487" text-anchor="end" fill="#64D2FF" font-size="13.5" font-weight="700">to B</text></g>
+</svg>
+</Figure>
+
+Along the path a packet takes, the Linux kernel has places where other code can be attached. These places are called hooks, and Netfilter is the part of the kernel that manages them. An IPv4 packet can meet five of them. Rules added with `iptables` are attached to these hooks and run when a packet passes by.
+
+To see which hooks a packet really passes, I put rules that only count on all five, sent one ping, and recorded how much each counter grew, with requests and replies kept apart.
+
+<Lab title="INPUT and OUTPUT stay at 0 for a ping passing through">
+<Shot src="/img/50/s2.webp" w={1720} h={1145} phone={{ src: '/img/50/s2-phone.webp', w: 1170, h: 1602 }} name="s2" alt="From A to B, PREROUTING, FORWARD, and POSTROUTING count 1 request and 1 reply each. From A to R, the request counts on PREROUTING and INPUT and the reply on OUTPUT and POSTROUTING. From R to B, the request counts on OUTPUT and POSTROUTING and the reply on PREROUTING and INPUT" />
+</Lab>
+
+<Figure caption="Packets passing through use FORWARD both ways, while R’s own traffic uses INPUT and OUTPUT">
+<svg width="640" height="402" style="height:402px" role="img" aria-label="For a ping from A to B, request and reply both pass PREROUTING, FORWARD, and POSTROUTING. For A to R, the request passes PREROUTING and INPUT and the reply passes OUTPUT and POSTROUTING. For R to B, the request passes OUTPUT and POSTROUTING and the reply passes PREROUTING and INPUT" data-shape="dot = hook the packet passed" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The hooks depend on who is talking</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Where one ping passes on R</text>
+  <line x1="0%" y1="147" x2="100%" y2="147" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="129" fill="#F5F5F7" font-size="13" font-weight="700">PREROUTING</text>
+  <line x1="0%" y1="203" x2="100%" y2="203" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="185" fill="#F5F5F7" font-size="13" font-weight="700">INPUT</text>
+  <line x1="0%" y1="259" x2="100%" y2="259" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="241" fill="#F5F5F7" font-size="13" font-weight="700">FORWARD</text>
+  <line x1="0%" y1="315" x2="100%" y2="315" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="297" fill="#F5F5F7" font-size="13" font-weight="700">OUTPUT</text>
+<text x="0%" y="353" fill="#F5F5F7" font-size="13" font-weight="700">POSTROUTING</text>
+<text x="42%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Through</text>
+<text x="42%" y="91" text-anchor="middle" fill="#A1A1A6" font-size="13">A → B</text>
+  <g class="fx-in" style="--d:0.20s"><svg x="42%" y="124" width="1" height="1" overflow="visible"><path d="M-13 0C-26 33.6 -26 78.39999999999999 -13 112" fill="none" stroke="#64D2FF" stroke-width="2.4"/><path d="M-13 112C-26 145.6 -26 190.39999999999998 -13 224" fill="none" stroke="#64D2FF" stroke-width="2.4"/><circle cx="-13" cy="0" r="7" fill="#64D2FF"/><circle cx="-13" cy="112" r="7" fill="#64D2FF"/><circle cx="-13" cy="224" r="7" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.35s"><svg x="42%" y="124" width="1" height="1" overflow="visible"><path d="M13 0C26 33.6 26 78.39999999999999 13 112" fill="none" stroke="#FFB340" stroke-width="2.4"/><path d="M13 112C26 145.6 26 190.39999999999998 13 224" fill="none" stroke="#FFB340" stroke-width="2.4"/><circle cx="13" cy="0" r="7" fill="#FFB340"/><circle cx="13" cy="112" r="7" fill="#FFB340"/><circle cx="13" cy="224" r="7" fill="#FFB340"/></svg></g>
+<text x="66%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">To R</text>
+<text x="66%" y="91" text-anchor="middle" fill="#A1A1A6" font-size="13">A → R</text>
+  <g class="fx-in" style="--d:0.50s"><svg x="66%" y="124" width="1" height="1" overflow="visible"><path d="M-13 0C-13 16.8 -13 39.199999999999996 -13 56" fill="none" stroke="#64D2FF" stroke-width="2.4"/><circle cx="-13" cy="0" r="7" fill="#64D2FF"/><circle cx="-13" cy="56" r="7" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.65s"><svg x="66%" y="124" width="1" height="1" overflow="visible"><path d="M13 168C13 184.8 13 207.2 13 224" fill="none" stroke="#FFB340" stroke-width="2.4"/><circle cx="13" cy="168" r="7" fill="#FFB340"/><circle cx="13" cy="224" r="7" fill="#FFB340"/></svg></g>
+<text x="90%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">From R</text>
+<text x="90%" y="91" text-anchor="middle" fill="#A1A1A6" font-size="13">R → B</text>
+  <g class="fx-in" style="--d:0.80s"><svg x="90%" y="124" width="1" height="1" overflow="visible"><path d="M-13 168C-13 184.8 -13 207.2 -13 224" fill="none" stroke="#64D2FF" stroke-width="2.4"/><circle cx="-13" cy="168" r="7" fill="#64D2FF"/><circle cx="-13" cy="224" r="7" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.95s"><svg x="90%" y="124" width="1" height="1" overflow="visible"><path d="M13 0C13 16.8 13 39.199999999999996 13 56" fill="none" stroke="#FFB340" stroke-width="2.4"/><circle cx="13" cy="0" r="7" fill="#FFB340"/><circle cx="13" cy="56" r="7" fill="#FFB340"/></svg></g>
+<circle cx="2%" cy="385" r="6" fill="#64D2FF"/><text x="5.5%" y="390" fill="#64D2FF" font-size="13" font-weight="700">request</text><circle cx="30%" cy="385" r="6" fill="#FFB340"/><text x="33.5%" y="390" fill="#FFB340" font-size="13" font-weight="700">reply</text>
+</svg>
+</Figure>
+
+There are three paths. A packet passes through R, arrives for R, or is sent by R. Only packets addressed to R go through `INPUT`. The ping to B wasn't accepted by the rule. It never came to the place where the rule sits. To stop packets that pass through, the rule has to go on `FORWARD`.
+
+<Quiz id="hooks" variants={[{"q":"In Figure 2, A pings R. Which hooks on R does the reply pass, in order?","a":"OUTPUT, then POSTROUTING","no":["PREROUTING, then INPUT","FORWARD, then POSTROUTING"],"why":"The reply is a new packet that R creates and sends. The incoming request is the one that passes PREROUTING and INPUT.","at":"arrives for R, or is sent by R"},{"q":"You want to block only the ping requests that pass through R to B. Which chain on R should hold the rule?","a":"FORWARD","no":["INPUT","OUTPUT"],"why":"A request to B is not addressed to R, so it skips INPUT. OUTPUT only sees packets R creates itself.","at":"To stop packets that pass through"}]} />
+
+## The routing decision picks the hook
+
+<Figure caption="As soon as R owns the address, the same packet goes to INPUT">
+<svg width="640" height="384" style="height:384px" role="img" aria-label="When only B has 198.51.100.7, the routing decision on R is dev to-b and the packet goes to FORWARD. Once the same address is added to lo on R, the decision becomes local and the same packet goes to INPUT" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">One added address changed the path</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The same ping from A to 198.51.100.7</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">Only B has the address</text>
+<rect x="0%" y="86" width="100%" height="122" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<rect x="3%" y="100" width="54%" height="94" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/>
+<text x="30%" y="122" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Routing decision</text>
+<text x="30%" y="148" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.7</text>
+<text x="30%" y="174" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">dev to-b</text>
+<rect x="72%" y="100" width="25%" height="38" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="84.5%" y="124.0" text-anchor="middle" fill="#86868B" font-size="13.5" font-weight="700">INPUT</text>
+<rect x="72%" y="156" width="25%" height="38" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="84.5%" y="180.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">FORWARD</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="57%" y1="175" x2="71.3%" y2="175" stroke="#64D2FF" stroke-width="1.4"/><svg x="71.3%" y="175" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+<text x="0%" y="242" fill="#F5F5F7" font-size="13.5" font-weight="700">After R gets the address too</text>
+<rect x="0%" y="254" width="100%" height="122" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<rect x="3%" y="268" width="54%" height="94" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/>
+<text x="30%" y="290" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Routing decision</text>
+<text x="30%" y="316" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.7</text>
+<text x="30%" y="342" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">local · dev lo</text>
+<rect x="72%" y="268" width="25%" height="38" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="84.5%" y="292.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">INPUT</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="57%" y1="287" x2="71.3%" y2="287" stroke="#64D2FF" stroke-width="1.4"/><svg x="71.3%" y="287" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+<rect x="72%" y="324" width="25%" height="38" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="84.5%" y="348.0" text-anchor="middle" fill="#86868B" font-size="13.5" font-weight="700">FORWARD</text>
+</svg>
+</Figure>
+
+After `PREROUTING`, the packet reaches the routing decision. Here the kernel checks whether the destination is one of this node's own addresses. If so, the packet goes to `INPUT`, and if not, to `FORWARD`.
+
+I left the ping from A alone and added B's address to `lo` on R. `ip route get` shows the route the kernel picks for that packet.
+
+<Lab title="With the address added, the decision became local and INPUT counted 1">
+<Shot src="/img/50/s3.webp" w={1720} h={1055} phone={{ src: '/img/50/s3-phone.webp', w: 1170, h: 1602 }} name="s3" alt="At first ip route get says dev to-b and FORWARD counts 1 request and 1 reply. After 198.51.100.7 is added to lo on R, the decision becomes local, dev lo, and the request passes INPUT while the reply passes OUTPUT" />
+</Lab>
+
+The second ping was answered by R, not B. No rule had changed, yet the packet passed different hooks.
+
+### Later hooks never see what routing drops
+
+<Figure caption="A packet dropped at routing or the TTL check never reaches FORWARD or OUTPUT">
+<svg width="640" height="396" style="height:396px" role="img" aria-label="A normal packet reaches POSTROUTING. With ip_forward set to 0 or no route, the packet passes PREROUTING and is dropped at routing. With a TTL of 1 it is dropped between routing and FORWARD. None of the three reaches FORWARD. When R sends to an address with no route, the packet does not even reach OUTPUT" data-shape="line length = how far the packet got" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Dropped early, unseen by later hooks</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The blue line shows how far it got</text>
+<text x="0%" y="66" text-anchor="start" fill="#F5F5F7" font-size="13" font-weight="700">PREROUTING</text>
+<text x="36%" y="66" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">routing</text>
+<text x="57%" y="66" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">FORWARD</text>
+<text x="100%" y="66" text-anchor="end" fill="#F5F5F7" font-size="13" font-weight="700">POSTROUTING</text>
+<text x="0%" y="98" fill="#A1A1A6" font-size="13">A → B, normal</text>
+<circle cx="13%" cy="118" r="4" fill="#86868B"/>
+<circle cx="36%" cy="118" r="4" fill="#86868B"/>
+<circle cx="57%" cy="118" r="4" fill="#86868B"/>
+<circle cx="86%" cy="118" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.40s"><line x1="13%" y1="118" x2="99%" y2="118" stroke="#64D2FF" stroke-width="1.4"/><svg x="99%" y="118" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+<text x="0%" y="150" fill="#A1A1A6" font-size="13">A → B, ip_forward=0</text>
+<circle cx="13%" cy="170" r="4" fill="#86868B"/>
+<circle cx="36%" cy="170" r="4" fill="#86868B"/>
+<circle cx="57%" cy="170" r="4" fill="#86868B"/>
+<circle cx="86%" cy="170" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.50s"><line x1="13%" y1="170" x2="36%" y2="170" stroke="#64D2FF" stroke-width="1.4"/><text x="36%" y="177" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="0%" y="202" fill="#A1A1A6" font-size="13">A → B, TTL 1 (while forwarding)</text>
+<circle cx="13%" cy="222" r="4" fill="#86868B"/>
+<circle cx="36%" cy="222" r="4" fill="#86868B"/>
+<circle cx="57%" cy="222" r="4" fill="#86868B"/>
+<circle cx="86%" cy="222" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.60s"><line x1="13%" y1="222" x2="46.5%" y2="222" stroke="#64D2FF" stroke-width="1.4"/><text x="46.5%" y="229" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="0%" y="254" fill="#A1A1A6" font-size="13">A → address with no route</text>
+<circle cx="13%" cy="274" r="4" fill="#86868B"/>
+<circle cx="36%" cy="274" r="4" fill="#86868B"/>
+<circle cx="57%" cy="274" r="4" fill="#86868B"/>
+<circle cx="86%" cy="274" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.71s"><line x1="13%" y1="274" x2="36%" y2="274" stroke="#64D2FF" stroke-width="1.4"/><text x="36%" y="281" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+  <line x1="0%" y1="300" x2="100%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="13%" y="328" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">R</text>
+<text x="36%" y="328" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">routing</text>
+<text x="57%" y="328" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">OUTPUT</text>
+<text x="100%" y="328" text-anchor="end" fill="#F5F5F7" font-size="13" font-weight="700">POSTROUTING</text>
+<text x="0%" y="358" fill="#A1A1A6" font-size="13">R → address with no route</text>
+<circle cx="13%" cy="378" r="4" fill="#86868B"/>
+<circle cx="36%" cy="378" r="4" fill="#86868B"/>
+<circle cx="57%" cy="378" r="4" fill="#86868B"/>
+<circle cx="86%" cy="378" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.92s"><line x1="13%" y1="378" x2="36%" y2="378" stroke="#64D2FF" stroke-width="1.4"/><text x="36%" y="385" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+</svg>
+</Figure>
+
+If there is no way to send the packet on, it ends at the routing decision. It never adds to a counter on `FORWARD` or `OUTPUT`.
+
+<Lab title="The ping counts 0 on FORWARD and OUTPUT all three times">
+<Shot src="/img/50/s4.webp" w={1720} h={1251} phone={{ src: '/img/50/s4-phone.webp', w: 1170, h: 1752 }} name="s4" alt="When R sends to 203.0.113.9, which has no route, the result is Network is unreachable and all five hooks stay at 0. When A sends to the same address, only PREROUTING counts 1. With ip_forward set to 0, a ping from A to B also counts only on PREROUTING" />
+</Lab>
+
+When R sends a packet itself, the kernel looks up the route first and calls `OUTPUT` afterward, so with no route all five hooks stay at 0. A packet to be forwarded with a TTL of 1 is also dropped before `FORWARD`, because the kernel checks the TTL first.
+
+The screen counts only pings. When a packet to be forwarded has no route or no TTL left, R also sends the sender an ICMP error, and that new packet passes `OUTPUT`.
+
+<Quiz id="route" variants={[{"q":"You add B’s address to lo on R, and A pings that address. Who answers?","a":"R, which now has it","no":["B, the original owner","Both R and B"],"why":"The destination is now an address of R, so the packet goes to INPUT and is not forwarded to B.","at":"The second ping was answered by"},{"q":"A router with ip_forward set to 0 has a blocking rule on FORWARD. A packet trying to pass through is dropped. What happens to the counter on that rule?","a":"It stays the same","no":["It goes up by 1","It goes up by 2"],"why":"The packet was dropped at the routing decision and never reached FORWARD. A failed connection does not mean the rule blocked it.","at":"no way to send the packet on"},{"q":"R pings an address it has no route to, and the counters on all five hooks stay at 0. Why is even OUTPUT at 0?","a":"OUTPUT is called after the route is found","no":["OUTPUT runs but doesn’t count packets without a route","Packets sent by R are counted on FORWARD"],"why":"The kernel finds the route first. Without one, the packet never gets to the sending stage.","at":"looks up the route first"}]} />
+
+## On one hook, the lowest priority value runs first
+
+<Figure caption="Other tables keep their order, but nat runs before or after filter depending on the hook">
+<svg width="640" height="412" style="height:412px" role="img" aria-label="PREROUTING calls raw, mangle, nat. INPUT calls mangle, filter, nat. FORWARD calls mangle, filter. OUTPUT calls raw, mangle, nat, filter. POSTROUTING calls mangle, nat. conntrack sits between raw and mangle on PREROUTING and OUTPUT" data-shape="horizontal position = priority value" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">nat can come early or last</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Called left to right, by priority value</text>
+<text x="100%" y="74" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">PREROUTING</text>
+<line x1="0%" y1="90" x2="100%" y2="90" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="90" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+<circle cx="27.0%" cy="90" r="5" fill="none" stroke="#FFB340" stroke-width="2"/><text x="27.0%" y="77" text-anchor="middle" fill="#FFB340" font-size="13">conntrack</text>
+  <g class="fx-in" style="--d:0.20s"><circle cx="5.0%" cy="90" r="6" fill="#F5F5F7"/><text x="5.0%" y="112" text-anchor="middle" fill="#F5F5F7" font-size="13">raw</text></g>
+  <g class="fx-in" style="--d:0.28s"><circle cx="38.0%" cy="90" r="6" fill="#F5F5F7"/><text x="38.0%" y="112" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:0.36s"><circle cx="49.0%" cy="90" r="6" fill="#64D2FF"/><text x="49.0%" y="77" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">nat</text></g>
+<text x="100%" y="138" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">INPUT</text>
+<line x1="0%" y1="154" x2="100%" y2="154" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="154" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+  <g class="fx-in" style="--d:0.40s"><circle cx="38.0%" cy="154" r="6" fill="#F5F5F7"/><text x="38.0%" y="176" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:0.48s"><circle cx="71.0%" cy="154" r="6" fill="#F5F5F7"/><text x="71.0%" y="176" text-anchor="middle" fill="#F5F5F7" font-size="13">filter</text></g>
+  <g class="fx-in" style="--d:0.56s"><circle cx="93.0%" cy="154" r="6" fill="#64D2FF"/><text x="93.0%" y="176" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">nat</text></g>
+<text x="100%" y="202" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">FORWARD</text>
+<line x1="0%" y1="218" x2="100%" y2="218" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="218" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+  <g class="fx-in" style="--d:0.60s"><circle cx="38.0%" cy="218" r="6" fill="#F5F5F7"/><text x="38.0%" y="240" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:0.68s"><circle cx="71.0%" cy="218" r="6" fill="#F5F5F7"/><text x="71.0%" y="240" text-anchor="middle" fill="#F5F5F7" font-size="13">filter</text></g>
+<text x="100%" y="266" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">OUTPUT</text>
+<line x1="0%" y1="282" x2="100%" y2="282" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="282" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+<circle cx="27.0%" cy="282" r="5" fill="none" stroke="#FFB340" stroke-width="2"/><text x="27.0%" y="269" text-anchor="middle" fill="#FFB340" font-size="13">conntrack</text>
+  <g class="fx-in" style="--d:0.80s"><circle cx="5.0%" cy="282" r="6" fill="#F5F5F7"/><text x="5.0%" y="304" text-anchor="middle" fill="#F5F5F7" font-size="13">raw</text></g>
+  <g class="fx-in" style="--d:0.88s"><circle cx="38.0%" cy="282" r="6" fill="#F5F5F7"/><text x="38.0%" y="304" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:0.96s"><circle cx="49.0%" cy="282" r="6" fill="#64D2FF"/><text x="49.0%" y="269" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">nat</text></g>
+  <g class="fx-in" style="--d:1.04s"><circle cx="71.0%" cy="282" r="6" fill="#F5F5F7"/><text x="71.0%" y="304" text-anchor="middle" fill="#F5F5F7" font-size="13">filter</text></g>
+<text x="100%" y="330" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">POSTROUTING</text>
+<line x1="0%" y1="346" x2="100%" y2="346" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="346" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+  <g class="fx-in" style="--d:1.00s"><circle cx="38.0%" cy="346" r="6" fill="#F5F5F7"/><text x="38.0%" y="368" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:1.08s"><circle cx="93.0%" cy="346" r="6" fill="#64D2FF"/><text x="93.0%" y="368" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">nat</text></g>
+<text x="5.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">−300</text>
+<text x="27.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">−200</text>
+<text x="38.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">−150</text>
+<text x="49.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">−100</text>
+<text x="71.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">0</text>
+<text x="93.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">+100</text>
+</svg>
+</Figure>
+
+`iptables` rules are grouped into tables by purpose. `filter` blocks or allows, `nat` changes addresses, `mangle` edits packet fields, and `raw` runs before the others. (There is also `security`, which runs after `filter`, but this post doesn't use it.) When several tables are attached to one hook, each has a priority value, and the lowest value runs first.
+
+`nft list hooks` shows the functions on a hook and their values. `trace` is a helper that marks packets with a `TRACE` rule and prints each chain they pass. A chain is the list of rules one table keeps on one hook.
+
+<Lab title="On INPUT, the order was mangle, filter, nat">
+<Shot src="/img/50/s6.webp" w={1720} h={1078} phone={{ src: '/img/50/s6-phone.webp', w: 1170, h: 1572 }} name="s6" alt="The input hook has -150 mangle INPUT, 0 filter INPUT, and +100 nf_nat_ipv4_local_in. The postrouting hook has -150 mangle and +100 nf_nat_ipv4_out. The trace of a ping from A to R shows raw, mangle, and nat on PREROUTING, then mangle, filter, and nat on INPUT" />
+</Lab>
+
+The columns of the trace are chain, table, TTL, outgoing device, and result. In the hook list, lines starting with `nf_nat_` are where the `nat` table gets called. `apparmor` is a security module, unrelated to iptables. `nf_confirm` belongs to connection tracking (conntrack), and it appeared when the first command added a `-m conntrack` rule. The trace shows `nat` lines only with such a rule in place.
+
+### nat sees only the first packet of a connection
+
+<Figure caption="The second request on the same connection skips nat on both PREROUTING and POSTROUTING">
+<svg width="640" height="354" style="height:354px" role="img" aria-label="The first request passes the nat chain at PREROUTING and POSTROUTING. The second request on the same connection passes only raw, mangle, and filter and skips nat in both places" data-shape="dashed box = chain not called" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The second request skips nat</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Two pings on one connection, traced on R</text>
+<text x="49.5%" y="70" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Request 1</text>
+<text x="83.5%" y="70" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Request 2</text>
+<text x="0%" y="103" fill="#F5F5F7" font-size="13" font-weight="700">PREROUTING</text>
+  <g class="fx-in" style="--d:0.19s"><rect x="36%" y="84" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="103.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">raw</text></g>
+  <g class="fx-in" style="--d:0.89s"><rect x="70%" y="84" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="103.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">raw</text></g>
+  <g class="fx-in" style="--d:0.23s"><rect x="36%" y="118" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="137.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:0.93s"><rect x="70%" y="118" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="137.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:0.27s"><rect x="36%" y="152" width="27%" height="28" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="49.5%" y="171.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">nat</text></g>
+  <g class="fx-in" style="--d:0.97s"><rect x="70%" y="152" width="27%" height="28" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="83.5%" y="171.0" text-anchor="middle" fill="#86868B" font-size="13.5">skipped</text></g>
+  <line x1="0%" y1="189" x2="100%" y2="189" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="217" fill="#F5F5F7" font-size="13" font-weight="700">FORWARD</text>
+  <g class="fx-in" style="--d:0.32s"><rect x="36%" y="198" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="217.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:1.02s"><rect x="70%" y="198" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="217.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:0.36s"><rect x="36%" y="232" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="251.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">filter</text></g>
+  <g class="fx-in" style="--d:1.06s"><rect x="70%" y="232" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="251.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">filter</text></g>
+  <line x1="0%" y1="269" x2="100%" y2="269" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="297" fill="#F5F5F7" font-size="13" font-weight="700">POSTROUTING</text>
+  <g class="fx-in" style="--d:0.41s"><rect x="36%" y="278" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="297.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:1.11s"><rect x="70%" y="278" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="297.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:0.45s"><rect x="36%" y="312" width="27%" height="28" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="49.5%" y="331.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">nat</text></g>
+  <g class="fx-in" style="--d:1.15s"><rect x="70%" y="312" width="27%" height="28" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="83.5%" y="331.0" text-anchor="middle" fill="#86868B" font-size="13.5">skipped</text></g>
+</svg>
+</Figure>
+
+The `nat` table is called only for the first packet of a connection. Conntrack works out which connection a packet belongs to. Here `ping -c 2` sent two requests on one connection.
+
+<Lab title="The second request has no nat lines">
+<Shot src="/img/50/s5.webp" w={1720} h={822} phone={{ src: '/img/50/s5-phone.webp', w: 1170, h: 1332 }} name="s5" alt="The first request passes raw, mangle, and nat on PREROUTING, mangle and filter on FORWARD, and mangle and nat on POSTROUTING. The second request has neither nat line, and the ESTABLISHED rule accepts it in filter on FORWARD" />
+</Lab>
+
+The `ESTABLISHED,RELATED` rule on `FORWARD` accepts connections that have already seen traffic both ways. It accepted the second request before the policy came into play. The TTL drops from 64 to 63 between `PREROUTING` and `FORWARD` because the kernel lowers it before calling `FORWARD`.
+
+So the counter of a `nat` rule is close to the number of new connections, not packets.
+
+On `PREROUTING`, `nat` runs before the routing decision, so a packet whose destination is changed there from R to B passes `FORWARD`. On `OUTPUT`, `nat` runs after the route is chosen, but the kernel looks up the route again if it changes the destination.
+
+### ACCEPT passes the packet to the next table
+
+<Figure caption="ACCEPT ends only that table, while DROP ends the packet">
+<svg width="640" height="292" style="height:292px" role="img" aria-label="After ACCEPT in mangle the packet still goes to filter, where a DROP discards it. After DROP in mangle the packet is gone and filter is never called" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">ACCEPT only moves on to the next table</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Two tables on the FORWARD hook</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">ACCEPT in mangle</text>
+<rect x="0%" y="88" width="38%" height="66" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="19.0%" y="116.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">mangle</text><text x="19.0%" y="136.0" text-anchor="middle" fill="#30D158" font-size="13">ACCEPT</text>
+  <g class="fx-in" style="--d:0.40s"><line x1="38%" y1="121" x2="49.4%" y2="121" stroke="#64D2FF" stroke-width="1.4"/><svg x="49.4%" y="121" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg><rect x="50%" y="88" width="38%" height="66" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="69.0%" y="116.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">filter</text><text x="69.0%" y="136.0" text-anchor="middle" fill="#FF8A80" font-size="13">DROP</text><text x="94.5%" y="128" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="0%" y="204" fill="#F5F5F7" font-size="13.5" font-weight="700">DROP in mangle</text>
+<rect x="0%" y="218" width="38%" height="66" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="19.0%" y="246.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">mangle</text><text x="19.0%" y="266.0" text-anchor="middle" fill="#FF8A80" font-size="13">DROP</text>
+  <g class="fx-in" style="--d:0.80s"><text x="44%" y="258" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text><rect x="50%" y="218" width="38%" height="66" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="69.0%" y="246.0" text-anchor="middle" fill="#86868B" font-size="13.5" font-weight="700">filter</text><text x="69.0%" y="266.0" text-anchor="middle" fill="#86868B" font-size="13">not called</text></g>
+</svg>
+</Figure>
+
+A packet accepted in `mangle` still goes through `filter`. In my test on `FORWARD`, a `DROP` in `filter` discarded the packet even after `ACCEPT` in `mangle`. With `DROP` in `mangle`, the trace ended there and `filter` was never called. To get through, a packet needs every table on its path to accept it. One `DROP` is enough to stop it.
+
+<Quiz id="order" variants={[{"q":"The INPUT hook has one chain each from mangle, filter, and nat. In what order does the first packet of a new connection pass them?","a":"mangle → filter → nat","no":["nat → mangle → filter","mangle → nat → filter"],"why":"On INPUT, nat has priority 100, higher than 0 for filter. On PREROUTING it is −100, a value lower than filter’s.","at":"the lowest value runs first"},{"q":"One connection carries 4 requests and 4 replies and matches a rule in the nat table. How much does the counter on that rule grow?","a":"1","no":["4","8"],"why":"nat is called only for the first packet of a connection. The other requests and the replies skip the chain.","at":"only for the first packet of a connection"},{"q":"A rule on FORWARD in mangle accepts a packet. Can the packet still be dropped later?","a":"Yes, filter can drop it","no":["No, ACCEPT lets it through","Only if mangle runs again"],"why":"ACCEPT ends only the chain of that table. If the next table drops the packet, it is gone.","at":"every table on its path to accept it"}]} />
+
+## A chain is read top down, and the policy decides the rest
+
+<Figure caption="A packet back from jd-to-b continues at the next rule in FORWARD">
+<svg width="640" height="326" style="height:326px" role="img" aria-label="The second rule in FORWARD jumps to the jd-to-b chain, and RETURN in jd-to-b sends the packet back to the third rule in FORWARD, which accepts it. Without the third rule, the DROP policy at the bottom discards it" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">RETURN goes to the caller’s next rule</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">filter table on R, first ping to B</text>
+<rect x="0%" y="56" width="54%" height="262" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">FORWARD</text>
+<rect x="64%" y="122" width="36%" height="92" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="67%" y="144" fill="#F5F5F7" font-size="13.5" font-weight="700">jd-to-b</text>
+<rect x="3%" y="88" width="48%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="27.0%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">ESTABLISHED</text><text x="27.0%" y="127.0" text-anchor="middle" fill="#A1A1A6" font-size="13">-j ACCEPT</text>
+<rect x="3%" y="144" width="48%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="27.0%" y="163.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">-o to-b</text><text x="27.0%" y="183.0" text-anchor="middle" fill="#A1A1A6" font-size="13">-j jd-to-b</text>
+<rect x="3%" y="200" width="48%" height="48" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="27.0%" y="219.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">-p icmp</text><text x="27.0%" y="239.0" text-anchor="middle" fill="#A1A1A6" font-size="13">-j ACCEPT</text>
+<rect x="3%" y="266" width="48%" height="40" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="27.0%" y="291.0" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">policy DROP</text>
+<rect x="66%" y="156" width="32%" height="46" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="82.0%" y="174.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">-p icmp</text><text x="82.0%" y="194.0" text-anchor="middle" fill="#A1A1A6" font-size="13">-j RETURN</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="51%" y1="172" x2="65.3%" y2="172" stroke="#64D2FF" stroke-width="1.4"/><svg x="65.3%" y="172" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="82%" y1="202" x2="82%" y2="232" stroke="#64D2FF" stroke-width="1.4"/><line x1="82%" y1="232" x2="51.7%" y2="232" stroke="#64D2FF" stroke-width="1.4"/><svg x="51.7%" y="232" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#64D2FF"/></svg><text x="68%" y="252" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">next rule</text></g>
+<text x="57%" y="291" fill="#FF8A80" font-size="13">if nothing matches</text>
+</svg>
+</Figure>
+
+The kernel reads the rules in a chain from the top, one at a time. When a packet matches, it does what follows `-j`. `ACCEPT` and `DROP` settle the matter on the spot. If a chain name follows, the kernel jumps to that chain and reads it.
+
+If that chain settles nothing, or the packet hits `RETURN`, reading resumes at the rule after the one that jumped. When a chain attached to a hook, such as `FORWARD`, runs out of rules, its policy (`-P`) decides.
+
+<Lab title="Same RETURN, different result once there is a next rule">
+<Shot src="/img/50/s7.webp" w={1720} h={1158} phone={{ src: '/img/50/s7-phone.webp', w: 1170, h: 1812 }} name="s7" alt="With the FORWARD policy set to DROP, a packet sent to jd-to-b hits RETURN and then policy DROP, 0 received. After an icmp ACCEPT is appended to FORWARD, RETURN is followed by rule ACCEPT, 1 received" />
+</Lab>
+
+The first ping came back from `jd-to-b` to find no rules left in `FORWARD`, so the `DROP` policy discarded it. With one rule added at the end, the next ping got through.
+
+## Two iptables commands hide each other’s rules
+
+<Figure caption="The DROP is active, but iptables -S does not list it">
+<svg width="640" height="344" style="height:344px" role="img" aria-label="An ACCEPT in nf_tables and a DROP in ip_tables sit on the INPUT hook at the same priority. iptables and nft list ruleset show only the first, and iptables-legacy shows only the second. nft list hooks shows that both are attached" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Each command shows only its own rules</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">One rule from each on INPUT of R</text>
+<rect x="0%" y="58" width="100%" height="108" rx="10" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700">INPUT hook, priority 0</text>
+<rect x="3%" y="92" width="45.5%" height="60" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="25.75%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">nf_tables</text><text x="25.75%" y="137.0" text-anchor="middle" fill="#30D158" font-size="13">icmp ACCEPT</text>
+<rect x="51.5%" y="92" width="45.5%" height="60" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="74.25%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">ip_tables</text><text x="74.25%" y="137.0" text-anchor="middle" fill="#FF8A80" font-size="13">icmp DROP</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="25.7%" y1="210" x2="25.7%" y2="160" stroke="#F5F5F7" stroke-width="2"/><svg x="25.7%" y="154" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#F5F5F7"/></svg><text x="28.5%" y="190" fill="#A1A1A6" font-size="13">sees</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="74.2%" y1="210" x2="74.2%" y2="160" stroke="#F5F5F7" stroke-width="2"/><svg x="74.2%" y="154" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#F5F5F7"/></svg><text x="77%" y="190" fill="#A1A1A6" font-size="13">sees</text></g>
+<rect x="0%" y="212" width="48.5%" height="58" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.2%" y="236" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">iptables -S</text>
+<text x="24.2%" y="257" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nft list ruleset</text>
+<rect x="51.5%" y="212" width="48.5%" height="58" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="75.7%" y="246" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">iptables-legacy -S</text>
+<rect x="0%" y="284" width="100%" height="52" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="50.0%" y="305.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nft list hooks ip</text><text x="50.0%" y="325.0" text-anchor="middle" fill="#F5F5F7" font-size="13">shows both are attached, but no rules</text>
+</svg>
+</Figure>
+
+Two different commands go by the name `iptables`. One puts rules into nf_tables in the kernel, and the other (`iptables-legacy`) into the older ip_tables. `iptables -V` tells you which. On this VM, it prints `(nf_tables)`. On `INPUT` of R, I added a `DROP` with legacy and an `ACCEPT` with `iptables`.
+
+<Lab title="The only visible rule is ACCEPT, yet there is no reply">
+<Shot src="/img/50/s8.webp" w={1720} h={1029} phone={{ src: '/img/50/s8-phone.webp', w: 1170, h: 1512 }} name="s8" alt="After an icmp DROP is added with iptables-legacy, 0 received, and still 0 received after an ACCEPT is added with iptables. iptables -S shows a warning and the ACCEPT only, nft list ruleset has 0 lines with DROP, and iptables-legacy -S shows the DROP. The input hook has filter INPUT and ipt_do_table both at priority 0" />
+</Lab>
+
+The chains holding these two rules sit on the same hook at the same priority. If the first one called accepts the packet, the other one runs too, so a `DROP` on either side discards it. `iptables -S` doesn't show legacy rules. It only warns `iptables-legacy tables present`, and `nft list ruleset` didn't even do that.
+
+Next, run `nft list hooks ip` (kernel 5.14 or later). It doesn't show the rules, but on this VM (kernel 6.8) the legacy `filter` table appeared as `ipt_do_table`. That line means tables exist on the legacy side, though they may be empty.
+
+The name depends on the table and the kernel version. Legacy rules can exist without this line, so check with `iptables-legacy-save` either way.
+
+## FORWARD can catch packets inside one bridge
+
+<Figure caption="With the value at 1, the bridge shows IP packets to iptables as well">
+<svg width="640" height="410" style="height:410px" role="img" aria-label="With the value at 1, a packet from C to D goes up from the bridge to the FORWARD rule and is dropped. With 0 it reaches D without passing the rule" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">A bridge may consult iptables too</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Ping between C and D on the same bridge</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bridge-nf-call-iptables = 1</text>
+<rect x="31%" y="88" width="38%" height="50" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="50.0%" y="108.0" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">FORWARD</text><text x="50.0%" y="128.0" text-anchor="middle" fill="#FF8A80" font-size="13">icmp DROP</text>
+<rect x="0%" y="172" width="16%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="8.0%" y="199.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">C</text>
+<rect x="31%" y="172" width="38%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="199.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">bridge br0</text>
+<rect x="84%" y="172" width="16%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="92.0%" y="199.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">D</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="16%" y1="194" x2="30.3%" y2="194" stroke="#64D2FF" stroke-width="1.4"/><svg x="30.3%" y="194" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg><line x1="50%" y1="171" x2="50%" y2="146" stroke="#64D2FF" stroke-width="2.4"/><svg x="50%" y="140" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg><text x="76%" y="120" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="0%" y="260" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bridge-nf-call-iptables = 0</text>
+<rect x="31%" y="274" width="38%" height="50" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="50.0%" y="294.0" text-anchor="middle" fill="#86868B" font-size="13.5" font-weight="700">FORWARD</text><text x="50.0%" y="314.0" text-anchor="middle" fill="#86868B" font-size="13">icmp DROP</text>
+<rect x="0%" y="358" width="16%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="8.0%" y="385.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">C</text>
+<rect x="31%" y="358" width="38%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="385.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">bridge br0</text>
+<rect x="84%" y="358" width="16%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="92.0%" y="385.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">D</text>
+  <g class="fx-in" style="--d:0.90s"><line x1="16%" y1="380" x2="30.3%" y2="380" stroke="#64D2FF" stroke-width="1.4"/><svg x="30.3%" y="380" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg><line x1="69%" y1="380" x2="83.3%" y2="380" stroke="#64D2FF" stroke-width="1.4"/><svg x="83.3%" y="380" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+</svg>
+</Figure>
+
+A [bridge](/en/44) passes frames along by MAC address. Between C and D on the same bridge there's nothing to route, so `FORWARD` seems irrelevant. But when the kernel module `br_netfilter` is loaded, a setting called `net.bridge.bridge-nf-call-iptables` appears. If its value is 1, IPv4 packets crossing the bridge go through the iptables hooks too. Below, `192.0.2.12` is D, and `[1:84]` is the number of packets and bytes the rule matched.
+
+<Lab title="Same rule, but the ping works once the setting is 0">
+<Shot src="/img/50/s9.webp" w={1720} h={749} phone={{ src: '/img/50/s9-phone.webp', w: 1170, h: 1602 }} name="s9" alt="With bridge-nf-call-iptables at 1, the echo-request DROP on FORWARD catches the ping, 0 received, counter 1. With the value at 0, 1 received and the counter stays at 1" />
+</Lab>
+
+The kernel default is 1, so loading the module turns it on. Some nodes set the value again at boot. In networks that attach Pods to a bridge, this value decides whether packets between Pods on one node pass the rules.
+
+<Quiz id="tools" variants={[{"q":"The policy of FORWARD is DROP, and its only rule is `-j web`. What happens to a packet that matches no rule in the web chain?","a":"The policy of FORWARD drops it","no":["The policy of web lets it through","It reads web again from the top"],"why":"After web is read, the packet returns to the next rule in FORWARD. There is none, so the DROP policy decides.","at":"runs out of rules"},{"q":"In Figure 8, a packet hits RETURN in jd-to-b. What does it read next?","a":"The third rule in FORWARD","no":["The first rule in FORWARD","The policy of FORWARD"],"why":"RETURN goes back to the line right after the rule that jumped. The policy comes only after the remaining rules.","at":"reading resumes at the rule after"},{"q":"On a node with kernel 6.8, pings are dropped, but `iptables -S` shows no blocking rule. This `iptables` is the nf_tables kind, and `nft list hooks ip` lists `ipt_do_table` under input. What do you look at next?","a":"`iptables-legacy-save`","no":["`nft list ruleset`","`iptables -t nat -S`"],"why":"On 6.8, ipt_do_table is the function that calls the legacy filter table. Neither nft nor iptables (nf_tables) shows those rules.","at":"tables exist on the legacy side"},{"q":"A ping between two namespaces on the same bridge is caught by a DROP on FORWARD. Which setting must be 1?","a":"`net.bridge.bridge-nf-call-iptables`","no":["`net.bridge.bridge-nf-call-arptables`","`net.ipv4.ip_forward`"],"why":"At 1, IPv4 packets crossing the bridge go through the iptables hooks. ip_forward matters when packets are routed onward.","at":"IPv4 packets crossing the bridge"}]} />
+
+## On a Kubernetes node, chain names tell you the owner
+
+<Figure caption="FORWARD on a kind node. Three programs added rules, and the kernel reads them from the top">
+<svg width="640" height="360" style="height:360px" role="img" aria-label="The FORWARD chain on the kind node has, in order, cali-FORWARD, KUBE-PROXY-FIREWALL, KUBE-FORWARD, KUBE-SERVICES, KUBE-EXTERNAL-SERVICES, FLANNEL-FWD, and two MARK rules from Felix" data-shape="left stripe color = program that wrote the rule" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Three programs share one chain</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Read from top to bottom</text>
+<text x="5.5%" y="72" fill="#F5F5F7" font-size="13.5" font-weight="700">FORWARD</text>
+<line x1="2.2%" y1="84" x2="2.2%" y2="346" stroke="#86868B" stroke-width="1.4"/><svg x="2.2%" y="345" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.10s"><rect x="5.5%" y="84" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="84" width="2%" height="27" fill="#30D158"/><text x="9%" y="102.5" fill="#F5F5F7" font-size="13" font-weight="700">cali-FORWARD</text><text x="97.5%" y="102.5" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">Felix</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="5.5%" y="118" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="118" width="2%" height="27" fill="#64D2FF"/><text x="9%" y="136.5" fill="#F5F5F7" font-size="13">KUBE-PROXY-FIREWALL</text><text x="97.5%" y="136.5" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">kube-proxy</text></g>
+  <g class="fx-in" style="--d:0.30s"><rect x="5.5%" y="152" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="152" width="2%" height="27" fill="#64D2FF"/><text x="9%" y="170.5" fill="#F5F5F7" font-size="13">KUBE-FORWARD</text><text x="97.5%" y="170.5" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">kube-proxy</text></g>
+  <g class="fx-in" style="--d:0.40s"><rect x="5.5%" y="186" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="186" width="2%" height="27" fill="#64D2FF"/><text x="9%" y="204.5" fill="#F5F5F7" font-size="13">KUBE-SERVICES</text><text x="97.5%" y="204.5" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">kube-proxy</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="5.5%" y="220" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="220" width="2%" height="27" fill="#64D2FF"/><text x="9%" y="238.5" fill="#F5F5F7" font-size="13">KUBE-EXTERNAL-SERVICES</text><text x="97.5%" y="238.5" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">kube-proxy</text></g>
+  <g class="fx-in" style="--d:0.60s"><rect x="5.5%" y="254" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="254" width="2%" height="27" fill="#FFB340"/><text x="9%" y="272.5" fill="#F5F5F7" font-size="13">FLANNEL-FWD</text><text x="97.5%" y="272.5" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">flanneld</text></g>
+  <g class="fx-in" style="--d:0.70s"><rect x="5.5%" y="288" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="288" width="2%" height="27" fill="#30D158"/><text x="9%" y="306.5" fill="#F5F5F7" font-size="13">ACCEPT if marked</text><text x="97.5%" y="306.5" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">Felix</text></g>
+  <g class="fx-in" style="--d:0.80s"><rect x="5.5%" y="322" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="322" width="2%" height="27" fill="#30D158"/><text x="9%" y="340.5" fill="#F5F5F7" font-size="13">set the mark</text><text x="97.5%" y="340.5" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">Felix</text></g>
+</svg>
+</Figure>
+
+On a node, `iptables-save` can run to hundreds of lines. First look at which chains the hooks (`INPUT`, `FORWARD`, and so on) jump to and how those names start.
+
+| Name prefix | Written by |
+| --- | --- |
+| `KUBE-` | kube-proxy. The kubelet creates `KUBE-IPTABLES-HINT` and `KUBE-KUBELET-CANARY`, and both create `KUBE-FIREWALL` |
+| `cali-` | [Felix, part of Calico](/en/49) |
+| `FLANNEL-` | [flanneld](/en/48) |
+
+The figure shows `FORWARD` on a node running Canal, which combines Calico and flannel. `cali-FORWARD` from Felix is at the top, so it is read first. The last two rules have no chain name, but their comments start with `cali:`. `KUBE-IPTABLES-HINT` is an empty chain that tells other programs which `iptables` the node uses.
+
+In `raw` on `PREROUTING`, `cali-PREROUTING` from Felix is at the top too. If you append a `TRACE` rule with `-A`, packets that this chain drops or accepts first leave no trace. For a ping with a wrong source address from a Pod, `-A` gave 0 lines, while `-I`, which puts the rule first, showed the `DROP`. On a node, use `-I` and send right away. Felix moved its own rule back to the top within seconds.
+
+### Packets from a Pod split between two hooks too
+
+<Figure caption="One chain checks what Pods send, and two hooks call it">
+<svg width="640" height="410" style="height:410px" role="img" aria-label="The 20 pings Pod a sends to the node IP go through INPUT, cali-INPUT, and cali-wl-to-host to cali-from-wl-dispatch. For pings to Pod b, 40 requests and replies go through FORWARD and cali-FORWARD to the same chain" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The destination picks the hook</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">20 pings from Pod a, counted on the node</text>
+<rect x="24%" y="58" width="52%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="80.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Pod a</text>
+  <line x1="50%" y1="92" x2="23%" y2="112" stroke="#FFB340" stroke-width="1.4"/>
+<line x1="23%" y1="112" x2="23%" y2="140" stroke="#FFB340" stroke-width="2"/><svg x="23%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg>
+<text x="26%" y="136" text-anchor="start" fill="#FFB340" font-size="13" font-weight="700">to node IP</text>
+  <line x1="50%" y1="92" x2="77%" y2="112" stroke="#64D2FF" stroke-width="1.4"/>
+<line x1="77%" y1="112" x2="77%" y2="140" stroke="#64D2FF" stroke-width="2"/><svg x="77%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="74%" y="136" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">to Pod b</text>
+<rect x="2%" y="148" width="42%" height="34" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="23.0%" y="170.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">INPUT</text>
+<rect x="56%" y="148" width="42%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="77.0%" y="170.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">FORWARD</text>
+<line x1="23%" y1="182" x2="23%" y2="198" stroke="#FFB340" stroke-width="2"/><svg x="23%" y="197" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg>
+<rect x="2%" y="206" width="42%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="23.0%" y="228.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-INPUT</text>
+<line x1="23%" y1="240" x2="23%" y2="256" stroke="#FFB340" stroke-width="2"/><svg x="23%" y="255" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg>
+<rect x="2%" y="264" width="42%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="23.0%" y="286.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-wl-to-host</text>
+<line x1="77%" y1="182" x2="77%" y2="198" stroke="#64D2FF" stroke-width="2"/><svg x="77%" y="197" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<rect x="56%" y="206" width="42%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="77.0%" y="228.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-FORWARD</text>
+  <g class="fx-in" style="--d:0.50s"><line x1="23%" y1="298" x2="23%" y2="340" stroke="#FFB340" stroke-width="2"/><svg x="23%" y="339" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg><text x="26%" y="326" fill="#FFB340" font-size="13" font-weight="700">20 requests</text></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="77%" y1="240" x2="77%" y2="340" stroke="#64D2FF" stroke-width="2"/><svg x="77%" y="339" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="74%" y="272" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">20 requests</text><text x="74%" y="292" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">+ 20 replies</text></g>
+<rect x="2%" y="348" width="96%" height="54" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="50.0%" y="370.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-from-wl-dispatch</text><text x="50.0%" y="390.0" text-anchor="middle" fill="#30D158" font-size="13">checks what Pods send</text>
+</svg>
+</Figure>
+
+Pods `a` and `b` are on the same node. I sent 20 pings from `a` to `b`, then 20 from `a` to the node's IP, and counted how many packets each rule gained. `cali+` matches devices whose names start with `cali`, the node side of each Pod. `-g` jumps like `-j`, but `RETURN` goes back to whoever called this chain with `-j`.
+
+<Lab title="Pings to b counted on FORWARD, pings to the node on the INPUT side">
+<Shot src="/img/50/s12.webp" w={1720} h={842} phone={{ src: '/img/50/s12-phone.webp', w: 1170, h: 1782 }} name="s12" alt="For 20 pings from a to b, cali-FORWARD on FORWARD and cali-from-wl-dispatch count 40, cali-to-wl-dispatch counts 1, and the INPUT side stays at 0. For 20 pings from a to the node IP, everything on the FORWARD side stays at 0 while cali-INPUT and cali-wl-to-host count 20" />
+</Lab>
+
+To the node, the IP of Pod `b` isn't one of its own addresses. Packets between Pods therefore pass `FORWARD` and never meet rules on the node's `INPUT`. A Pod with `hostNetwork: true` uses the node's IP, so packets to it go through `INPUT`.
+
+`cali-from-wl-dispatch` (`wl` stands for workload) is the chain that checks packets sent by Pods. Both `FORWARD` and `INPUT` lead to it, so the same rules apply whether a Pod sends to another Pod or to the node. Pings to `b` counted 40 because its replies crossed `FORWARD` too. `cali-to-wl-dispatch` stopped at 1 because `ESTABLISHED` rules in earlier chains took the other 39 (19 requests, 20 replies).
+
+<Quiz id="node" variants={[{"q":"You try to block packets from a Pod to the internet with a rule on the node’s OUTPUT. The Pod does not use hostNetwork. What happens?","a":"Not blocked, since they pass FORWARD","no":["Blocked, since they leave the node","Not blocked, since they pass INPUT"],"why":"To the node, these packets come from elsewhere and go elsewhere. OUTPUT sees only what processes on the node itself send.","at":"one of its own addresses. Packets between"},{"q":"On one node, a rule on INPUT blocks packets with destination port 8080. Which of these is caught on INPUT of this node?","a":"A connection to port 8080 of a hostNetwork Pod on this node","no":["A connection to port 8080 on the IP of a regular Pod on this node","A connection from a hostNetwork Pod on this node to 8080 on another node"],"why":"A hostNetwork Pod uses the node’s IP, so packets to it are addressed to the node itself. Packets to a regular Pod pass FORWARD, and packets a hostNetwork Pod sends out pass OUTPUT.","at":"so packets to it go through"}]} />
+
+## Find the break after the last chain the packet passed
+
+<Figure caption="The cause lies between the chain where the trace ends and the next one">
+<svg width="640" height="476" style="height:476px" role="img" aria-label="If the trace has no lines, look before the node. If it ends at PREROUTING, look at the routing decision. INPUT points to the INPUT rules and the receiving program, FORWARD to the FORWARD rules and policy, and POSTROUTING to what comes after the node" data-shape="dashed box = not shown in the trace" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Look at what comes after the last line</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The trace never shows the dashed boxes</text>
+<rect x="12%" y="58" width="76%" height="50" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="50.0%" y="78.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Before this node</text><text x="50.0%" y="98.0" text-anchor="middle" fill="#A1A1A6" font-size="13">sender, incoming device</text>
+<line x1="50%" y1="108" x2="50%" y2="124" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="123" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="28%" y="132" width="44%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="154.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">PREROUTING</text>
+<line x1="50%" y1="166" x2="50%" y2="182" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="181" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.30s"><rect x="12%" y="190" width="76%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1" stroke-dasharray="4 3"/><text x="50.0%" y="211.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Routing and forwarding</text><text x="50.0%" y="231.0" text-anchor="middle" fill="#F5F5F7" font-size="13">rp_filter, route, ip_forward, TTL</text></g>
+<line x1="23%" y1="242" x2="23%" y2="260" stroke="#86868B" stroke-width="1.4"/><svg x="23%" y="259" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<line x1="77%" y1="242" x2="77%" y2="260" stroke="#86868B" stroke-width="1.4"/><svg x="77%" y="259" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="2%" y="268" width="42%" height="50" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="23.0%" y="288.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">INPUT</text><text x="23.0%" y="308.0" text-anchor="middle" fill="#A1A1A6" font-size="13">rules and policy</text>
+<rect x="56%" y="268" width="42%" height="50" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="77.0%" y="288.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">FORWARD</text><text x="77.0%" y="308.0" text-anchor="middle" fill="#A1A1A6" font-size="13">rules and policy</text>
+<line x1="23%" y1="318" x2="23%" y2="334" stroke="#86868B" stroke-width="1.4"/><svg x="23%" y="333" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<line x1="77%" y1="318" x2="77%" y2="334" stroke="#86868B" stroke-width="1.4"/><svg x="77%" y="333" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="2%" y="342" width="42%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="23.0%" y="364.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">receiving app</text>
+<rect x="56%" y="342" width="42%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="77.0%" y="364.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">POSTROUTING</text>
+<line x1="77%" y1="376" x2="77%" y2="392" stroke="#86868B" stroke-width="1.4"/><svg x="77%" y="391" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="46%" y="400" width="54%" height="56" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="73.0%" y="423.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">After this node</text><text x="73.0%" y="443.0" text-anchor="middle" fill="#A1A1A6" font-size="13">next hop, receiver</text>
+</svg>
+</Figure>
+
+When you suspect a rule, compare its counter in `iptables-save -c` before and after sending a packet. On a node, other traffic is counted too, so repeat it a few times. If the number didn't grow, the packet didn't match the rule. Go through the three questions below, starting with the hook.
+
+<Figure caption="Only a packet that makes it to the bottom adds to the counter">
+<svg width="640" height="366" style="height:366px" role="img" aria-label="A counter grows by 1 only if the packet passes the hook, no earlier rule has settled it, and the conditions match. The ping to B never passed the DROP rule on INPUT, packets after the first request were accepted before cali-to-wl-dispatch, and ping replies did not match the echo-request rule" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Three reasons a counter stays put</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Right: rules in this post that did not count</text>
+<rect x="0%" y="60" width="40%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="20.0%" y="92.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Passes the hook?</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="40%" y1="87" x2="53.3%" y2="87" stroke="#FFB340" stroke-width="1.4"/><svg x="53.3%" y="87" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FFB340"/></svg><text x="46.5%" y="78" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">no</text><rect x="54%" y="60" width="46%" height="54" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="77.0%" y="82.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">DROP on INPUT</text><text x="77.0%" y="102.0" text-anchor="middle" fill="#A1A1A6" font-size="13">ping to B</text></g>
+<line x1="20%" y1="114" x2="20%" y2="138" stroke="#64D2FF" stroke-width="2.4"/><svg x="20%" y="137" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="23%" y="134" fill="#64D2FF" font-size="13" font-weight="700">yes</text>
+<rect x="0%" y="146" width="40%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="20.0%" y="168.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Still undecided?</text><text x="20.0%" y="188.0" text-anchor="middle" fill="#A1A1A6" font-size="13">by earlier rules</text>
+  <g class="fx-in" style="--d:0.45s"><line x1="40%" y1="173" x2="53.3%" y2="173" stroke="#FFB340" stroke-width="1.4"/><svg x="53.3%" y="173" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FFB340"/></svg><text x="46.5%" y="164" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">no</text><rect x="54%" y="146" width="46%" height="54" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="77.0%" y="168.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-to-wl-dispatch</text><text x="77.0%" y="188.0" text-anchor="middle" fill="#A1A1A6" font-size="13">after the first request</text></g>
+<line x1="20%" y1="200" x2="20%" y2="224" stroke="#64D2FF" stroke-width="2.4"/><svg x="20%" y="223" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="23%" y="220" fill="#64D2FF" font-size="13" font-weight="700">yes</text>
+<rect x="0%" y="232" width="40%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="20.0%" y="264.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Does it match?</text>
+  <g class="fx-in" style="--d:0.70s"><line x1="40%" y1="259" x2="53.3%" y2="259" stroke="#FFB340" stroke-width="1.4"/><svg x="53.3%" y="259" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FFB340"/></svg><text x="46.5%" y="250" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">no</text><rect x="54%" y="232" width="46%" height="54" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="77.0%" y="254.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">echo-request rule</text><text x="77.0%" y="274.0" text-anchor="middle" fill="#A1A1A6" font-size="13">ping replies</text></g>
+<line x1="20%" y1="286" x2="20%" y2="310" stroke="#64D2FF" stroke-width="2.4"/><svg x="20%" y="309" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="23%" y="306" fill="#64D2FF" font-size="13" font-weight="700">yes</text>
+<rect x="0%" y="318" width="40%" height="40" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="20.0%" y="343.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">counter +1</text>
+</svg>
+</Figure>
+
+A trace shows how far the packet got. Below are the last lines of a normal run and three faults.
+
+<Lab title="The last line changes with the location of the fault">
+<Shot src="/img/50/s10.webp" w={1720} h={789} phone={{ src: '/img/50/s10-phone.webp', w: 1170, h: 1122 }} name="s10" alt="When everything works, the last line is POSTROUTING mangle. With the FORWARD policy set to DROP it is FORWARD filter policy DROP, with ip_forward at 0 it ends at PREROUTING mangle, and when B itself drops the packet it is POSTROUTING, the same as normal" />
+</Lab>
+
+A packet dropped on `FORWARD` is printed with `DROP`. With `ip_forward` off, the trace just ends with `ACCEPT` on `PREROUTING`, because the routing decision isn't an iptables rule. If it ends on `POSTROUTING`, R sent the request out, so check the receiver.
+
+This trace follows only requests. When I dropped just the replies on `FORWARD`, the last line was the same as normal. If the receiver looks fine, trace the replies too.
+
+| Last line | What to check |
+| --- | --- |
+| none | `tcpdump`, does it arrive? |
+| `PREROUTING` | `ip route get`, `ip_forward`, `rp_filter` |
+| `INPUT` · `FORWARD` | if `DROP`, the rule or policy shown |
+| `ACCEPT` on `INPUT` | the receiving app |
+| `POSTROUTING` | next hop, receiver's `INPUT` |
+
+Include the incoming device when you ask for the route: `ip route get <destination> from <source> iif <device>`. Normally it prints the outgoing device. It printed `No route to host` with `ip_forward` off, `Network is unreachable` with no route, and `Invalid cross-device link` when [`rp_filter`](/en/45) caught the packet. That check drops packets whose route back to the source doesn't fit.
+
+Tracing needs a temporary `TRACE` rule in the `raw` table. On a busy node, limit it to one source and destination. Then remove it.
+
+## Commands used in the lab
+
+Run these as root on a Linux machine with `iproute2`, `iptables` (1.8 or later, including `iptables-legacy`), `nftables`, and `ping`. Keep the files in one folder. The rules go only into newly created namespaces. However, `iptables-legacy` and `bridge.sh` load kernel modules. If `br_netfilter` wasn't loaded before, packets on your other bridges start passing iptables too, so use a throwaway VM.
+
+```bash title="up.sh — bash up.sh creates the starting state"
+# Builds A - R - B from namespaces, with R as the router. Existing ones are deleted first
+for n in a r b; do ip netns del jd-$n 2> /dev/null; done
+set -e
+for n in a r b; do ip netns add jd-$n; ip -n jd-$n link set lo up; done
+# link <namespace> <device> <address> <device on R> <address on R>
+link() {
+  ip -n "$1" link add "$2" type veth peer name "$4" netns jd-r
+  ip -n "$1" addr add "$3" dev "$2"; ip -n "$1" link set "$2" up
+  ip -n jd-r addr add "$5" dev "$4"; ip -n jd-r link set "$4" up
+  ip -n "$1" route add default via "${5%/*}"
+}
+link jd-a va 192.0.2.1/24    to-a 192.0.2.254/24
+link jd-b vb 198.51.100.7/24 to-b 198.51.100.254/24
+ip netns exec jd-r sysctl -qw net.ipv4.ip_forward=1
+```
+
+```bash title="lab.env — load it with . ./lab.env"
+# A, R, B <command>: run a command in that namespace
+A() { ip netns exec jd-a "$@"; }
+R() { ip netns exec jd-r "$@"; }
+B() { ip netns exec jd-b "$@"; }
+# ask <A|R> <address>: send one ping and print the number of replies
+ask() { printf '%s -> %s: ' "$1" "$2"; "$1" ping -c 1 -W 1 "$2" 2>&1 | grep -oE '[0-9]+ received|Network is unreachable'; }
+
+# counters: add two count-only rules to each of the five hooks. Without -j, a rule counts and moves on
+counters() {
+  local c t
+  for c in PREROUTING INPUT FORWARD OUTPUT POSTROUTING; do
+    for t in echo-request echo-reply; do R iptables -t mangle -A $c -p icmp --icmp-type $t; done
+  done
+}
+snap() { R iptables-save -c -t mangle | sed -nE 's/^\[([0-9]+):.* -A ([A-Z]+) .*icmp-type ([08])$/\2 \3 \1/p'; }
+# hits <command>: requests and replies added on each hook while the command runs
+hits() {
+  local before; before=$(snap)
+  "$@"
+  paste -d ' ' <(echo "$before") <(snap) | awk '
+    BEGIN { printf "%-12s %7s %5s\n", "", "request", "reply" }
+    { n[$1, $2] = $6 - $3; if ($2 == 0) printf "%-12s %7d %5d\n", $1, n[$1, 8], n[$1, 0] }'
+}
+
+# chains: create every chain of the four tables, empty. A trace prints lines only for chains that exist
+chains() {
+  local c
+  for c in PREROUTING OUTPUT; do R iptables -t raw -P $c ACCEPT; done
+  for c in PREROUTING INPUT FORWARD OUTPUT POSTROUTING; do R iptables -t mangle -P $c ACCEPT; done
+  for c in PREROUTING INPUT OUTPUT POSTROUTING; do R iptables -t nat -P $c ACCEPT; done
+  for c in INPUT FORWARD OUTPUT; do R iptables -P $c ACCEPT; done
+}
+# trace <command>: print the path of each ping request R handles while the command runs
+# Columns: chain, table, TTL, outgoing device, result. iptables 1.8.10 prints RETURN as a number (-5), so name it
+trace() {
+  local c m="-p icmp --icmp-type echo-request -j TRACE"
+  for c in PREROUTING OUTPUT; do R iptables -t raw -A $c $m; done
+  R timeout 3 xtables-monitor --trace > trace.log 2> /dev/null &
+  sleep 0.5; "$@"; wait $!
+  for c in PREROUTING OUTPUT; do R iptables -t raw -D $c $m; done
+  awk '
+    /PACKET:/ { ttl = out = "-"
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^TTL=/) ttl = substr($i, 5)
+        if ($i ~ /^OUT=/) out = substr($i, 5)
+        if ($i ~ /^ID=/ && $i != id) { id = $i; printf "request %d\n", ++k }
+      } }
+    /TRACE:/ && !/-j TRACE/ { split($4, f, ":")
+      v = f[3] == "policy" ? "policy " f[4] : "rule " f[5] (f[6] ? " " f[6] : "")
+      sub("0xfffffffb", "RETURN", v)
+      printf "%-11s %-6s %s %-4s %s\n", f[2], f[1], ttl, out, v }' trace.log
+}
+# hooks <hook>: functions on that hook with their priorities, leading zeros removed
+hooks() { R nft list hooks ip | sed -n "/hook $1 /,/}/p" | sed -E 's/([ +-])0+([0-9])/\1\2/; s/^\t+//; /}/d'; }
+```
+
+Every screen started from a fresh `up.sh`. For screens that use `hits`, run `counters` first. For screens that use `trace`, run `chains` first. To trace replies, change `echo-request` in the `TRACE` rule to `echo-reply`.
+
+```bash title="bridge.sh — creates C, D, and the bridge"
+# Attaches C and D to bridge br0. Both are on the same network
+for n in c d br; do ip netns del jd-$n 2> /dev/null; done
+set -e
+modprobe br_netfilter
+for n in c d br; do ip netns add jd-$n; ip -n jd-$n link set lo up; done
+ip -n jd-br link add br0 type bridge; ip -n jd-br link set br0 up
+for p in c:192.0.2.11 d:192.0.2.12; do
+  n=${p%%:*}
+  ip -n jd-$n link add v$n type veth peer name p$n netns jd-br
+  ip -n jd-$n addr add "${p#*:}/24" dev v$n; ip -n jd-$n link set v$n up
+  ip -n jd-br link set p$n master br0 up
+done
+```
+
+```bash title="node-up.sh — creates two nodes and the Pods"
+# Installs Canal (Calico + flannel) on two nodes and starts two Pods on the worker
+set -e
+kind create cluster --name jd-n --config - <<'Y'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking: { disableDefaultCNI: true, podSubnet: 10.42.0.0/16 }
+nodes: [{ role: control-plane }, { role: worker }]
+Y
+curl -fsSL https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/canal.yaml |
+  sed 's#10.244.0.0/16#10.42.0.0/16#' | kubectl apply -f - > /dev/null
+kubectl -n kube-system rollout status ds/canal --timeout=600s
+for p in a b; do
+  kubectl run $p --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --overrides='{"spec":{"nodeName":"jd-n-worker"}}' -- pause > /dev/null
+done
+kubectl wait --for=condition=Ready pod/a pod/b --timeout=300s
+kubectl get pod -o wide
+```
+
+```bash title="node.env — helpers that read the rules on a node"
+# Only reads the rules on the node
+W=jd-n-worker
+# rules: print the node's rules without comments, packet count first
+rules() { docker exec $W iptables-save -c 2> /dev/null | sed -nE 's/ -m comment --comment ("[^"]*"|[^ ]+)//g; s/^\[([0-9]+):[0-9]+\] /\1 /p'; }
+ip_of() { kubectl get pod "$1" -o jsonpath='{.status.podIP}'; }
+dev_of() { docker exec $W ip route show "$(ip_of "$1")" | grep -o 'cali[0-9a-f]*'; }
+# grew <regex> <command>: packets added to each rule while the command runs
+grew() {
+  local re=$1 before; shift
+  before=$(rules | grep -E -- "$re"); "$@" > /dev/null
+  paste -d ' ' <(echo "$before" | cut -d ' ' -f 1) <(rules | grep -E -- "$re") |
+    awk '{ n = $2 - $1; $1 = $2 = ""; printf "%3d%s\n", n, substr($0, 2) }'
+}
+# Rules to watch: jumps from the hooks into cali- chains, and the line that matches the Pod's device
+PICK=' -A (FORWARD -j cali|cali-FORWARD -[io] |cali-to-wl-dispatch -o '"$(dev_of b)"'|cali-INPUT -i |cali-wl-to-host -j cali)'
+```
+
+The node screen also needs `docker`, `kind`, and `kubectl`. When you're finished, clean up with `for n in a r b c d br; do ip netns del jd-$n; done` and `kind delete cluster --name jd-n`.
+
+## Lab environment and limits
+
+- Ubuntu 24.04 VM · kernel 6.8.0-147 · arm64 · iptables 1.8.10 (nf_tables) · nftables 1.0.9 · kind development build (v0.34.0-alpha) · Kubernetes v1.38.0 · the Canal manifest from Calico v3.33.1. iptables inside the node is 1.8.11.
+- I tested only IPv4 and ping. On the receiving side, there are places that handle packets before these hooks (XDP, tc), and a packet dropped there never reaches `PREROUTING`.
+- The `nat` lines appeared only when some rule used `-m conntrack`. On R without any such rule, the empty `nat` chains did not show up in the trace. A table with no chain on a hook leaves no trace line either. `iptables-save` lists built-in chains even when they don't exist, so check `nft list hooks ip`.
+- On this VM, `nft list hooks ip` showed the legacy `raw` and `filter` tables as `ipt_do_table` and `mangle` as `iptable_mangle_hook`. Legacy `nat` started with `nf_nat_ipv4_`, just like the nf_tables one, so the two looked the same. On kernels 5.14 and 5.15, `filter` is `iptable_filter_hook` too. I only read that in the source and didn't run it.
+- Of two chains with the same priority, the one attached later was called first on this VM, because `core.c` in v6.8 inserts a new hook ahead of existing ones with the same priority. nft(8) doesn't state an order for this case, so don't rely on it.
+- `br_netfilter` and the legacy modules were already loaded on the lab VM. I didn't test without them.
+- The node screen was recorded while no other traffic got mixed in. In later runs of 20 pings, `FORWARD` grew by 56 to 69 and the `INPUT` side by 0 to 20. The extra `INPUT` packets were replies from CoreDNS on the same node to health checks from the kubelet. In the run where `FORWARD` grew by 66, the extra 26 belonged to calico-kube-controllers.
+- kube-proxy on the node runs in iptables mode. With nftables mode, or a network that handles packets in eBPF, many rules won't appear in `iptables-save`.
+
+## Summary
+
+A rule runs only on hooks the packet passes, and the routing decision picks those hooks. If the destination after `PREROUTING` is one of the node's own addresses, the packet goes to `INPUT`. Otherwise it goes to `FORWARD`. That's why you can't block packets to a Pod on the node's `INPUT`. When a rule seems to do nothing, check whether its counter grew. If it didn't, use the last line of a trace to see which way the packet went. If packets are dropped and no rule shows up, ask the other `iptables` too.
+
+## References
+
+- [iptables(8)](https://man7.org/linux/man-pages/man8/iptables.8.html) (tables, chains, policy, `RETURN`)
+- [iptables-extensions(8)](https://man7.org/linux/man-pages/man8/iptables-extensions.8.html) (`TRACE`, `conntrack`)
+- [nft(8)](https://www.netfilter.org/projects/nftables/manpage.html) (scope of `accept` and `drop`, priority names, `list hooks`)
+- [nfnetlink_hook.c, Linux v5.14](https://github.com/torvalds/linux/blob/v5.14/net/netfilter/nfnetlink_hook.c) (kernel side of the hook list, absent in v5.13)
+- [netfilter_ipv4.h, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/netfilter_ipv4.h) (hook priority values)
+- [ip_input.c](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_input.c), [ip_forward.c](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_forward.c), [ip_output.c](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_output.c), Linux v6.8 (order of hooks and routing, TTL)
+- [core.c](https://github.com/torvalds/linux/blob/v6.8/net/netfilter/core.c), [nf_nat_proto.c](https://github.com/torvalds/linux/blob/v6.8/net/netfilter/nf_nat_proto.c), Linux v6.8 (position of hooks with equal priority, new route lookup after a change on `OUTPUT`)
+- iptable_filter.c, Linux [v5.15](https://github.com/torvalds/linux/blob/v5.15/net/ipv4/netfilter/iptable_filter.c) and [v6.8](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/netfilter/iptable_filter.c) (hook function name of legacy `filter`)
+- [br_netfilter_hooks.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/net/bridge/br_netfilter_hooks.c) (default of `bridge-nf-call-iptables`)
+- [kubelet_network_linux.go, Kubernetes v1.38.0](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/kubelet_network_linux.go) (`KUBE-IPTABLES-HINT`, `KUBE-KUBELET-CANARY`, `KUBE-FIREWALL`)
+- [proxier.go, Kubernetes v1.38.0](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/proxy/iptables/proxier.go) (`KUBE-FIREWALL` as created by kube-proxy)

@@ -1,0 +1,692 @@
+---
+title: "Linux iptables와 Netfilter — INPUT에서 막았는데 왜 지나갈까?"
+description: "라우터 R의 INPUT에 ping을 버리는 규칙을 넣었다. R에게 보낸 ping은 막혔는데, R을 거쳐 B로 가는 ping은 그대로 지나갔다."
+pubDate: 2026-12-24T23:00:00+09:00
+category: "CS"
+subcategory: "네트워크"
+tags: ["Linux", "Netfilter", "iptables", "nftables", "conntrack"]
+---
+
+<Lead>
+라우터 R의 `INPUT`에 ping을 버리는 규칙을 넣었다. R에게 보낸 ping은 막혔는데, R을 거쳐 B로 가는 ping은 그대로 지나갔다. 규칙에는 목적지를 적지 않았다. 왜 하나만 막혔을까?
+</Lead>
+
+<Lab title="B로 간 ping은 응답이 왔고, 규칙에는 한 개만 걸렸다">
+<Shot src="/img/50/s1.webp" w={1720} h={430} phone={{ src: '/img/50/s1-phone.webp', w: 1170, h: 732 }} name="s1" alt="R의 INPUT에 echo-request를 버리는 규칙을 넣은 뒤 A에서 198.51.100.7로는 1 received, 192.0.2.254로는 0 received. 규칙에 걸린 패킷은 1개" />
+</Lab>
+
+A와 B는 서로 다른 네트워크에 있고, 리눅스 라우터 R이 [둘 사이의 패킷을 넘겨 준다](/45). A는 `192.0.2.1`, B는 `198.51.100.7`이고, `192.0.2.254`는 R이 가진 주소다. `ask`는 ping 하나를 보내고 받은 응답 수를 찍는다. 맨 아래 줄에서 앞의 1은 이 규칙에 걸린 패킷 수(카운터)이고, 뒤의 1은 ICMP의 프로토콜 번호다.
+
+<Quiz id="pre" pre variants={[{"q":"R의 INPUT에는 목적지를 가리지 않고 ping 요청을 버리는 규칙이 있다. R을 거쳐 B로 가는 ping은 왜 버려지지 않았을까?","a":"규칙이 있는 자리를 지나지 않아서","no":["규칙을 만났지만 목적지가 달라서","R이 이미 아는 연결로 여겨서"],"why":"INPUT은 R에게 온 패킷만 지난다. B로 가는 패킷은 FORWARD로 가서 이 규칙을 만나지 않는다.","at":"규칙이 있는 자리에 들르지 않았다"}]} />
+
+## 규칙은 패킷이 지나는 훅에서만 불린다
+
+<Figure cover caption="A가 B로 보낸 패킷은 오른쪽 길로 가서 INPUT의 규칙을 만나지 않는다">
+<svg width="640" height="496" style="height:496px" role="img" aria-label="R에 들어온 패킷은 PREROUTING 다음에 라우팅 결정을 거친다. 목적지가 R의 주소면 INPUT으로, 아니면 FORWARD로 간다. A가 B로 보낸 패킷은 FORWARD와 POSTROUTING을 지나 나가므로 INPUT의 DROP 규칙을 만나지 않는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">B로 가는 패킷은 INPUT에 들르지 않는다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">R의 커널에서 A가 B로 보낸 ping</text>
+<text x="50%" y="72" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">A → B 패킷</text>
+<line x1="50%" y1="78" x2="50%" y2="90" stroke="#64D2FF" stroke-width="2.4"/><svg x="50%" y="89" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<rect x="28%" y="98" width="44%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="50.0%" y="120.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">PREROUTING</text>
+<line x1="50%" y1="132" x2="50%" y2="148" stroke="#64D2FF" stroke-width="2.4"/><svg x="50%" y="147" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<rect x="12%" y="156" width="76%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="50.0%" y="177.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">라우팅 결정</text><text x="50.0%" y="197.0" text-anchor="middle" fill="#F5F5F7" font-size="13">목적지가 R의 주소인가?</text>
+<line x1="22%" y1="208" x2="22%" y2="238" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="237" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="25%" y="231" fill="#A1A1A6" font-size="13">예</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="78%" y1="208" x2="78%" y2="238" stroke="#64D2FF" stroke-width="2.4"/><svg x="78%" y="237" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="75%" y="231" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">아니요</text></g>
+<rect x="2%" y="246" width="40%" height="52" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="22.0%" y="267.0" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">INPUT</text><text x="22.0%" y="287.0" text-anchor="middle" fill="#FF8A80" font-size="13">DROP 규칙</text>
+  <g class="fx-in" style="--d:0.50s"><rect x="58%" y="246" width="40%" height="52" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="78.0%" y="277.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">FORWARD</text></g>
+<line x1="22%" y1="298" x2="22%" y2="312" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="311" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="2%" y="320" width="40%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="22.0%" y="342.0" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-weight="700">R의 프로세스</text>
+<line x1="22%" y1="354" x2="22%" y2="368" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="367" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="2%" y="376" width="40%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="22.0%" y="398.0" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-weight="700">OUTPUT</text>
+<line x1="22%" y1="410" x2="22%" y2="426" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="425" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.70s"><line x1="78%" y1="298" x2="78%" y2="426" stroke="#64D2FF" stroke-width="2.4"/><svg x="78%" y="425" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.90s"><rect x="2%" y="434" width="96%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="50.0%" y="456.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">POSTROUTING</text><line x1="78%" y1="468" x2="78%" y2="484" stroke="#64D2FF" stroke-width="2.4"/><svg x="78%" y="483" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="75%" y="487" text-anchor="end" fill="#64D2FF" font-size="13.5" font-weight="700">B로</text></g>
+</svg>
+</Figure>
+
+리눅스 커널에는 패킷이 지나는 길목에 다른 코드를 끼워 넣는 자리가 있다. 이 자리를 훅이라고 하고, 훅을 관리하는 커널의 기능이 Netfilter다. IPv4 패킷이 거치는 훅은 다섯 개다. `iptables`로 넣은 규칙은 이 훅에 걸려 있다가 패킷이 그 자리를 지날 때 불린다.
+
+훅마다 패킷이 정말 지나는지 세어 봤다. 다섯 훅에 세기만 하는 규칙을 넣고, ping 하나가 오가는 동안 늘어난 수를 요청과 응답으로 나눠 적었다.
+
+<Lab title="지나가는 ping에서는 INPUT과 OUTPUT이 0이다">
+<Shot src="/img/50/s2.webp" w={1720} h={1145} phone={{ src: '/img/50/s2-phone.webp', w: 1170, h: 1602 }} name="s2" alt="A에서 B로 갈 때 PREROUTING, FORWARD, POSTROUTING이 요청과 응답 모두 1. A에서 R로 갈 때 요청은 PREROUTING과 INPUT, 응답은 OUTPUT과 POSTROUTING이 1. R에서 B로 갈 때 요청은 OUTPUT과 POSTROUTING, 응답은 PREROUTING과 INPUT이 1" />
+</Lab>
+
+<Figure caption="지나가는 패킷은 오갈 때 모두 FORWARD를, R이 주고받는 패킷은 INPUT과 OUTPUT을 지난다">
+<svg width="640" height="402" style="height:402px" role="img" aria-label="A에서 B로 가는 ping은 요청과 응답이 모두 PREROUTING, FORWARD, POSTROUTING을 지난다. A에서 R로 가는 ping은 요청이 PREROUTING, INPUT을, 응답이 OUTPUT, POSTROUTING을 지난다. R에서 B로 가는 ping은 요청이 OUTPUT, POSTROUTING을, 응답이 PREROUTING, INPUT을 지난다" data-shape="점 = 패킷이 지난 훅" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">오가는 상대에 따라 지나는 훅이 다르다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">R의 훅마다 ping 하나가 지난 자리</text>
+  <line x1="0%" y1="147" x2="100%" y2="147" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="129" fill="#F5F5F7" font-size="13" font-weight="700">PREROUTING</text>
+  <line x1="0%" y1="203" x2="100%" y2="203" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="185" fill="#F5F5F7" font-size="13" font-weight="700">INPUT</text>
+  <line x1="0%" y1="259" x2="100%" y2="259" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="241" fill="#F5F5F7" font-size="13" font-weight="700">FORWARD</text>
+  <line x1="0%" y1="315" x2="100%" y2="315" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="297" fill="#F5F5F7" font-size="13" font-weight="700">OUTPUT</text>
+<text x="0%" y="353" fill="#F5F5F7" font-size="13" font-weight="700">POSTROUTING</text>
+<text x="42%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">지나감</text>
+<text x="42%" y="91" text-anchor="middle" fill="#A1A1A6" font-size="13">A → B</text>
+  <g class="fx-in" style="--d:0.20s"><svg x="42%" y="124" width="1" height="1" overflow="visible"><path d="M-13 0C-26 33.6 -26 78.39999999999999 -13 112" fill="none" stroke="#64D2FF" stroke-width="2.4"/><path d="M-13 112C-26 145.6 -26 190.39999999999998 -13 224" fill="none" stroke="#64D2FF" stroke-width="2.4"/><circle cx="-13" cy="0" r="7" fill="#64D2FF"/><circle cx="-13" cy="112" r="7" fill="#64D2FF"/><circle cx="-13" cy="224" r="7" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.35s"><svg x="42%" y="124" width="1" height="1" overflow="visible"><path d="M13 0C26 33.6 26 78.39999999999999 13 112" fill="none" stroke="#FFB340" stroke-width="2.4"/><path d="M13 112C26 145.6 26 190.39999999999998 13 224" fill="none" stroke="#FFB340" stroke-width="2.4"/><circle cx="13" cy="0" r="7" fill="#FFB340"/><circle cx="13" cy="112" r="7" fill="#FFB340"/><circle cx="13" cy="224" r="7" fill="#FFB340"/></svg></g>
+<text x="66%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">받음</text>
+<text x="66%" y="91" text-anchor="middle" fill="#A1A1A6" font-size="13">A → R</text>
+  <g class="fx-in" style="--d:0.50s"><svg x="66%" y="124" width="1" height="1" overflow="visible"><path d="M-13 0C-13 16.8 -13 39.199999999999996 -13 56" fill="none" stroke="#64D2FF" stroke-width="2.4"/><circle cx="-13" cy="0" r="7" fill="#64D2FF"/><circle cx="-13" cy="56" r="7" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.65s"><svg x="66%" y="124" width="1" height="1" overflow="visible"><path d="M13 168C13 184.8 13 207.2 13 224" fill="none" stroke="#FFB340" stroke-width="2.4"/><circle cx="13" cy="168" r="7" fill="#FFB340"/><circle cx="13" cy="224" r="7" fill="#FFB340"/></svg></g>
+<text x="90%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">보냄</text>
+<text x="90%" y="91" text-anchor="middle" fill="#A1A1A6" font-size="13">R → B</text>
+  <g class="fx-in" style="--d:0.80s"><svg x="90%" y="124" width="1" height="1" overflow="visible"><path d="M-13 168C-13 184.8 -13 207.2 -13 224" fill="none" stroke="#64D2FF" stroke-width="2.4"/><circle cx="-13" cy="168" r="7" fill="#64D2FF"/><circle cx="-13" cy="224" r="7" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.95s"><svg x="90%" y="124" width="1" height="1" overflow="visible"><path d="M13 0C13 16.8 13 39.199999999999996 13 56" fill="none" stroke="#FFB340" stroke-width="2.4"/><circle cx="13" cy="0" r="7" fill="#FFB340"/><circle cx="13" cy="56" r="7" fill="#FFB340"/></svg></g>
+<circle cx="2%" cy="385" r="6" fill="#64D2FF"/><text x="5.5%" y="390" fill="#64D2FF" font-size="13" font-weight="700">요청</text><circle cx="30%" cy="385" r="6" fill="#FFB340"/><text x="33.5%" y="390" fill="#FFB340" font-size="13" font-weight="700">응답</text>
+</svg>
+</Figure>
+
+패킷이 가는 길은 세 가지다. R을 지나가거나, R에게 오거나, R이 보낸다. `INPUT`은 R에게 온 패킷만 지난다. 그래서 B로 가는 ping은 규칙을 통과한 것이 아니라 규칙이 있는 자리에 들르지 않았다. 지나가는 패킷을 막으려면 `FORWARD`에 규칙을 넣어야 한다.
+
+<Quiz id="hooks" variants={[{"q":"그림 2에서 A가 R에게 보낸 ping의 응답은 R의 어느 훅을 차례로 지날까?","a":"OUTPUT과 POSTROUTING","no":["PREROUTING과 INPUT","FORWARD와 POSTROUTING"],"why":"응답은 R이 새로 만들어 보내는 패킷이다. R에게 들어오는 요청이 PREROUTING과 INPUT을 지난다.","at":"R을 지나가거나, R에게 오거나, R이 보낸다"},{"q":"R을 거쳐 B로 가는 ping 요청만 막고 싶다. R의 어느 체인에 규칙을 넣어야 할까?","a":"FORWARD","no":["INPUT","OUTPUT"],"why":"B로 가는 요청은 R의 것이 아니라서 INPUT에 들르지 않는다. OUTPUT은 R이 직접 만든 패킷만 지난다.","at":"지나가는 패킷을 막으려면"}]} />
+
+## 어느 훅으로 갈지는 라우팅 결정이 정한다
+
+<Figure caption="R이 그 주소를 가진 순간 같은 패킷이 INPUT으로 간다">
+<svg width="640" height="384" style="height:384px" role="img" aria-label="198.51.100.7이 B에만 있으면 R의 라우팅 결정은 dev to-b이고 패킷은 FORWARD로 간다. R의 lo에 같은 주소를 붙이면 결정이 local로 바뀌고 같은 패킷이 INPUT으로 간다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">주소 하나를 붙이자 길이 바뀌었다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">A가 198.51.100.7로 보낸 같은 ping</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">그 주소가 B에만 있을 때</text>
+<rect x="0%" y="86" width="100%" height="122" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<rect x="3%" y="100" width="54%" height="94" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/>
+<text x="30%" y="122" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">라우팅 결정</text>
+<text x="30%" y="148" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.7</text>
+<text x="30%" y="174" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">dev to-b</text>
+<rect x="72%" y="100" width="25%" height="38" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="84.5%" y="124.0" text-anchor="middle" fill="#86868B" font-size="13.5" font-weight="700">INPUT</text>
+<rect x="72%" y="156" width="25%" height="38" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="84.5%" y="180.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">FORWARD</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="57%" y1="175" x2="71.3%" y2="175" stroke="#64D2FF" stroke-width="1.4"/><svg x="71.3%" y="175" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+<text x="0%" y="242" fill="#F5F5F7" font-size="13.5" font-weight="700">R에도 그 주소를 붙인 뒤</text>
+<rect x="0%" y="254" width="100%" height="122" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<rect x="3%" y="268" width="54%" height="94" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/>
+<text x="30%" y="290" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">라우팅 결정</text>
+<text x="30%" y="316" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.7</text>
+<text x="30%" y="342" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">local · dev lo</text>
+<rect x="72%" y="268" width="25%" height="38" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="84.5%" y="292.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">INPUT</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="57%" y1="287" x2="71.3%" y2="287" stroke="#64D2FF" stroke-width="1.4"/><svg x="71.3%" y="287" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+<rect x="72%" y="324" width="25%" height="38" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="84.5%" y="348.0" text-anchor="middle" fill="#86868B" font-size="13.5" font-weight="700">FORWARD</text>
+</svg>
+</Figure>
+
+`PREROUTING`을 지난 패킷은 라우팅 결정을 거친다. 커널은 여기서 목적지가 이 노드의 주소인지 본다. 맞으면 `INPUT`으로, 아니면 `FORWARD`로 보낸다. 들어온 장치나 보낸 사람이 같아도 목적지에 따라 갈린다.
+
+A가 보내는 ping은 그대로 두고 R의 `lo`에 B의 주소를 하나 더 붙여 봤다. `ip route get`은 그 패킷에 대해 커널이 고르는 길을 보여 준다.
+
+<Lab title="주소를 붙이자 결정이 local로 바뀌고 INPUT이 1이 됐다">
+<Shot src="/img/50/s3.webp" w={1720} h={1055} phone={{ src: '/img/50/s3-phone.webp', w: 1170, h: 1602 }} name="s3" alt="처음에는 ip route get이 dev to-b이고 FORWARD가 요청과 응답 1씩이다. R의 lo에 198.51.100.7을 붙이자 결정이 local, dev lo로 바뀌고 요청은 INPUT, 응답은 OUTPUT을 지난다" />
+</Lab>
+
+두 번째 ping에 답한 것은 B가 아니라 R이다. 규칙을 하나도 바꾸지 않았는데 지나는 훅이 달라졌다.
+
+### 라우팅에서 버려지면 뒤쪽 훅은 모른다
+
+<Figure caption="라우팅이나 TTL 검사에서 버려진 패킷은 FORWARD와 OUTPUT에 닿지 않는다">
+<svg width="640" height="396" style="height:396px" role="img" aria-label="정상 패킷은 POSTROUTING까지 간다. ip_forward가 0이거나 경로가 없으면 PREROUTING을 지난 뒤 라우팅에서 버려지고, TTL이 1이면 라우팅과 FORWARD 사이에서 버려진다. 셋 다 FORWARD에 닿지 않는다. R이 경로 없는 주소로 보내면 OUTPUT에도 닿지 않는다" data-shape="선 길이 = 패킷이 지난 데까지" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">중간에 버려지면 뒤쪽 훅은 모른다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">파란 선은 패킷이 간 데까지</text>
+<text x="0%" y="66" text-anchor="start" fill="#F5F5F7" font-size="13" font-weight="700">PREROUTING</text>
+<text x="36%" y="66" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">라우팅</text>
+<text x="57%" y="66" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">FORWARD</text>
+<text x="100%" y="66" text-anchor="end" fill="#F5F5F7" font-size="13" font-weight="700">POSTROUTING</text>
+<text x="0%" y="98" fill="#A1A1A6" font-size="13">A → B, 정상</text>
+<circle cx="13%" cy="118" r="4" fill="#86868B"/>
+<circle cx="36%" cy="118" r="4" fill="#86868B"/>
+<circle cx="57%" cy="118" r="4" fill="#86868B"/>
+<circle cx="86%" cy="118" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.40s"><line x1="13%" y1="118" x2="99%" y2="118" stroke="#64D2FF" stroke-width="1.4"/><svg x="99%" y="118" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+<text x="0%" y="150" fill="#A1A1A6" font-size="13">A → B, ip_forward=0</text>
+<circle cx="13%" cy="170" r="4" fill="#86868B"/>
+<circle cx="36%" cy="170" r="4" fill="#86868B"/>
+<circle cx="57%" cy="170" r="4" fill="#86868B"/>
+<circle cx="86%" cy="170" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.50s"><line x1="13%" y1="170" x2="36%" y2="170" stroke="#64D2FF" stroke-width="1.4"/><text x="36%" y="177" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="0%" y="202" fill="#A1A1A6" font-size="13">A → B, TTL 1 (포워딩 중)</text>
+<circle cx="13%" cy="222" r="4" fill="#86868B"/>
+<circle cx="36%" cy="222" r="4" fill="#86868B"/>
+<circle cx="57%" cy="222" r="4" fill="#86868B"/>
+<circle cx="86%" cy="222" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.60s"><line x1="13%" y1="222" x2="46.5%" y2="222" stroke="#64D2FF" stroke-width="1.4"/><text x="46.5%" y="229" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="0%" y="254" fill="#A1A1A6" font-size="13">A → 경로 없는 주소</text>
+<circle cx="13%" cy="274" r="4" fill="#86868B"/>
+<circle cx="36%" cy="274" r="4" fill="#86868B"/>
+<circle cx="57%" cy="274" r="4" fill="#86868B"/>
+<circle cx="86%" cy="274" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.71s"><line x1="13%" y1="274" x2="36%" y2="274" stroke="#64D2FF" stroke-width="1.4"/><text x="36%" y="281" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+  <line x1="0%" y1="300" x2="100%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="13%" y="328" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">R</text>
+<text x="36%" y="328" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">라우팅</text>
+<text x="57%" y="328" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">OUTPUT</text>
+<text x="100%" y="328" text-anchor="end" fill="#F5F5F7" font-size="13" font-weight="700">POSTROUTING</text>
+<text x="0%" y="358" fill="#A1A1A6" font-size="13">R → 경로 없는 주소</text>
+<circle cx="13%" cy="378" r="4" fill="#86868B"/>
+<circle cx="36%" cy="378" r="4" fill="#86868B"/>
+<circle cx="57%" cy="378" r="4" fill="#86868B"/>
+<circle cx="86%" cy="378" r="4" fill="#86868B"/>
+  <g class="fx-in" style="--d:0.92s"><line x1="13%" y1="378" x2="36%" y2="378" stroke="#64D2FF" stroke-width="1.4"/><text x="36%" y="385" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+</svg>
+</Figure>
+
+보낼 길이 없으면 패킷은 라우팅 결정에서 끝난다. 이 패킷은 `FORWARD`나 `OUTPUT`에 넣은 규칙의 카운터를 올리지 않는다.
+
+<Lab title="세 번 모두 ping은 FORWARD와 OUTPUT에서 0이다">
+<Shot src="/img/50/s4.webp" w={1720} h={1251} phone={{ src: '/img/50/s4-phone.webp', w: 1170, h: 1752 }} name="s4" alt="R이 경로 없는 203.0.113.9로 보내면 Network is unreachable이고 다섯 훅이 모두 0. A가 같은 주소로 보내면 PREROUTING만 1. ip_forward를 0으로 바꾸고 A에서 B로 보내도 PREROUTING만 1" />
+</Lab>
+
+R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 때문에, 경로가 없으면 다섯 훅이 모두 0이다. 넘겨 줄 패킷의 TTL이 1이어도 `FORWARD` 앞에서 버려진다. 커널이 `FORWARD`를 부르기 전에 TTL부터 보기 때문이다.
+
+화면은 ping의 요청과 응답만 센 값이다. 넘겨 줄 패킷이 경로가 없거나 TTL이 다해서 버려지면 R은 보낸 쪽에 알리는 ICMP 오류를 새로 만든다. 이 오류는 R이 보내는 패킷이라 `OUTPUT`을 지난다.
+
+<Quiz id="route" variants={[{"q":"R의 lo에 B의 주소를 붙인 뒤 A가 그 주소로 ping을 보냈다. 누가 답할까?","a":"주소를 붙인 R","no":["원래 주인인 B","R과 B 둘 다"],"why":"목적지가 R의 주소가 됐으니 패킷은 INPUT으로 가고 B에게는 넘어가지 않는다.","at":"두 번째 ping에 답한 것은"},{"q":"ip_forward가 0인 라우터의 FORWARD에 막는 규칙이 있다. 지나가려던 패킷이 버려졌을 때 이 규칙의 카운터는 어떻게 될까?","a":"늘지 않는다","no":["1 늘어난다","2 늘어난다"],"why":"패킷은 라우팅 결정에서 버려져 FORWARD까지 오지 않았다. 통하지 않는다고 규칙이 막은 것은 아니다.","at":"넣은 규칙의 카운터를 올리지 않는다"},{"q":"경로가 없는 주소로 R이 직접 ping을 보냈더니 다섯 훅의 카운터가 모두 0이었다. OUTPUT까지 0인 까닭은 무엇일까?","a":"경로를 찾은 다음에 OUTPUT을 불러서","no":["OUTPUT은 경로가 없으면 불려도 세지 않아서","R이 보낸 패킷은 FORWARD에서 세어서"],"why":"커널은 보낼 경로를 먼저 찾는다. 경로가 없으면 패킷을 내보내는 단계에 들어가지 않는다.","at":"경로를 먼저 찾고 나서"}]} />
+
+## 한 훅에서는 우선순위가 작은 것부터 불린다
+
+<Figure caption="나머지 테이블의 차례는 같고, nat은 훅에 따라 filter 앞이나 뒤에 온다">
+<svg width="640" height="412" style="height:412px" role="img" aria-label="PREROUTING은 raw, mangle, nat 순서, INPUT은 mangle, filter, nat, FORWARD는 mangle, filter, OUTPUT은 raw, mangle, nat, filter, POSTROUTING은 mangle, nat 순서로 불린다. conntrack은 PREROUTING과 OUTPUT의 raw와 mangle 사이에 있다" data-shape="가로 자리 = 우선순위 값" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">nat은 앞에도 오고 맨 뒤에도 온다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">왼쪽부터 불린다. 아래 숫자는 우선순위 값</text>
+<text x="100%" y="74" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">PREROUTING</text>
+<line x1="0%" y1="90" x2="100%" y2="90" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="90" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+<circle cx="27.0%" cy="90" r="5" fill="none" stroke="#FFB340" stroke-width="2"/><text x="27.0%" y="77" text-anchor="middle" fill="#FFB340" font-size="13">conntrack</text>
+  <g class="fx-in" style="--d:0.20s"><circle cx="5.0%" cy="90" r="6" fill="#F5F5F7"/><text x="5.0%" y="112" text-anchor="middle" fill="#F5F5F7" font-size="13">raw</text></g>
+  <g class="fx-in" style="--d:0.28s"><circle cx="38.0%" cy="90" r="6" fill="#F5F5F7"/><text x="38.0%" y="112" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:0.36s"><circle cx="49.0%" cy="90" r="6" fill="#64D2FF"/><text x="49.0%" y="77" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">nat</text></g>
+<text x="100%" y="138" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">INPUT</text>
+<line x1="0%" y1="154" x2="100%" y2="154" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="154" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+  <g class="fx-in" style="--d:0.40s"><circle cx="38.0%" cy="154" r="6" fill="#F5F5F7"/><text x="38.0%" y="176" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:0.48s"><circle cx="71.0%" cy="154" r="6" fill="#F5F5F7"/><text x="71.0%" y="176" text-anchor="middle" fill="#F5F5F7" font-size="13">filter</text></g>
+  <g class="fx-in" style="--d:0.56s"><circle cx="93.0%" cy="154" r="6" fill="#64D2FF"/><text x="93.0%" y="176" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">nat</text></g>
+<text x="100%" y="202" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">FORWARD</text>
+<line x1="0%" y1="218" x2="100%" y2="218" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="218" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+  <g class="fx-in" style="--d:0.60s"><circle cx="38.0%" cy="218" r="6" fill="#F5F5F7"/><text x="38.0%" y="240" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:0.68s"><circle cx="71.0%" cy="218" r="6" fill="#F5F5F7"/><text x="71.0%" y="240" text-anchor="middle" fill="#F5F5F7" font-size="13">filter</text></g>
+<text x="100%" y="266" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">OUTPUT</text>
+<line x1="0%" y1="282" x2="100%" y2="282" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="282" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+<circle cx="27.0%" cy="282" r="5" fill="none" stroke="#FFB340" stroke-width="2"/><text x="27.0%" y="269" text-anchor="middle" fill="#FFB340" font-size="13">conntrack</text>
+  <g class="fx-in" style="--d:0.80s"><circle cx="5.0%" cy="282" r="6" fill="#F5F5F7"/><text x="5.0%" y="304" text-anchor="middle" fill="#F5F5F7" font-size="13">raw</text></g>
+  <g class="fx-in" style="--d:0.88s"><circle cx="38.0%" cy="282" r="6" fill="#F5F5F7"/><text x="38.0%" y="304" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:0.96s"><circle cx="49.0%" cy="282" r="6" fill="#64D2FF"/><text x="49.0%" y="269" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">nat</text></g>
+  <g class="fx-in" style="--d:1.04s"><circle cx="71.0%" cy="282" r="6" fill="#F5F5F7"/><text x="71.0%" y="304" text-anchor="middle" fill="#F5F5F7" font-size="13">filter</text></g>
+<text x="100%" y="330" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">POSTROUTING</text>
+<line x1="0%" y1="346" x2="100%" y2="346" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/><svg x="100%" y="346" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="rgba(255,255,255,.14)"/></svg>
+  <g class="fx-in" style="--d:1.00s"><circle cx="38.0%" cy="346" r="6" fill="#F5F5F7"/><text x="38.0%" y="368" text-anchor="middle" fill="#F5F5F7" font-size="13">mangle</text></g>
+  <g class="fx-in" style="--d:1.08s"><circle cx="93.0%" cy="346" r="6" fill="#64D2FF"/><text x="93.0%" y="368" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">nat</text></g>
+<text x="5.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">−300</text>
+<text x="27.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">−200</text>
+<text x="38.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">−150</text>
+<text x="49.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">−100</text>
+<text x="71.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">0</text>
+<text x="93.0%" y="402" text-anchor="middle" fill="#86868B" font-size="13">+100</text>
+</svg>
+</Figure>
+
+`iptables`의 규칙은 용도에 따라 테이블로 나뉜다. 막고 통과시키는 `filter`, 주소를 바꾸는 `nat`, 패킷의 값을 고치는 `mangle`, 가장 먼저 불리는 `raw`다(`filter` 뒤에 오는 `security`도 있지만 이 글에서는 쓰지 않는다). 훅 하나에 여러 테이블이 걸려 있으면 저마다 가진 우선순위 값이 작은 것부터 불린다.
+
+`nft list hooks`는 훅에 걸린 함수와 그 값을 보여 준다. `trace`는 `TRACE` 규칙으로 표시한 패킷이 지나간 체인을 차례로 찍는 함수다. 체인은 한 테이블이 한 훅에 걸어 둔 규칙 목록이다.
+
+<Lab title="INPUT에서는 mangle, filter, nat 차례로 불렸다">
+<Shot src="/img/50/s6.webp" w={1720} h={1078} phone={{ src: '/img/50/s6-phone.webp', w: 1170, h: 1572 }} name="s6" alt="input 훅에 -150 mangle INPUT, 0 filter INPUT, +100 nf_nat_ipv4_local_in이 있고 postrouting 훅에 -150 mangle, +100 nf_nat_ipv4_out이 있다. A에서 R로 보낸 ping의 추적은 PREROUTING의 raw, mangle, nat 다음 INPUT의 mangle, filter, nat 순서다" />
+</Lab>
+
+추적의 칸은 체인, 테이블, TTL, 나갈 장치, 결과다. 목록에서 `nf_nat_`으로 시작하는 줄이 `nat` 테이블을 부르는 자리다. `apparmor`는 iptables와 상관없는 보안 모듈의 함수다. `nf_confirm`은 연결 추적(conntrack)의 함수로, 첫 줄에서 `-m conntrack` 규칙을 넣자 나타났다. 이 규칙을 먼저 넣은 까닭은 그래야 추적에 `nat` 줄이 나오기 때문이다.
+
+### nat은 연결의 첫 패킷만 본다
+
+<Figure caption="같은 연결의 두 번째 요청은 PREROUTING에서도 POSTROUTING에서도 nat을 건너뛴다">
+<svg width="640" height="354" style="height:354px" role="img" aria-label="첫 요청은 PREROUTING과 POSTROUTING에서 nat 체인을 지난다. 같은 연결의 두 번째 요청은 raw, mangle, filter만 지나고 nat은 두 곳 모두 건너뛴다" data-shape="점선 상자 = 불리지 않은 체인" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">두 번째 요청은 nat을 건너뛴다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">같은 연결의 ping 두 개를 R에서 추적</text>
+<text x="49.5%" y="70" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">요청 1</text>
+<text x="83.5%" y="70" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">요청 2</text>
+<text x="0%" y="103" fill="#F5F5F7" font-size="13" font-weight="700">PREROUTING</text>
+  <g class="fx-in" style="--d:0.19s"><rect x="36%" y="84" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="103.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">raw</text></g>
+  <g class="fx-in" style="--d:0.89s"><rect x="70%" y="84" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="103.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">raw</text></g>
+  <g class="fx-in" style="--d:0.23s"><rect x="36%" y="118" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="137.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:0.93s"><rect x="70%" y="118" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="137.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:0.27s"><rect x="36%" y="152" width="27%" height="28" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="49.5%" y="171.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">nat</text></g>
+  <g class="fx-in" style="--d:0.97s"><rect x="70%" y="152" width="27%" height="28" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="83.5%" y="171.0" text-anchor="middle" fill="#86868B" font-size="13.5">건너뜀</text></g>
+  <line x1="0%" y1="189" x2="100%" y2="189" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="217" fill="#F5F5F7" font-size="13" font-weight="700">FORWARD</text>
+  <g class="fx-in" style="--d:0.32s"><rect x="36%" y="198" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="217.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:1.02s"><rect x="70%" y="198" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="217.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:0.36s"><rect x="36%" y="232" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="251.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">filter</text></g>
+  <g class="fx-in" style="--d:1.06s"><rect x="70%" y="232" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="251.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">filter</text></g>
+  <line x1="0%" y1="269" x2="100%" y2="269" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="297" fill="#F5F5F7" font-size="13" font-weight="700">POSTROUTING</text>
+  <g class="fx-in" style="--d:0.41s"><rect x="36%" y="278" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="49.5%" y="297.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:1.11s"><rect x="70%" y="278" width="27%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="83.5%" y="297.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5">mangle</text></g>
+  <g class="fx-in" style="--d:0.45s"><rect x="36%" y="312" width="27%" height="28" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="49.5%" y="331.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">nat</text></g>
+  <g class="fx-in" style="--d:1.15s"><rect x="70%" y="312" width="27%" height="28" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="83.5%" y="331.0" text-anchor="middle" fill="#86868B" font-size="13.5">건너뜀</text></g>
+</svg>
+</Figure>
+
+`nat` 테이블은 연결의 첫 패킷에서만 불린다. 어느 연결의 패킷인지는 conntrack이 가려 준다. `ping -c 2`로 같은 연결의 요청 두 개를 보내고 추적했다.
+
+<Lab title="두 번째 요청에는 nat 줄이 없다">
+<Shot src="/img/50/s5.webp" w={1720} h={822} phone={{ src: '/img/50/s5-phone.webp', w: 1170, h: 1332 }} name="s5" alt="첫 요청은 PREROUTING의 raw, mangle, nat, FORWARD의 mangle, filter, POSTROUTING의 mangle, nat을 지난다. 두 번째 요청에는 nat 두 줄이 없고 FORWARD의 filter에서 ESTABLISHED 규칙이 ACCEPT한다" />
+</Lab>
+
+`FORWARD`에 넣은 `ESTABLISHED,RELATED` 규칙은 이미 오간 적이 있는 연결을 통과시킨다. 그래서 두 번째 요청은 정책까지 가지 않고 이 규칙에서 `ACCEPT`됐다. `TTL`은 `PREROUTING`에서 64, `FORWARD`에서 63이다. 커널은 넘겨 주기로 정한 뒤 TTL을 줄이고 나서 `FORWARD`를 부른다.
+
+`nat` 규칙의 카운터가 패킷 수보다 훨씬 적어도 이상한 것이 아니다. 새 연결의 수에 가깝다.
+
+`PREROUTING`의 `nat`은 라우팅 결정보다 앞이라, 여기서 목적지를 R에서 B로 바꾼 패킷은 `FORWARD`를 지난다. `OUTPUT`의 `nat`은 경로를 찾은 뒤에 불리지만, 여기서 목적지를 바꾸면 커널이 경로를 다시 찾는다.
+
+### ACCEPT는 다음 테이블로 넘긴다
+
+<Figure caption="ACCEPT는 그 테이블에서만 끝나고, DROP은 패킷을 끝낸다">
+<svg width="640" height="292" style="height:292px" role="img" aria-label="mangle이 ACCEPT해도 패킷은 filter로 넘어가고 거기서 DROP되면 버려진다. mangle이 DROP하면 그 자리에서 버려지고 filter는 불리지 않는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">ACCEPT는 다음 테이블로 넘길 뿐이다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">FORWARD 훅에서 두 테이블이 불릴 때</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">mangle에서 ACCEPT</text>
+<rect x="0%" y="88" width="38%" height="66" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="19.0%" y="116.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">mangle</text><text x="19.0%" y="136.0" text-anchor="middle" fill="#30D158" font-size="13">ACCEPT</text>
+  <g class="fx-in" style="--d:0.40s"><line x1="38%" y1="121" x2="49.4%" y2="121" stroke="#64D2FF" stroke-width="1.4"/><svg x="49.4%" y="121" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg><rect x="50%" y="88" width="38%" height="66" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="69.0%" y="116.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">filter</text><text x="69.0%" y="136.0" text-anchor="middle" fill="#FF8A80" font-size="13">DROP</text><text x="94.5%" y="128" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="0%" y="204" fill="#F5F5F7" font-size="13.5" font-weight="700">mangle에서 DROP</text>
+<rect x="0%" y="218" width="38%" height="66" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="19.0%" y="246.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">mangle</text><text x="19.0%" y="266.0" text-anchor="middle" fill="#FF8A80" font-size="13">DROP</text>
+  <g class="fx-in" style="--d:0.80s"><text x="44%" y="258" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text><rect x="50%" y="218" width="38%" height="66" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="69.0%" y="246.0" text-anchor="middle" fill="#86868B" font-size="13.5" font-weight="700">filter</text><text x="69.0%" y="266.0" text-anchor="middle" fill="#86868B" font-size="13">불리지 않음</text></g>
+</svg>
+</Figure>
+
+`mangle`에서 `ACCEPT`한 패킷도 `filter`를 다시 지난다. `FORWARD` 훅의 두 테이블에 규칙을 하나씩 넣어 보니, `mangle`이 `ACCEPT`해도 `filter`의 `DROP`에 버려졌다. 반대로 `mangle`에서 `DROP`하자 추적이 거기서 끝났고 `filter`는 불리지 않았다. 통과하려면 지나는 테이블이 모두 `ACCEPT`해야 하고, 막는 데는 `DROP` 하나면 된다.
+
+<Quiz id="order" variants={[{"q":"INPUT 훅에 mangle, filter, nat 체인이 하나씩 있다. 새 연결의 첫 패킷은 어떤 차례로 지날까?","a":"mangle → filter → nat","no":["nat → mangle → filter","mangle → nat → filter"],"why":"INPUT의 nat은 우선순위가 100으로 filter의 0보다 크다. PREROUTING에서는 −100이라 filter보다 앞선 값이다.","at":"우선순위 값이 작은 것부터 불린다"},{"q":"nat 테이블의 규칙 하나에 걸리는 연결 하나로 요청 4개와 응답 4개가 오갔다. 이 규칙의 카운터는 얼마나 늘까?","a":"1","no":["4","8"],"why":"nat은 연결의 첫 패킷에서만 불린다. 나머지 요청과 응답은 이 체인을 건너뛴다.","at":"연결의 첫 패킷에서만 불린다"},{"q":"mangle의 FORWARD에 어떤 패킷을 ACCEPT하는 규칙이 있다. 이 패킷이 나중에 버려질 수도 있을까?","a":"filter에서 버려질 수 있다","no":["ACCEPT됐으니 끝까지 통과한다","mangle로 되돌아가야 버려진다"],"why":"ACCEPT는 그 테이블의 체인만 끝낸다. 다음 테이블이 DROP하면 버려진다.","at":"지나는 테이블이 모두"}]} />
+
+## 체인은 위에서부터 읽고, 남으면 정책이 정한다
+
+<Figure caption="jd-to-b에서 돌아온 패킷은 FORWARD의 다음 줄부터 이어서 읽는다">
+<svg width="640" height="326" style="height:326px" role="img" aria-label="FORWARD의 둘째 규칙이 jd-to-b 체인으로 보내고, jd-to-b의 RETURN이 FORWARD의 셋째 규칙으로 돌려보내 ACCEPT된다. 셋째 규칙이 없으면 맨 아래 정책 DROP이 버린다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">RETURN은 부른 규칙의 다음 줄로 간다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">R의 filter 테이블, B로 가는 첫 ping</text>
+<rect x="0%" y="56" width="54%" height="262" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">FORWARD</text>
+<rect x="64%" y="122" width="36%" height="92" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="67%" y="144" fill="#F5F5F7" font-size="13.5" font-weight="700">jd-to-b</text>
+<rect x="3%" y="88" width="48%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="27.0%" y="107.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">ESTABLISHED</text><text x="27.0%" y="127.0" text-anchor="middle" fill="#A1A1A6" font-size="13">-j ACCEPT</text>
+<rect x="3%" y="144" width="48%" height="48" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="27.0%" y="163.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">-o to-b</text><text x="27.0%" y="183.0" text-anchor="middle" fill="#A1A1A6" font-size="13">-j jd-to-b</text>
+<rect x="3%" y="200" width="48%" height="48" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="27.0%" y="219.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">-p icmp</text><text x="27.0%" y="239.0" text-anchor="middle" fill="#A1A1A6" font-size="13">-j ACCEPT</text>
+<rect x="3%" y="266" width="48%" height="40" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="27.0%" y="291.0" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">정책 DROP</text>
+<rect x="66%" y="156" width="32%" height="46" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="82.0%" y="174.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">-p icmp</text><text x="82.0%" y="194.0" text-anchor="middle" fill="#A1A1A6" font-size="13">-j RETURN</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="51%" y1="172" x2="65.3%" y2="172" stroke="#64D2FF" stroke-width="1.4"/><svg x="65.3%" y="172" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="82%" y1="202" x2="82%" y2="232" stroke="#64D2FF" stroke-width="1.4"/><line x1="82%" y1="232" x2="51.7%" y2="232" stroke="#64D2FF" stroke-width="1.4"/><svg x="51.7%" y="232" width="1" height="1" overflow="visible" data-a="1"><path d="M6 -4.5L-1 0L6 4.5z" fill="#64D2FF"/></svg><text x="68%" y="252" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">다음 줄로</text></g>
+<text x="57%" y="291" fill="#FF8A80" font-size="13">아무 데도 안 걸리면</text>
+</svg>
+</Figure>
+
+체인의 규칙은 위에서부터 하나씩 읽는다. 패킷이 조건에 맞으면 `-j` 뒤에 적힌 일을 한다. `ACCEPT`와 `DROP`은 그 자리에서 결론을 낸다. 체인 이름이 적혀 있으면 그 체인으로 건너가 읽는다. 이렇게 직접 만든 체인을 사용자 체인이라고 한다.
+
+사용자 체인에서 결론이 나지 않거나 `RETURN`을 만나면, 부른 규칙의 다음 줄로 돌아온다. `FORWARD`처럼 훅에 걸린 체인을 끝까지 읽어도 결론이 없으면 체인의 정책(`-P`)을 따른다.
+
+<Lab title="같은 RETURN인데 다음 줄이 있고 없고에 따라 결과가 갈렸다">
+<Shot src="/img/50/s7.webp" w={1720} h={1158} phone={{ src: '/img/50/s7-phone.webp', w: 1170, h: 1812 }} name="s7" alt="FORWARD 정책을 DROP으로 두고 jd-to-b로 보내면 RETURN 뒤 정책 DROP으로 0 received. FORWARD에 icmp ACCEPT를 덧붙이자 RETURN 뒤 rule ACCEPT가 되어 1 received" />
+</Lab>
+
+첫 번째 ping은 `jd-to-b`에서 돌아왔을 때 `FORWARD`에 남은 규칙이 없어서 정책 `DROP`에 버려졌다. 규칙 한 줄을 뒤에 더하자 같은 자리로 돌아온 패킷이 통과했다.
+
+## iptables 명령 두 개는 서로의 규칙을 보여 주지 않는다
+
+<Figure caption="DROP은 분명히 걸려 있지만 iptables -S에는 나오지 않는다">
+<svg width="640" height="344" style="height:344px" role="img" aria-label="INPUT 훅의 같은 우선순위에 nf_tables의 ACCEPT와 ip_tables의 DROP이 함께 걸려 있다. iptables와 nft list ruleset은 앞의 것만, iptables-legacy는 뒤의 것만 보여 준다. nft list hooks는 둘 다 걸려 있다는 것을 보여 준다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">명령마다 자기 쪽 규칙만 보인다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">R의 INPUT 훅에 규칙을 하나씩 넣었다</text>
+<rect x="0%" y="58" width="100%" height="108" rx="10" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="80" fill="#F5F5F7" font-size="13.5" font-weight="700">INPUT 훅, 우선순위 0</text>
+<rect x="3%" y="92" width="45.5%" height="60" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="25.75%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">nf_tables</text><text x="25.75%" y="137.0" text-anchor="middle" fill="#30D158" font-size="13">icmp ACCEPT</text>
+<rect x="51.5%" y="92" width="45.5%" height="60" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="74.25%" y="117.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">ip_tables</text><text x="74.25%" y="137.0" text-anchor="middle" fill="#FF8A80" font-size="13">icmp DROP</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="25.7%" y1="210" x2="25.7%" y2="160" stroke="#F5F5F7" stroke-width="2"/><svg x="25.7%" y="154" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#F5F5F7"/></svg><text x="28.5%" y="190" fill="#A1A1A6" font-size="13">보인다</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="74.2%" y1="210" x2="74.2%" y2="160" stroke="#F5F5F7" stroke-width="2"/><svg x="74.2%" y="154" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#F5F5F7"/></svg><text x="77%" y="190" fill="#A1A1A6" font-size="13">보인다</text></g>
+<rect x="0%" y="212" width="48.5%" height="58" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="24.2%" y="236" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">iptables -S</text>
+<text x="24.2%" y="257" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nft list ruleset</text>
+<rect x="51.5%" y="212" width="48.5%" height="58" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="75.7%" y="246" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">iptables-legacy -S</text>
+<rect x="0%" y="284" width="100%" height="52" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="50.0%" y="305.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">nft list hooks ip</text><text x="50.0%" y="325.0" text-anchor="middle" fill="#F5F5F7" font-size="13">규칙은 빼고, 둘 다 걸려 있는 것을 보여 준다</text>
+</svg>
+</Figure>
+
+`iptables`라는 이름의 명령은 두 종류다. 하나는 규칙을 커널의 nf_tables에 넣고, 다른 하나(`iptables-legacy`)는 예전부터 쓰던 ip_tables에 넣는다. `iptables -V`에 `(nf_tables)`나 `(legacy)`가 찍힌다. 이 VM의 `iptables`는 앞의 것이다. R의 `INPUT`에 legacy로 `DROP`을, `iptables`로 `ACCEPT`를 넣었다.
+
+<Lab title="보이는 규칙은 ACCEPT뿐인데 응답이 없다">
+<Shot src="/img/50/s8.webp" w={1720} h={1029} phone={{ src: '/img/50/s8-phone.webp', w: 1170, h: 1512 }} name="s8" alt="iptables-legacy로 icmp DROP을 넣은 뒤 0 received, iptables로 ACCEPT를 넣어도 0 received. iptables -S에는 경고와 ACCEPT만, nft list ruleset의 DROP은 0줄, iptables-legacy -S에는 DROP이 나온다. input 훅에는 우선순위 0에 filter INPUT과 ipt_do_table이 함께 있다" />
+</Lab>
+
+두 규칙이 든 체인은 같은 훅에 같은 우선순위로 걸려 있다. 먼저 불린 쪽이 `ACCEPT`하면 다른 쪽도 불리므로, 둘 가운데 하나라도 `DROP`하면 패킷은 버려진다. `iptables -S`는 legacy 규칙을 보여 주지 않고 `iptables-legacy tables present`라는 경고만 남긴다. `nft list ruleset`에는 그 경고도 없었다.
+
+이럴 때는 `nft list hooks ip`를 본다(커널 5.14부터). 규칙의 내용은 나오지 않지만, 이 VM(커널 6.8)에서는 legacy의 `filter`가 `ipt_do_table`이라는 줄로 보였다. 이 줄이 있으면 legacy 쪽에도 테이블이 만들어져 있다는 뜻이다. 비어 있을 수도 있다.
+
+줄의 이름은 테이블과 커널 버전에 따라 다르다. 이 줄이 안 보인다고 legacy 규칙이 없는 것은 아니니, 어느 쪽이든 `iptables-legacy-save`로 확인한다.
+
+## 같은 브리지 안에서도 FORWARD에 걸릴 수 있다
+
+<Figure caption="값이 1이면 브리지가 IP 패킷을 iptables에도 보여 준다">
+<svg width="640" height="410" style="height:410px" role="img" aria-label="값이 1이면 C가 D로 보낸 패킷은 브리지에서 FORWARD 규칙으로 올라가 버려진다. 값이 0이면 규칙을 거치지 않고 D에 닿는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">브리지가 iptables에 물어보기도 한다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">같은 브리지에 꽂힌 C와 D 사이의 ping</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bridge-nf-call-iptables = 1</text>
+<rect x="31%" y="88" width="38%" height="50" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="50.0%" y="108.0" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">FORWARD</text><text x="50.0%" y="128.0" text-anchor="middle" fill="#FF8A80" font-size="13">icmp DROP</text>
+<rect x="0%" y="172" width="16%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="8.0%" y="199.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">C</text>
+<rect x="31%" y="172" width="38%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="199.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">브리지 br0</text>
+<rect x="84%" y="172" width="16%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="92.0%" y="199.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">D</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="16%" y1="194" x2="30.3%" y2="194" stroke="#64D2FF" stroke-width="1.4"/><svg x="30.3%" y="194" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg><line x1="50%" y1="171" x2="50%" y2="146" stroke="#64D2FF" stroke-width="2.4"/><svg x="50%" y="140" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg><text x="76%" y="120" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+<text x="0%" y="260" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">bridge-nf-call-iptables = 0</text>
+<rect x="31%" y="274" width="38%" height="50" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="50.0%" y="294.0" text-anchor="middle" fill="#86868B" font-size="13.5" font-weight="700">FORWARD</text><text x="50.0%" y="314.0" text-anchor="middle" fill="#86868B" font-size="13">icmp DROP</text>
+<rect x="0%" y="358" width="16%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="8.0%" y="385.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">C</text>
+<rect x="31%" y="358" width="38%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="385.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">브리지 br0</text>
+<rect x="84%" y="358" width="16%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="92.0%" y="385.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">D</text>
+  <g class="fx-in" style="--d:0.90s"><line x1="16%" y1="380" x2="30.3%" y2="380" stroke="#64D2FF" stroke-width="1.4"/><svg x="30.3%" y="380" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg><line x1="69%" y1="380" x2="83.3%" y2="380" stroke="#64D2FF" stroke-width="1.4"/><svg x="83.3%" y="380" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg></g>
+</svg>
+</Figure>
+
+[브리지](/44)는 MAC 주소를 보고 프레임을 넘긴다. 같은 브리지에 꽂힌 C와 D 사이에서는 라우팅할 일이 없으니 `FORWARD`와도 상관없어 보인다. 그런데 커널 모듈 `br_netfilter`가 올라와 있으면 `net.bridge.bridge-nf-call-iptables`라는 설정이 생기고, 이 값이 1이면 브리지를 지나는 IPv4 패킷도 iptables의 훅을 거친다. 아래에서 `192.0.2.12`는 D이고, `[1:84]`는 규칙에 걸린 패킷 수와 바이트 수다.
+
+<Lab title="규칙은 그대로인데 설정을 0으로 바꾸자 통했다">
+<Shot src="/img/50/s9.webp" w={1720} h={749} phone={{ src: '/img/50/s9-phone.webp', w: 1170, h: 1602 }} name="s9" alt="bridge-nf-call-iptables가 1일 때 FORWARD의 echo-request DROP에 걸려 0 received, 카운터 1. 값을 0으로 바꾸자 1 received이고 카운터는 1 그대로" />
+</Lab>
+
+커널의 기본값은 1이다. 모듈이 올라오는 것만으로 켜지고, 노드에 따라 부팅 설정에서 다시 정하기도 한다. 파드를 브리지에 꽂는 네트워크에서는 같은 노드의 파드끼리 주고받는 패킷이 규칙을 지나는지가 이 값에 달려 있다.
+
+<Quiz id="tools" variants={[{"q":"FORWARD의 정책은 DROP이고 규칙은 `-j web` 한 줄뿐이다. web 체인의 어느 규칙에도 맞지 않은 패킷은 어떻게 될까?","a":"FORWARD의 정책에 따라 버려진다","no":["web 체인의 정책에 따라 통과한다","web 체인을 처음부터 다시 읽는다"],"why":"web을 다 읽으면 FORWARD의 다음 줄로 돌아온다. 남은 줄이 없으니 정책 DROP이 정한다.","at":"끝까지 읽어도 결론이 없으면"},{"q":"그림 8에서 jd-to-b의 RETURN을 만난 패킷은 다음에 무엇을 읽을까?","a":"FORWARD의 셋째 규칙","no":["FORWARD의 첫째 규칙","FORWARD의 정책"],"why":"RETURN은 부른 규칙의 바로 다음 줄로 돌려보낸다. 정책은 남은 규칙을 다 읽은 뒤의 일이다.","at":"부른 규칙의 다음 줄로 돌아온다"},{"q":"커널 6.8인 노드에서 ping이 막히는데 `iptables -S`에는 막는 규칙이 없다. 이 `iptables`는 nf_tables 쪽이고, `nft list hooks ip`의 input에 `ipt_do_table`이 보인다. 다음에 무엇을 볼까?","a":"`iptables-legacy-save`","no":["`nft list ruleset`","`iptables -t nat -S`"],"why":"6.8에서 ipt_do_table은 legacy의 filter를 부르는 함수다. nft와 iptables(nf_tables)는 그 규칙을 보여 주지 않는다.","at":"테이블이 만들어져 있다는 뜻이다"},{"q":"같은 브리지에 꽂힌 두 네임스페이스 사이의 ping이 FORWARD의 DROP에 걸렸다. 어떤 설정이 1이어서일까?","a":"`net.bridge.bridge-nf-call-iptables`","no":["`net.bridge.bridge-nf-call-arptables`","`net.ipv4.ip_forward`"],"why":"이 값이 1이면 브리지를 지나는 IPv4 패킷도 iptables 훅을 거친다. ip_forward는 라우팅해서 넘길 때 쓰는 설정이다.","at":"브리지를 지나는 IPv4 패킷도"}]} />
+
+## 쿠버네티스 노드에서는 체인 이름이 주인을 알려 준다
+
+<Figure caption="kind 노드의 FORWARD. 세 프로그램이 규칙을 넣었고 커널은 위에서부터 읽는다">
+<svg width="640" height="360" style="height:360px" role="img" aria-label="kind 노드의 FORWARD 체인은 cali-FORWARD, KUBE-PROXY-FIREWALL, KUBE-FORWARD, KUBE-SERVICES, KUBE-EXTERNAL-SERVICES, FLANNEL-FWD, Felix의 MARK 규칙 둘 순서다" data-shape="왼쪽 띠 색 = 규칙을 적은 프로그램" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">한 체인에 세 프로그램의 규칙이 섞인다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">위에서부터 차례로 읽는다</text>
+<text x="5.5%" y="72" fill="#F5F5F7" font-size="13.5" font-weight="700">FORWARD</text>
+<line x1="2.2%" y1="84" x2="2.2%" y2="346" stroke="#86868B" stroke-width="1.4"/><svg x="2.2%" y="345" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.10s"><rect x="5.5%" y="84" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="84" width="2%" height="27" fill="#30D158"/><text x="9%" y="102.5" fill="#F5F5F7" font-size="13" font-weight="700">cali-FORWARD</text><text x="97.5%" y="102.5" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">Felix</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="5.5%" y="118" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="118" width="2%" height="27" fill="#64D2FF"/><text x="9%" y="136.5" fill="#F5F5F7" font-size="13">KUBE-PROXY-FIREWALL</text><text x="97.5%" y="136.5" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">kube-proxy</text></g>
+  <g class="fx-in" style="--d:0.30s"><rect x="5.5%" y="152" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="152" width="2%" height="27" fill="#64D2FF"/><text x="9%" y="170.5" fill="#F5F5F7" font-size="13">KUBE-FORWARD</text><text x="97.5%" y="170.5" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">kube-proxy</text></g>
+  <g class="fx-in" style="--d:0.40s"><rect x="5.5%" y="186" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="186" width="2%" height="27" fill="#64D2FF"/><text x="9%" y="204.5" fill="#F5F5F7" font-size="13">KUBE-SERVICES</text><text x="97.5%" y="204.5" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">kube-proxy</text></g>
+  <g class="fx-in" style="--d:0.50s"><rect x="5.5%" y="220" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="220" width="2%" height="27" fill="#64D2FF"/><text x="9%" y="238.5" fill="#F5F5F7" font-size="13">KUBE-EXTERNAL-SERVICES</text><text x="97.5%" y="238.5" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">kube-proxy</text></g>
+  <g class="fx-in" style="--d:0.60s"><rect x="5.5%" y="254" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="254" width="2%" height="27" fill="#FFB340"/><text x="9%" y="272.5" fill="#F5F5F7" font-size="13">FLANNEL-FWD</text><text x="97.5%" y="272.5" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">flanneld</text></g>
+  <g class="fx-in" style="--d:0.70s"><rect x="5.5%" y="288" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="288" width="2%" height="27" fill="#30D158"/><text x="9%" y="306.5" fill="#F5F5F7" font-size="13">표시가 있으면 ACCEPT</text><text x="97.5%" y="306.5" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">Felix</text></g>
+  <g class="fx-in" style="--d:0.80s"><rect x="5.5%" y="322" width="94.5%" height="27" rx="5" fill="rgba(255,255,255,.05)"/><rect x="5.5%" y="322" width="2%" height="27" fill="#30D158"/><text x="9%" y="340.5" fill="#F5F5F7" font-size="13">표시 붙이기</text><text x="97.5%" y="340.5" text-anchor="end" fill="#30D158" font-size="13" font-weight="700">Felix</text></g>
+</svg>
+</Figure>
+
+쿠버네티스 노드의 `iptables-save`는 수백 줄이 되기도 한다. 처음부터 읽지 않고 두 가지를 먼저 찾는다. 훅에 걸린 체인(`INPUT`, `FORWARD` 등)에서 어디로 건너가는지, 그리고 그 체인의 이름이 무엇으로 시작하는지다.
+
+| 이름 앞머리 | 적은 프로그램 |
+| --- | --- |
+| `KUBE-` | kube-proxy. `KUBE-IPTABLES-HINT`와 `KUBE-KUBELET-CANARY`는 kubelet이, `KUBE-FIREWALL`은 kubelet과 kube-proxy가 함께 만든다 |
+| `cali-` | [Calico의 Felix](/49) |
+| `FLANNEL-` | [flanneld](/48) |
+
+그림은 Canal(Calico와 flannel을 함께 쓰는 구성)을 올린 노드의 `FORWARD`다. Felix의 `cali-FORWARD`가 맨 위에 있어서 이 체인이 가장 먼저 읽힌다. 맨 아래 두 줄은 체인 이름이 없지만 규칙의 주석이 `cali:`로 시작한다. `KUBE-IPTABLES-HINT`는 규칙이 없는 빈 체인이다. 노드가 두 `iptables` 가운데 어느 쪽을 쓰는지 다른 프로그램이 알아보도록 kubelet이 만들어 둔다.
+
+`PREROUTING`의 `raw` 테이블에서도 Felix의 `cali-PREROUTING`이 맨 위에 있다. 그래서 추적에 쓰는 `TRACE` 규칙을 `-A`로 맨 뒤에 넣으면, 그 체인이 먼저 버리거나 통과시킨 패킷은 추적에 한 줄도 남지 않는다. 파드에서 출발지를 틀리게 적은 ping을 보내 보니 `-A`로는 0줄이었고, `-I`로 맨 앞에 넣자 `DROP`한 규칙까지 찍혔다. 노드에서는 `-I`로 넣고 바로 보낸다. 몇 초 뒤에는 Felix가 자기 규칙을 다시 맨 앞에 놓았다.
+
+### 파드가 보낸 패킷도 두 훅으로 갈린다
+
+<Figure caption="파드가 보낸 것을 검사하는 체인은 하나이고, 두 훅이 함께 부른다">
+<svg width="640" height="410" style="height:410px" role="img" aria-label="파드 a가 노드의 IP로 보낸 ping 20개는 INPUT, cali-INPUT, cali-wl-to-host를 거쳐 cali-from-wl-dispatch로 간다. 파드 b로 보낸 ping은 요청과 응답 40개가 FORWARD, cali-FORWARD를 거쳐 같은 체인으로 간다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">가는 곳에 따라 다른 훅으로 들어간다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">파드 a가 보낸 ping 20개, 노드의 카운터</text>
+<rect x="24%" y="58" width="52%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="80.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">파드 a</text>
+  <line x1="50%" y1="92" x2="23%" y2="112" stroke="#FFB340" stroke-width="1.4"/>
+<line x1="23%" y1="112" x2="23%" y2="140" stroke="#FFB340" stroke-width="2"/><svg x="23%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg>
+<text x="26%" y="136" text-anchor="start" fill="#FFB340" font-size="13" font-weight="700">노드의 IP로</text>
+  <line x1="50%" y1="92" x2="77%" y2="112" stroke="#64D2FF" stroke-width="1.4"/>
+<line x1="77%" y1="112" x2="77%" y2="140" stroke="#64D2FF" stroke-width="2"/><svg x="77%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="74%" y="136" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">파드 b로</text>
+<rect x="2%" y="148" width="42%" height="34" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="23.0%" y="170.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">INPUT</text>
+<rect x="56%" y="148" width="42%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="77.0%" y="170.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">FORWARD</text>
+<line x1="23%" y1="182" x2="23%" y2="198" stroke="#FFB340" stroke-width="2"/><svg x="23%" y="197" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg>
+<rect x="2%" y="206" width="42%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="23.0%" y="228.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-INPUT</text>
+<line x1="23%" y1="240" x2="23%" y2="256" stroke="#FFB340" stroke-width="2"/><svg x="23%" y="255" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg>
+<rect x="2%" y="264" width="42%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="23.0%" y="286.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-wl-to-host</text>
+<line x1="77%" y1="182" x2="77%" y2="198" stroke="#64D2FF" stroke-width="2"/><svg x="77%" y="197" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<rect x="56%" y="206" width="42%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="77.0%" y="228.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-FORWARD</text>
+  <g class="fx-in" style="--d:0.50s"><line x1="23%" y1="298" x2="23%" y2="340" stroke="#FFB340" stroke-width="2"/><svg x="23%" y="339" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FFB340"/></svg><text x="26%" y="326" fill="#FFB340" font-size="13" font-weight="700">요청 20</text></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="77%" y1="240" x2="77%" y2="340" stroke="#64D2FF" stroke-width="2"/><svg x="77%" y="339" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="74%" y="272" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">요청 20</text><text x="74%" y="292" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">+ 응답 20</text></g>
+<rect x="2%" y="348" width="96%" height="54" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="50.0%" y="370.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-from-wl-dispatch</text><text x="50.0%" y="390.0" text-anchor="middle" fill="#30D158" font-size="13">파드가 보낸 패킷을 검사</text>
+</svg>
+</Figure>
+
+파드 `a`와 `b`는 같은 노드에 있다. `a`에서 `b`로 ping 20개, 이어서 `a`에서 노드의 IP로 20개를 보내고 그동안 규칙마다 늘어난 패킷 수를 셌다. 노드의 규칙은 읽기만 했다. `cali+`는 이름이 `cali`로 시작하는 장치, 곧 파드마다 하나씩 있는 노드 쪽 끝이다. `-g`도 `-j`처럼 다른 체인으로 건너가는데, `RETURN`을 만나면 이 체인이 아니라 이 체인을 `-j`로 부른 쪽으로 돌아간다.
+
+<Lab title="b로 보내면 FORWARD가, 노드로 보내면 INPUT 쪽이 늘었다">
+<Shot src="/img/50/s12.webp" w={1720} h={842} phone={{ src: '/img/50/s12-phone.webp', w: 1170, h: 1782 }} name="s12" alt="a에서 b로 ping 20개를 보내면 FORWARD의 cali-FORWARD와 cali-from-wl-dispatch가 40, cali-to-wl-dispatch가 1, INPUT 쪽은 0. a에서 노드 IP로 보내면 FORWARD 쪽이 모두 0이고 cali-INPUT과 cali-wl-to-host가 20" />
+</Lab>
+
+노드가 보기에 파드 `b`의 IP는 자기 주소가 아니다. 그래서 파드 사이의 패킷은 `FORWARD`를 지나고, 노드의 `INPUT`에 넣은 규칙은 만나지 않는다. 맨 위의 R과 B가 노드와 파드로 바뀐 것뿐이다. 반면 `hostNetwork: true`인 파드는 노드의 IP를 그대로 쓰므로 그 파드로 들어오는 패킷은 `INPUT`을 지난다.
+
+`cali-from-wl-dispatch`(`wl`은 workload)는 파드가 보낸 패킷을 검사하는 체인이다. `FORWARD`와 `INPUT` 양쪽에서 불러서, 파드가 다른 파드로 보내든 노드로 보내든 같은 규칙을 적용한다. `b`로 보냈을 때는 `b`가 돌려준 응답도 `FORWARD`를 지나 40이 됐다. `cali-to-wl-dispatch`가 1에 그친 것은 나머지 39개(요청 19, 응답 20)를 앞 체인의 `ESTABLISHED` 규칙이 먼저 통과시켰기 때문이다.
+
+<Quiz id="node" variants={[{"q":"파드가 인터넷으로 보내는 패킷을 노드의 OUTPUT에 넣은 규칙으로 막으려 한다. hostNetwork가 아닌 파드라면 어떻게 될까?","a":"FORWARD를 지나므로 막지 못한다","no":["노드에서 나가는 것이므로 막힌다","INPUT을 지나므로 막지 못한다"],"why":"노드가 보기에 이 패킷은 다른 곳에서 와서 다른 곳으로 가는 패킷이다. OUTPUT은 노드 자신의 프로세스가 보낸 것만 지난다.","at":"IP는 자기 주소가 아니다"},{"q":"노드 한 대의 INPUT에 목적지 포트가 8080인 패킷을 막는 규칙을 넣었다. 이 노드의 INPUT에서 걸리는 것은 무엇일까?","a":"이 노드의 hostNetwork 파드 8080으로 오는 연결","no":["이 노드에 있는 일반 파드의 IP와 8080으로 오는 연결","이 노드의 hostNetwork 파드가 다른 노드의 8080으로 맺는 연결"],"why":"hostNetwork 파드는 노드의 IP를 써서 그 파드로 오는 패킷은 목적지가 노드 자신이다. 일반 파드로 가는 패킷은 FORWARD를, hostNetwork 파드가 내보내는 패킷은 OUTPUT을 지난다.","at":"노드의 IP를 그대로 쓰므로"}]} />
+
+## 끊긴 자리는 마지막으로 지난 체인에서 찾는다
+
+<Figure caption="추적이 끝난 체인과 그다음 체인 사이에서 원인을 찾는다">
+<svg width="640" height="476" style="height:476px" role="img" aria-label="추적에 줄이 없으면 노드 앞을, PREROUTING이 마지막이면 라우팅 결정을, INPUT이면 INPUT 규칙과 받는 프로그램을, FORWARD면 FORWARD 규칙과 정책을, POSTROUTING이면 노드 뒤를 본다" data-shape="점선 상자 = 추적에 찍히지 않는 곳" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">마지막 줄 다음에 있는 것을 본다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">점선 상자는 추적에 찍히지 않는다</text>
+<rect x="12%" y="58" width="76%" height="50" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="50.0%" y="78.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">이 노드 앞</text><text x="50.0%" y="98.0" text-anchor="middle" fill="#A1A1A6" font-size="13">보낸 쪽, 들어온 장치</text>
+<line x1="50%" y1="108" x2="50%" y2="124" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="123" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="28%" y="132" width="44%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="154.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">PREROUTING</text>
+<line x1="50%" y1="166" x2="50%" y2="182" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="181" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+  <g class="fx-in" style="--d:0.30s"><rect x="12%" y="190" width="76%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1" stroke-dasharray="4 3"/><text x="50.0%" y="211.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">라우팅과 포워딩</text><text x="50.0%" y="231.0" text-anchor="middle" fill="#F5F5F7" font-size="13">rp_filter, 경로, ip_forward, TTL</text></g>
+<line x1="23%" y1="242" x2="23%" y2="260" stroke="#86868B" stroke-width="1.4"/><svg x="23%" y="259" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<line x1="77%" y1="242" x2="77%" y2="260" stroke="#86868B" stroke-width="1.4"/><svg x="77%" y="259" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="2%" y="268" width="42%" height="50" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="23.0%" y="288.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">INPUT</text><text x="23.0%" y="308.0" text-anchor="middle" fill="#A1A1A6" font-size="13">규칙과 정책</text>
+<rect x="56%" y="268" width="42%" height="50" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="77.0%" y="288.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">FORWARD</text><text x="77.0%" y="308.0" text-anchor="middle" fill="#A1A1A6" font-size="13">규칙과 정책</text>
+<line x1="23%" y1="318" x2="23%" y2="334" stroke="#86868B" stroke-width="1.4"/><svg x="23%" y="333" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<line x1="77%" y1="318" x2="77%" y2="334" stroke="#86868B" stroke-width="1.4"/><svg x="77%" y="333" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="2%" y="342" width="42%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="23.0%" y="364.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">받는 프로그램</text>
+<rect x="56%" y="342" width="42%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="77.0%" y="364.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">POSTROUTING</text>
+<line x1="77%" y1="376" x2="77%" y2="392" stroke="#86868B" stroke-width="1.4"/><svg x="77%" y="391" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="46%" y="400" width="54%" height="56" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/><text x="73.0%" y="423.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">이 노드 뒤</text><text x="73.0%" y="443.0" text-anchor="middle" fill="#A1A1A6" font-size="13">다음 홉, 받는 쪽</text>
+</svg>
+</Figure>
+
+규칙이 의심스러우면 먼저 카운터를 본다. `iptables-save -c`를 두 번 찍고 그 사이에 패킷을 보내서, 의심하는 규칙의 값이 늘었는지 확인한다. 노드에서는 다른 통신도 함께 세어지니 몇 번 되풀이해 본다. 늘지 않았다면 패킷이 그 규칙에 걸리지 않은 것이다. 훅을 지나지 않았거나, 앞의 규칙이 먼저 결론을 냈거나, 조건이 맞지 않았다. 셋 가운데 훅부터 확인한다.
+
+<Figure caption="맨 아래까지 내려온 패킷만 카운터를 올린다">
+<svg width="640" height="366" style="height:366px" role="img" aria-label="패킷이 훅을 지나고, 앞의 규칙에서 결론이 나지 않았고, 조건이 맞아야 카운터가 1 늘어난다. B로 가는 ping은 INPUT의 DROP 규칙을 지나지 않았고, 첫 요청 뒤의 패킷은 cali-to-wl-dispatch 앞에서 통과했고, ping의 응답은 echo-request 규칙과 조건이 맞지 않았다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">카운터가 그대로인 까닭은 셋이다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">오른쪽은 이 글에서 늘지 않은 규칙</text>
+<rect x="0%" y="60" width="40%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="20.0%" y="92.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">훅을 지나나?</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="40%" y1="87" x2="53.3%" y2="87" stroke="#FFB340" stroke-width="1.4"/><svg x="53.3%" y="87" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FFB340"/></svg><text x="46.5%" y="78" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">아니요</text><rect x="54%" y="60" width="46%" height="54" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="77.0%" y="82.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">INPUT의 DROP</text><text x="77.0%" y="102.0" text-anchor="middle" fill="#A1A1A6" font-size="13">B로 가는 ping</text></g>
+<line x1="20%" y1="114" x2="20%" y2="138" stroke="#64D2FF" stroke-width="2.4"/><svg x="20%" y="137" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="23%" y="134" fill="#64D2FF" font-size="13" font-weight="700">예</text>
+<rect x="0%" y="146" width="40%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="20.0%" y="168.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">아직 안 끝났나?</text><text x="20.0%" y="188.0" text-anchor="middle" fill="#A1A1A6" font-size="13">앞 규칙에서</text>
+  <g class="fx-in" style="--d:0.45s"><line x1="40%" y1="173" x2="53.3%" y2="173" stroke="#FFB340" stroke-width="1.4"/><svg x="53.3%" y="173" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FFB340"/></svg><text x="46.5%" y="164" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">아니요</text><rect x="54%" y="146" width="46%" height="54" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="77.0%" y="168.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">cali-to-wl-dispatch</text><text x="77.0%" y="188.0" text-anchor="middle" fill="#A1A1A6" font-size="13">첫 요청 뒤의 패킷</text></g>
+<line x1="20%" y1="200" x2="20%" y2="224" stroke="#64D2FF" stroke-width="2.4"/><svg x="20%" y="223" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="23%" y="220" fill="#64D2FF" font-size="13" font-weight="700">예</text>
+<rect x="0%" y="232" width="40%" height="54" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="20.0%" y="264.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">조건이 맞나?</text>
+  <g class="fx-in" style="--d:0.70s"><line x1="40%" y1="259" x2="53.3%" y2="259" stroke="#FFB340" stroke-width="1.4"/><svg x="53.3%" y="259" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#FFB340"/></svg><text x="46.5%" y="250" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">아니요</text><rect x="54%" y="232" width="46%" height="54" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="77.0%" y="254.0" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">echo-request 규칙</text><text x="77.0%" y="274.0" text-anchor="middle" fill="#A1A1A6" font-size="13">ping의 응답</text></g>
+<line x1="20%" y1="286" x2="20%" y2="310" stroke="#64D2FF" stroke-width="2.4"/><svg x="20%" y="309" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
+<text x="23%" y="306" fill="#64D2FF" font-size="13" font-weight="700">예</text>
+<rect x="0%" y="318" width="40%" height="40" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="20.0%" y="343.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">카운터 +1</text>
+</svg>
+</Figure>
+
+어디까지 왔는지는 추적으로 본다. 정상일 때와 세 가지로 고장 냈을 때의 마지막 줄만 뽑았다.
+
+<Lab title="고장 난 자리에 따라 마지막 줄이 다르다">
+<Shot src="/img/50/s10.webp" w={1720} h={789} phone={{ src: '/img/50/s10-phone.webp', w: 1170, h: 1122 }} name="s10" alt="정상일 때 마지막 줄은 POSTROUTING mangle. FORWARD 정책이 DROP이면 FORWARD filter policy DROP, ip_forward가 0이면 PREROUTING mangle에서 끝나고, B가 스스로 버리면 정상과 같은 POSTROUTING" />
+</Lab>
+
+`FORWARD`에서 버린 것은 `DROP`이라고 찍힌다. `ip_forward`를 껐을 때는 `PREROUTING`의 `ACCEPT`가 마지막이고 버렸다는 말이 없다. 라우팅 결정은 iptables의 규칙이 아니라서 추적에 나오지 않는다. 마지막 줄이 `POSTROUTING`이면 R은 요청을 내보냈다. 그다음은 받는 쪽에서 본다.
+
+이 추적은 요청만 따라간다. 응답도 R의 `FORWARD`를 지나는데, 여기서 응답만 버리게 해 보니 요청의 마지막 줄은 정상일 때와 같았다. 받는 쪽에 문제가 없으면 응답도 추적한다.
+
+| 마지막 줄 | 볼 것 |
+| --- | --- |
+| 없음 | `tcpdump`로 패킷이 오는지 |
+| `PREROUTING` | `ip route get`, `ip_forward`, `rp_filter` |
+| `INPUT` · `FORWARD` | `DROP`이면 찍힌 규칙이나 정책 |
+| `INPUT`의 `ACCEPT` | 받는 프로그램 |
+| `POSTROUTING` | 다음 홉, 받는 쪽 `INPUT` |
+
+경로는 들어온 장치까지 넣어 `ip route get <목적지> from <출발지> iif <장치>`로 묻는다. 정상이면 나갈 장치가 나온다. `ip_forward`가 꺼져 있으면 `No route to host`, 경로가 없으면 `Network is unreachable`, [`rp_filter`](/45)에 걸리면 `Invalid cross-device link`가 나왔다. `rp_filter`는 출발지로 돌아가는 경로가 맞지 않는 패킷을 버리는 검사다.
+
+추적하려면 `raw` 테이블에 `TRACE` 규칙을 잠시 넣어야 한다. 바쁜 노드에서는 출발지와 목적지까지 적어 좁히고, 본 뒤에는 지운다.
+
+## 실습에서 쓴 명령
+
+`iproute2`, `iptables`(1.8 이상, `iptables-legacy` 포함), `nftables`, `ping`이 있는 리눅스에서 root로 돌린다. 파일은 한 폴더에 둔다. 규칙은 새로 만든 네임스페이스에만 들어간다. 다만 `iptables-legacy`와 `bridge.sh`는 커널 모듈을 올린다. `br_netfilter`가 없던 컴퓨터에서는 다른 브리지의 패킷까지 iptables를 거치기 시작하니, 실습용 VM에서 돌린다.
+
+```bash title="up.sh — bash up.sh 로 처음 상태를 만든다"
+# A - R - B 를 네임스페이스로 만든다. R이 라우터다. 이미 있으면 지우고 새로 만든다
+for n in a r b; do ip netns del jd-$n 2> /dev/null; done
+set -e
+for n in a r b; do ip netns add jd-$n; ip -n jd-$n link set lo up; done
+# link <공간> <장치> <주소> <R 쪽 장치> <R 쪽 주소>
+link() {
+  ip -n "$1" link add "$2" type veth peer name "$4" netns jd-r
+  ip -n "$1" addr add "$3" dev "$2"; ip -n "$1" link set "$2" up
+  ip -n jd-r addr add "$5" dev "$4"; ip -n jd-r link set "$4" up
+  ip -n "$1" route add default via "${5%/*}"
+}
+link jd-a va 192.0.2.1/24    to-a 192.0.2.254/24
+link jd-b vb 198.51.100.7/24 to-b 198.51.100.254/24
+ip netns exec jd-r sysctl -qw net.ipv4.ip_forward=1
+```
+
+```bash title="lab.env — . ./lab.env 로 불러 쓴다"
+# A, R, B <명령>: 그 네임스페이스에서 명령을 돌린다
+A() { ip netns exec jd-a "$@"; }
+R() { ip netns exec jd-r "$@"; }
+B() { ip netns exec jd-b "$@"; }
+# ask <A|R> <주소>: ping 하나를 보내고 받은 응답 수를 찍는다
+ask() { printf '%s -> %s: ' "$1" "$2"; "$1" ping -c 1 -W 1 "$2" 2>&1 | grep -oE '[0-9]+ received|Network is unreachable'; }
+
+# counters: 훅 다섯에 세기만 하는 규칙을 둘씩 넣는다. -j가 없으면 세고 지나간다
+counters() {
+  local c t
+  for c in PREROUTING INPUT FORWARD OUTPUT POSTROUTING; do
+    for t in echo-request echo-reply; do R iptables -t mangle -A $c -p icmp --icmp-type $t; done
+  done
+}
+snap() { R iptables-save -c -t mangle | sed -nE 's/^\[([0-9]+):.* -A ([A-Z]+) .*icmp-type ([08])$/\2 \3 \1/p'; }
+# hits <명령>: 명령을 돌리는 동안 훅마다 늘어난 요청과 응답 수
+hits() {
+  local before; before=$(snap)
+  "$@"
+  paste -d ' ' <(echo "$before") <(snap) | awk '
+    BEGIN { printf "%-12s %7s %5s\n", "", "request", "reply" }
+    { n[$1, $2] = $6 - $3; if ($2 == 0) printf "%-12s %7d %5d\n", $1, n[$1, 8], n[$1, 0] }'
+}
+
+# chains: 네 테이블의 빈 체인을 모두 만든다. 체인이 있어야 추적에 줄이 남는다
+chains() {
+  local c
+  for c in PREROUTING OUTPUT; do R iptables -t raw -P $c ACCEPT; done
+  for c in PREROUTING INPUT FORWARD OUTPUT POSTROUTING; do R iptables -t mangle -P $c ACCEPT; done
+  for c in PREROUTING INPUT OUTPUT POSTROUTING; do R iptables -t nat -P $c ACCEPT; done
+  for c in INPUT FORWARD OUTPUT; do R iptables -P $c ACCEPT; done
+}
+# trace <명령>: 명령을 돌리는 동안 R이 처리한 ping 요청의 길을 찍는다
+# 칸은 체인, 테이블, TTL, 나갈 장치, 결과. iptables 1.8.10은 RETURN을 숫자(-5)로 찍어서 이름으로 바꾼다
+trace() {
+  local c m="-p icmp --icmp-type echo-request -j TRACE"
+  for c in PREROUTING OUTPUT; do R iptables -t raw -A $c $m; done
+  R timeout 3 xtables-monitor --trace > trace.log 2> /dev/null &
+  sleep 0.5; "$@"; wait $!
+  for c in PREROUTING OUTPUT; do R iptables -t raw -D $c $m; done
+  awk '
+    /PACKET:/ { ttl = out = "-"
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^TTL=/) ttl = substr($i, 5)
+        if ($i ~ /^OUT=/) out = substr($i, 5)
+        if ($i ~ /^ID=/ && $i != id) { id = $i; printf "request %d\n", ++k }
+      } }
+    /TRACE:/ && !/-j TRACE/ { split($4, f, ":")
+      v = f[3] == "policy" ? "policy " f[4] : "rule " f[5] (f[6] ? " " f[6] : "")
+      sub("0xfffffffb", "RETURN", v)
+      printf "%-11s %-6s %s %-4s %s\n", f[2], f[1], ttl, out, v }' trace.log
+}
+# hooks <훅>: 그 훅에 걸린 함수와 우선순위. 앞에 붙는 0은 뗀다
+hooks() { R nft list hooks ip | sed -n "/hook $1 /,/}/p" | sed -E 's/([ +-])0+([0-9])/\1\2/; s/^\t+//; /}/d'; }
+```
+
+화면마다 `up.sh`로 새로 시작했다. `hits`를 쓰는 화면은 먼저 `counters`를, `trace`를 쓰는 화면은 먼저 `chains`를 돌린다. 응답을 추적하려면 `TRACE` 규칙의 `echo-request`를 `echo-reply`로 바꾼다.
+
+```bash title="bridge.sh — C, D와 브리지를 만든다"
+# C와 D를 브리지 br0에 꽂는다. 둘은 같은 네트워크다
+for n in c d br; do ip netns del jd-$n 2> /dev/null; done
+set -e
+modprobe br_netfilter
+for n in c d br; do ip netns add jd-$n; ip -n jd-$n link set lo up; done
+ip -n jd-br link add br0 type bridge; ip -n jd-br link set br0 up
+for p in c:192.0.2.11 d:192.0.2.12; do
+  n=${p%%:*}
+  ip -n jd-$n link add v$n type veth peer name p$n netns jd-br
+  ip -n jd-$n addr add "${p#*:}/24" dev v$n; ip -n jd-$n link set v$n up
+  ip -n jd-br link set p$n master br0 up
+done
+```
+
+```bash title="node-up.sh — 노드 두 대와 파드를 만든다"
+# 노드 두 대에 Canal(Calico + flannel)을 설치하고, 워커에 파드 둘을 띄운다
+set -e
+kind create cluster --name jd-n --config - <<'Y'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking: { disableDefaultCNI: true, podSubnet: 10.42.0.0/16 }
+nodes: [{ role: control-plane }, { role: worker }]
+Y
+curl -fsSL https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/canal.yaml |
+  sed 's#10.244.0.0/16#10.42.0.0/16#' | kubectl apply -f - > /dev/null
+kubectl -n kube-system rollout status ds/canal --timeout=600s
+for p in a b; do
+  kubectl run $p --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --overrides='{"spec":{"nodeName":"jd-n-worker"}}' -- pause > /dev/null
+done
+kubectl wait --for=condition=Ready pod/a pod/b --timeout=300s
+kubectl get pod -o wide
+```
+
+```bash title="node.env — 노드의 규칙을 읽는 함수"
+# 노드의 규칙은 읽기만 한다
+W=jd-n-worker
+# rules: 노드의 규칙에서 주석을 떼고, 앞에 패킷 수를 붙여 찍는다
+rules() { docker exec $W iptables-save -c 2> /dev/null | sed -nE 's/ -m comment --comment ("[^"]*"|[^ ]+)//g; s/^\[([0-9]+):[0-9]+\] /\1 /p'; }
+ip_of() { kubectl get pod "$1" -o jsonpath='{.status.podIP}'; }
+dev_of() { docker exec $W ip route show "$(ip_of "$1")" | grep -o 'cali[0-9a-f]*'; }
+# grew <정규식> <명령>: 명령을 돌리는 동안 규칙마다 늘어난 패킷 수
+grew() {
+  local re=$1 before; shift
+  before=$(rules | grep -E -- "$re"); "$@" > /dev/null
+  paste -d ' ' <(echo "$before" | cut -d ' ' -f 1) <(rules | grep -E -- "$re") |
+    awk '{ n = $2 - $1; $1 = $2 = ""; printf "%3d%s\n", n, substr($0, 2) }'
+}
+# 볼 규칙: 훅에서 cali- 체인으로 들어가는 줄과, 파드 장치 이름으로 나누는 줄
+PICK=' -A (FORWARD -j cali|cali-FORWARD -[io] |cali-to-wl-dispatch -o '"$(dev_of b)"'|cali-INPUT -i |cali-wl-to-host -j cali)'
+```
+
+노드 화면에는 `docker`, `kind`, `kubectl`이 더 필요하다. 다 쓰면 `for n in a r b c d br; do ip netns del jd-$n; done`과 `kind delete cluster --name jd-n`으로 지운다.
+
+## 실습 환경과 한계
+
+- Ubuntu 24.04 VM · 커널 6.8.0-147 · arm64 · iptables 1.8.10(nf_tables) · nftables 1.0.9 · kind 개발판(v0.34.0-alpha) · Kubernetes v1.38.0 · Calico v3.33.1의 Canal 매니페스트. 노드 안의 iptables는 1.8.11이다.
+- IPv4와 ping만 봤다. 받는 쪽에서는 이 훅들보다 앞에서 패킷을 다루는 자리(XDP, tc)가 더 있고, 거기서 버려진 패킷은 `PREROUTING`에도 오지 않는다.
+- `nat` 줄은 `-m conntrack`을 쓰는 규칙이 있을 때 나타났다. 그런 규칙이 하나도 없는 R에서는 빈 `nat` 체인이 추적에 나오지 않았다. 그 훅에 체인이 없는 테이블도 추적에 줄을 남기지 않는다. `iptables-save`는 없는 기본 체인도 찍으므로, 걸린 체인은 `nft list hooks ip`로 본다.
+- `nft list hooks ip`에서 legacy 테이블의 이름은 이 VM에서 `raw`와 `filter`가 `ipt_do_table`, `mangle`이 `iptable_mangle_hook`이었다. `nat`은 nf_tables 쪽과 똑같이 `nf_nat_ipv4_`로 시작해서 구분되지 않았다. 커널 5.14와 5.15에서는 `filter`도 `iptable_filter_hook`인데, 이것은 재지 않고 소스로만 확인했다.
+- 우선순위가 같은 두 체인 가운데 이 VM에서는 나중에 걸린 쪽이 먼저 불렸다. v6.8의 `core.c`가 새 훅을 우선순위가 같은 훅 앞에 넣기 때문이다. nft(8)에는 이 경우의 차례가 적혀 있지 않으니 기대지는 않는다.
+- 실습 VM에는 `br_netfilter`와 legacy용 모듈이 이미 올라와 있었다. 모듈이 없는 상태는 재지 않았다.
+- 노드 화면은 다른 통신이 끼지 않은 때의 값이다. 다시 쟀을 때는 ping 20개에 `FORWARD`가 56\~69, `INPUT` 쪽이 0\~20 늘었다. `INPUT` 쪽에 낀 것은 같은 노드의 CoreDNS가 kubelet의 상태 확인에 돌려준 응답이었고, `FORWARD`가 66일 때 더 낀 26개는 calico-kube-controllers가 주고받은 패킷이었다.
+- 노드의 kube-proxy는 iptables 모드다. nftables 모드나 eBPF로 패킷을 다루는 네트워크에서는 `iptables-save`에 나오지 않는 규칙이 많다.
+
+## 정리
+
+규칙은 패킷이 지나는 훅에서만 불리고, 어느 훅을 지나는지는 라우팅 결정이 정한다. `PREROUTING`을 지난 뒤의 목적지가 이 노드의 주소면 `INPUT`, 아니면 `FORWARD`다. 그래서 파드로 가는 패킷을 노드의 `INPUT`에서 막을 수 없다. 규칙이 듣지 않으면 카운터가 늘었는지 먼저 보고, 늘지 않았으면 추적의 마지막 줄에서 패킷이 간 길을 확인한다. 규칙이 보이지 않는데 막히면 다른 쪽 `iptables`에도 물어본다.
+
+## 참고 자료
+
+- [iptables(8)](https://man7.org/linux/man-pages/man8/iptables.8.html) (테이블, 체인, 정책, `RETURN`)
+- [iptables-extensions(8)](https://man7.org/linux/man-pages/man8/iptables-extensions.8.html) (`TRACE`, `conntrack`)
+- [nft(8)](https://www.netfilter.org/projects/nftables/manpage.html) (`accept`와 `drop`의 범위, 우선순위 이름, `list hooks`)
+- [nfnetlink_hook.c, Linux v5.14](https://github.com/torvalds/linux/blob/v5.14/net/netfilter/nfnetlink_hook.c) (훅 목록을 보여 주는 커널 쪽 코드. v5.13에는 없다)
+- [netfilter_ipv4.h, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/netfilter_ipv4.h) (훅 우선순위 값)
+- [ip_input.c](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_input.c), [ip_forward.c](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_forward.c), [ip_output.c](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_output.c), Linux v6.8 (훅과 라우팅의 차례, TTL)
+- [core.c](https://github.com/torvalds/linux/blob/v6.8/net/netfilter/core.c), [nf_nat_proto.c](https://github.com/torvalds/linux/blob/v6.8/net/netfilter/nf_nat_proto.c), Linux v6.8 (우선순위가 같은 훅의 자리, `OUTPUT`에서 바꾼 뒤 경로 다시 찾기)
+- iptable_filter.c, Linux [v5.15](https://github.com/torvalds/linux/blob/v5.15/net/ipv4/netfilter/iptable_filter.c)와 [v6.8](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/netfilter/iptable_filter.c) (legacy `filter`의 훅 함수 이름)
+- [br_netfilter_hooks.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/net/bridge/br_netfilter_hooks.c) (`bridge-nf-call-iptables`의 기본값)
+- [kubelet_network_linux.go, Kubernetes v1.38.0](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/kubelet_network_linux.go) (`KUBE-IPTABLES-HINT`, `KUBE-KUBELET-CANARY`, `KUBE-FIREWALL`)
+- [proxier.go, Kubernetes v1.38.0](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/proxy/iptables/proxier.go) (kube-proxy가 만드는 `KUBE-FIREWALL`)
