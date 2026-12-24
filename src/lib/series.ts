@@ -89,7 +89,7 @@ export const SERIES: Series[] = [
     parts: [
       { id: '41', label: { ko: '파드의 eth0와 veth 쌍', en: 'Tracing a Pod\'s eth0 to its veth peer' } },
       { id: '44', label: { ko: '리눅스 브리지와 ARP·FDB', en: 'Linux bridges, ARP and the FDB' } },
-      { label: { ko: '서브넷과 라우팅·IP 포워딩', en: 'Subnets, routing and IP forwarding' } },
+      { id: '45', label: { ko: '서브넷과 라우팅·IP 포워딩', en: 'Subnets, routing and IP forwarding' } },
       { label: { ko: '커널 패킷 경로와 Netfilter', en: 'Kernel packet paths and Netfilter' } },
       { label: { ko: '주소 변환과 conntrack', en: 'NAT and connection tracking' } },
       { label: { ko: 'VXLAN 터널과 MTU', en: 'VXLAN tunnels and MTU' } },

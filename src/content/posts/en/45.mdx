@@ -1,0 +1,564 @@
+---
+title: "Linux routing and IP forwarding — How far did the failed ping get?"
+description: "Two pings ended in the same 100% packet loss. One request vanished at the first router. The other reached its destination, which even sent a reply."
+pubDate: 2026-12-24T15:00:00+09:00
+category: "CS"
+subcategory: "네트워크"
+tags: ["Linux", "routing", "ip_forward", "subnet", "tcpdump"]
+---
+
+<Lead>
+I pinged a server two routers away and made it fail in two different ways. The screen said `100% packet loss` both times. In one case the request vanished at the first router. In the other, the server received the request and even sent a reply. How do you find out where a packet stopped?
+</Lead>
+
+The [bridge post](/en/44) ended with a bridge that had an IP address and carried traffic one hop into another subnet. This time there are two routers, and A, R1, R2, and D form a line. Each one is a network namespace, with a capture running on every link.
+
+<Quiz id="pre" pre variants={[{"q":"There are two routers between A and D. A sent an echo request, and D replied. What decides the path of that reply?","a":"The route table at each hop on its way","no":["A record of the routers the request crossed","The route table on A, which sent the request"],"why":"The reply is a new packet, so D and each router pick a route from their own tables. The request carries no list of the routers it crossed.","at":"the reply is routed anew at every hop"}]} />
+
+## The prefix length sets what you can reach directly
+
+<Figure caption="The same 192.0.2.100 is inside the subnet with /24 and outside it with /26">
+<svg width="640" height="314" style="height:314px" role="img" aria-label="With 192.0.2.1/24, 192.0.2.100 is inside the subnet. With /26 the subnet ends at .63, so .100 is outside" data-shape="bar width = directly reachable addresses" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">A longer prefix reaches fewer hosts</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Same address, different prefix length</text>
+<text x="0%" y="72" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.1/24</text>
+<rect x="0%" y="80" width="100.0%" height="54" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="100%" y="72" text-anchor="end" fill="#A1A1A6" font-size="13">256 addresses</text>
+<text x="0%" y="153" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.0</text>
+<text x="100.0%" y="153" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.255</text>
+<text x="0%" y="188" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.1/26</text>
+<rect x="25.0%" y="196" width="75.0%" height="54" rx="6" fill="none" stroke="rgba(255,255,255,.20)" stroke-width="1" stroke-dasharray="4 3"/>
+<rect x="0%" y="196" width="25.0%" height="54" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="100%" y="188" text-anchor="end" fill="#A1A1A6" font-size="13">64 addresses</text>
+<text x="0%" y="269" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.0</text>
+<text x="25.0%" y="269" text-anchor="end" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.63</text>
+  <line x1="39.3%" y1="66" x2="39.3%" y2="284" stroke="#64D2FF" stroke-width="1.4"/>
+<text x="41.5%" y="112" fill="#64D2FF" font-size="13" font-weight="700">in: sent directly</text>
+<text x="41.5%" y="228" fill="#64D2FF" font-size="13" font-weight="700">out: no route</text>
+<text x="39.3%" y="302" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.100</text>
+</svg>
+</Figure>
+
+The `/24` in `192.0.2.1/24` says that the first 24 bits name the network. The other 8 give 256 addresses. A `/26` leaves 6 bits, or 64 addresses, so the network ends at 192.0.2.63. A range like this is called a subnet.
+
+When you give a device an address, the kernel also adds a route to that subnet ([veth post](/en/41)). So a different prefix length means a different route.
+
+<Lab title="With /26, the route to 192.0.2.100 is gone">
+<Shot src="/img/45/prefix.webp" w={1720} h={557} phone={{ src: '/img/45/prefix-phone.webp', w: 1170, h: 852 }} name="prefix" alt="With /24, ip route get 192.0.2.100 answers dev d0. With /26 it answers Network is unreachable" />
+</Lab>
+
+`ip route get` shows the route the kernel would pick, without sending a packet.
+
+## Outside the subnet, each link gets its own destination MAC
+
+<Figure caption="The destination IP never changes. The destination MAC and TTL differ on each link">
+<svg width="640" height="424" style="height:424px" role="img" aria-label="Three links from A to D. The destination IP stays 198.51.100.7, the destination MAC becomes that of R1, R2, then D, and the TTL goes 64, 63, 62" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The IP stays, the MAC changes per link</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">An echo request from A to 198.51.100.7</text>
+<text x="25.5%" y="68" text-anchor="middle" fill="#A1A1A6" font-size="13">Dest. MAC</text>
+<text x="53%" y="68" text-anchor="middle" fill="#A1A1A6" font-size="13">TTL</text>
+<text x="82.75%" y="68" text-anchor="middle" fill="#A1A1A6" font-size="13">Dest. IP</text>
+<rect x="0%" y="80" width="62%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="103.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">A</text>
+<text x="59.5%" y="103.0" text-anchor="end" fill="#A1A1A6" font-size="13">192.0.2.1</text>
+<rect x="0%" y="180" width="62%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="203.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R1</text>
+<text x="59.5%" y="203.0" text-anchor="end" fill="#A1A1A6" font-size="13">TTL minus 1</text>
+<rect x="0%" y="280" width="62%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="303.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R2</text>
+<text x="59.5%" y="303.0" text-anchor="end" fill="#A1A1A6" font-size="13">TTL minus 1</text>
+<rect x="0%" y="380" width="62%" height="36" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="403.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">D</text>
+<text x="59.5%" y="403.0" text-anchor="end" fill="#A1A1A6" font-size="13">198.51.100.7</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="4.5%" y1="120" x2="4.5%" y2="172" stroke="#A1A1A6" stroke-width="1.4"/><svg x="4.5%" y="171" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="9%" y="129" width="33%" height="38" rx="7" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="25.5%" y="153" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:1a (R1)</text><text x="53%" y="153" text-anchor="middle" fill="#F5F5F7" font-size="17" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">64</text></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="4.5%" y1="220" x2="4.5%" y2="272" stroke="#A1A1A6" stroke-width="1.4"/><svg x="4.5%" y="271" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="9%" y="229" width="33%" height="38" rx="7" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="25.5%" y="253" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:21 (R2)</text><text x="53%" y="253" text-anchor="middle" fill="#F5F5F7" font-size="17" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">63</text></g>
+  <g class="fx-in" style="--d:1.20s"><line x1="4.5%" y1="320" x2="4.5%" y2="372" stroke="#A1A1A6" stroke-width="1.4"/><svg x="4.5%" y="371" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="9%" y="329" width="33%" height="38" rx="7" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="25.5%" y="353" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:0d (D)</text><text x="53%" y="353" text-anchor="middle" fill="#F5F5F7" font-size="17" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">62</text></g>
+<rect x="65.5%" y="80" width="34.5%" height="336" rx="10" fill="rgba(48,209,88,.08)" stroke="rgba(48,209,88,.45)" stroke-width="1"/>
+<text x="82.75%" y="153" text-anchor="middle" fill="#F5F5F7" font-size="13.5">198.51.100.7</text>
+<text x="82.75%" y="253" text-anchor="middle" fill="#F5F5F7" font-size="13.5">198.51.100.7</text>
+<text x="82.75%" y="353" text-anchor="middle" fill="#F5F5F7" font-size="13.5">198.51.100.7</text>
+</svg>
+</Figure>
+
+D (198.51.100.7) is outside A's subnet, so A follows its default route. `via 192.0.2.254` means "hand it to R1." A asks for R1's MAC and puts it in the frame as the destination, while the destination IP stays D's. On an Ethernet link, the address after `via` is only used to find that MAC and never goes into the packet.
+
+<Lab title="The same request, captured on three links">
+<Shot src="/img/45/trip.webp" w={1720} h={580} phone={{ src: '/img/45/trip-phone.webp', w: 1170, h: 1302 }} name="trip" alt="The default route on A and the request on three links. The destination MAC is 1a, 21, then 0d, the ttl is 64, 63, then 62, and the destination IP is always 198.51.100.7" />
+</Lab>
+
+The destination MAC belongs to whoever receives the frame next on that link. If the route has a `via`, it's the gateway's MAC. If not, it's the destination's own, as on the last link from R2 to D.
+
+A router lowers the TTL by 1 each time it forwards a packet. If that makes it 0, the router drops the packet and tells the sender. With `-t 1`, ping got `Time to live exceeded` from R1. With `-t 2`, it came from R2.
+
+<Quiz id="path" variants={[{"q":"A device has the address 192.0.2.1/26, and there are no other routes. What happens to a packet for 192.0.2.50?","a":"It leaves directly through that device","no":["It fails because there is no route","It leaves through a gateway first"],"why":"With /26 the subnet covers .0 through .63, so .50 is directly reachable. No route to a gateway was ever added.","at":"the network ends at 192.0.2.63"},{"q":"In Figure 2, the frame A sent had the MAC of R1 as its destination. Why did A not use the MAC of D?","a":"The route it followed has a via","no":["D did not answer the ARP request","The destination IP became that of R1"],"why":"When the chosen route has a via, A asks for the MAC of that gateway and uses it. A never asks for the MAC of D, and the destination IP stays that of D.","at":"If the route has a"},{"q":"There are three routers on the way to a server. Which one drops a packet sent with a TTL of 2?","a":"The second router","no":["The first router","The third router"],"why":"The first router lowers it to 1 and forwards it. At the second it reaches 0, so that router drops the packet and notifies the sender.","at":"the router drops the packet and tells the sender"}]} />
+
+## When two routes match, the longer prefix wins
+
+<Figure caption=".9 is caught by the /32 route first, and .7 falls through to the /24">
+<svg width="640" height="350" style="height:350px" role="img" aria-label=".9 is caught by the /32 route and leaves through to-e. .7 falls through to the /24 route and leaves through to-r2" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The narrower range catches first</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Looking up .7 and .9 in the routes on R1</text>
+<text x="7.1%" y="72" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.5</text>
+<text x="21.4%" y="72" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.6</text>
+<text x="35.7%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.7</text>
+<text x="50.0%" y="72" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.8</text>
+<text x="64.3%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.9</text>
+<text x="78.6%" y="72" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.10</text>
+<text x="92.9%" y="72" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">.11</text>
+<rect x="57.74285714285715%" y="130" width="13.085714285714289%" height="50" rx="6" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="64.3%" y="160" text-anchor="middle" fill="#64D2FF" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">/32</text>
+<rect x="0%" y="226" width="100%" height="56" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="98%" y="259" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">198.51.100.0/24</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="64.3%" y1="82" x2="64.3%" y2="122" stroke="#64D2FF" stroke-width="2"/><svg x="64.3%" y="121" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><line x1="71.4%" y1="155" x2="80%" y2="155" stroke="#64D2FF" stroke-width="1.4"/><svg x="80%" y="155" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#64D2FF"/></svg><text x="82%" y="160" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">to-e</text></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="35.7%" y1="82" x2="35.7%" y2="218" stroke="#A1A1A6" stroke-width="2"/><svg x="35.7%" y="217" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><line x1="35.7%" y1="284" x2="35.7%" y2="316" stroke="#A1A1A6" stroke-width="2"/><svg x="35.7%" y="315" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="35.7%" y="340" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">to-r2</text></g>
+  <line x1="64.3%" y1="184" x2="64.3%" y2="222" stroke="#86868B" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="67.3%" y="208" fill="#86868B" font-size="13">matches here too</text>
+<text x="0%" y="160" fill="#86868B" font-size="13">1 address</text>
+<text x="2%" y="259" fill="#86868B" font-size="13">256 addresses</text>
+</svg>
+</Figure>
+
+I attached one more server, E, to R1. Its address, 198.51.100.9, comes from the same subnet as D, but E is wired straight to R1. That leaves R1 with two routes into this range.
+
+<Lab title="Two addresses in one subnet leave through different devices">
+<Shot src="/img/45/lpm.webp" w={1720} h={623} phone={{ src: '/img/45/lpm-phone.webp', w: 1170, h: 1182 }} name="lpm" alt="Routes on R1: 198.51.100.0/24 via 203.0.113.2 dev to-r2 and 198.51.100.9 dev to-e. The ping replies show ttl 62 for .7 and ttl 63 for .9" />
+</Lab>
+
+198.51.100.9 matches both. Of the routes that match, the kernel picks **the one with the longest prefix**. A route written as plain `198.51.100.9` covers a single address, so it's a `/32`, and it beats the `/24`. This is longest prefix match, or LPM. E is only one router away, so A sees its replies with ttl 63.
+
+The order you add routes in doesn't matter: adding the `/32` first gave the same result. Once I deleted the `/32`, .9 also left through `to-r2`, and the ping failed because R2 couldn't find E. The default route, `0.0.0.0/0`, matches every address. Its prefix is the shortest possible, so it's used only when nothing else matches.
+
+<Quiz id="lpm" variants={[{"q":"A route table sends 10.0.0.0/8 to X, 10.1.0.0/16 to Y, and default to Z. Where does a packet for 10.1.9.9 go?","a":"Y","no":["X","Z"],"why":"All three match, and /16 is the longest. The /8 covers a wider range and loses, and default is used only when nothing else matches.","at":"Of the routes that match"},{"q":"In Figure 3, the /32 route is deleted from R1, and then A pings 198.51.100.9. What does R1 do with the request?","a":"Sends it out through to-r2","no":["Sends it out through to-e","Drops it for lack of a route"],"why":"Without the /32, the /24 still matches this address. That E is attached to R1 makes no difference unless a route says so.","at":"also left through"}]} />
+
+## With ip_forward off, the request vanished at R1
+
+<Figure caption="Both requests reach R1. With forwarding off, nothing enters the next link">
+<svg width="640" height="382" style="height:382px" role="img" aria-label="With ip_forward at 1 the request passes R1 and R2 and reaches D. At 0 it is dropped at R1 and never enters the next link" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">With forwarding off, R1 drops it</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The same echo request from A to D</text>
+<text x="0%" y="70" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R1 ip_forward=1</text>
+<rect x="0%" y="84" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="109.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">A</text>
+<rect x="0%" y="168" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="193.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R1</text>
+<text x="44.5%" y="193.0" text-anchor="end" fill="#A1A1A6" font-size="13">forwards</text>
+<rect x="0%" y="252" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="277.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R2</text>
+<text x="44.5%" y="277.0" text-anchor="end" fill="#A1A1A6" font-size="13">forwards</text>
+<rect x="0%" y="336" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="361.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">D</text>
+<text x="44.5%" y="361.0" text-anchor="end" fill="#A1A1A6" font-size="13">receives</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="8%" y1="126" x2="8%" y2="160" stroke="#A1A1A6" stroke-width="2"/><svg x="8%" y="159" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="13%" y="151" fill="#A1A1A6" font-size="13">request</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="8%" y1="210" x2="8%" y2="244" stroke="#A1A1A6" stroke-width="2"/><svg x="8%" y="243" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="13%" y="235" fill="#A1A1A6" font-size="13">request</text></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="8%" y1="294" x2="8%" y2="328" stroke="#A1A1A6" stroke-width="2"/><svg x="8%" y="327" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="13%" y="319" fill="#A1A1A6" font-size="13">request</text></g>
+<text x="53%" y="70" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R1 ip_forward=0</text>
+<rect x="53%" y="84" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="109.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">A</text>
+<rect x="53%" y="168" width="47%" height="40" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="56%" y="193.0" fill="#64D2FF" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R1</text>
+<text x="97.5%" y="193.0" text-anchor="end" fill="#64D2FF" font-size="13">drops</text>
+<rect x="53%" y="252" width="47%" height="40" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="56%" y="277.0" fill="#86868B" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R2</text>
+<rect x="53%" y="336" width="47%" height="40" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="56%" y="361.0" fill="#86868B" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">D</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="61%" y1="126" x2="61%" y2="160" stroke="#A1A1A6" stroke-width="2"/><svg x="61%" y="159" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="66%" y="151" fill="#A1A1A6" font-size="13">request</text></g>
+<text x="66%" y="235" fill="#86868B" font-size="13">nothing leaves</text>
+</svg>
+</Figure>
+
+R1 has been passing on packets meant for someone else. On Linux, `net.ipv4.ip_forward` controls that. I left the routes alone and set it to 0 on R1.
+
+<Lab title="to-a has the request, to-r2 has nothing">
+<Shot src="/img/45/off.webp" w={1720} h={663} phone={{ src: '/img/45/off-phone.webp', w: 1170, h: 1362 }} name="off" alt="After ip_forward is set to 0 the ping shows 100% loss. The to-a capture has one request line, the to-r2 capture is empty, and IpInAddrErrors is 1" />
+</Lab>
+
+The capture on `to-a`, the device facing A, has only the request. R1 sent no error back to A. On R1, `IpInAddrErrors` went up by 1. R1 still answered when A pinged 192.0.2.254, because this setting only decides whether R1 forwards packets meant for others. If you can ping the gateway but nothing beyond it, this value is one thing to check.
+
+## The request arrived, but the reply never made it back
+
+### The reply is routed from scratch
+
+<Figure cover caption="The request crossed all three links. The reply stopped at R2">
+<svg width="640" height="382" style="height:382px" role="img" aria-label="The request went from A through R1 and R2 to D. The reply from D stopped at R2, and the unreachable error from R2 went to D" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">D got the request. R2 lost the reply</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The 192.0.2.0/24 route is gone from R2</text>
+<rect x="0%" y="62" width="100%" height="32" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="83.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">A</text>
+<text x="97.5%" y="83.0" text-anchor="end" fill="#A1A1A6" font-size="13">100% packet loss</text>
+<rect x="0%" y="146" width="100%" height="32" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="167.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R1</text>
+<rect x="0%" y="230" width="100%" height="36" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="3%" y="253.0" fill="#64D2FF" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R2</text>
+<text x="97.5%" y="253.0" text-anchor="end" fill="#64D2FF" font-size="13">no route to A</text>
+<rect x="0%" y="344" width="100%" height="32" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="365.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">D</text>
+<text x="97.5%" y="365.0" text-anchor="end" fill="#A1A1A6" font-size="13">got it and replied</text>
+<line x1="8%" y1="96" x2="8%" y2="138" stroke="#A1A1A6" stroke-width="2"/><svg x="8%" y="137" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<text x="11.5%" y="125.0" fill="#A1A1A6" font-size="13">request</text>
+<line x1="8%" y1="180" x2="8%" y2="222" stroke="#A1A1A6" stroke-width="2"/><svg x="8%" y="221" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<text x="11.5%" y="209.0" fill="#A1A1A6" font-size="13">request</text>
+<line x1="8%" y1="268" x2="8%" y2="336" stroke="#A1A1A6" stroke-width="2"/><svg x="8%" y="335" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<text x="11.5%" y="310.0" fill="#A1A1A6" font-size="13">request</text>
+<line x1="88%" y1="342" x2="88%" y2="274" stroke="#64D2FF" stroke-width="2"/><svg x="88%" y="268" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg>
+<text x="85%" y="299" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">reply</text>
+<line x1="65%" y1="268" x2="65%" y2="336" stroke="#A1A1A6" stroke-width="1.4"/><svg x="65%" y="335" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<text x="62%" y="328" text-anchor="end" fill="#A1A1A6" font-size="13">unreachable error</text>
+<text x="97.5%" y="125.0" text-anchor="end" fill="#86868B" font-size="13">no reply</text>
+<text x="97.5%" y="209.0" text-anchor="end" fill="#86868B" font-size="13">no reply</text>
+</svg>
+</Figure>
+
+I turned `ip_forward` back on at R1, then deleted R2's route to A's subnet, 192.0.2.0/24. A's screen looks the same as in the last failure.
+
+<Lab title="D captured both the request and its reply">
+<Shot src="/img/45/back.webp" w={1720} h={686} phone={{ src: '/img/45/back-phone.webp', w: 1170, h: 1512 }} name="back" alt="The ping shows 100% loss. D captured three lines: the request with ttl 62, its own reply, and net 192.0.2.1 unreachable from R2. A captured only its request" />
+</Lab>
+
+D got the request and sent a reply. Nothing records the path the request took, so the reply is routed anew at every hop. R2 had no route matching 192.0.2.1. It dropped the reply and sent `net 192.0.2.1 unreachable` to D, the sender of the dropped packet. A heard nothing.
+
+So when a ping fails, capture at the destination too. If D's capture shows both a request and a reply, the outbound path is fine, so check the routes on the routers the reply crosses.
+
+### Turn on rp_filter too, and the request itself is dropped
+
+<Figure caption="R2 has no route to A in either case. It drops the reply on the left and the request on the right">
+<svg width="640" height="372" style="height:372px" role="img" aria-label="With rp_filter at 0 the request reaches D and the reply is dropped at R2. At 2 the request is dropped at R2 and never reaches D" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">With rp_filter on, R2 drops the request</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">When R2 has no route to A</text>
+<text x="0%" y="70" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">rp_filter = 0</text>
+<rect x="0%" y="84" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="109.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">A</text>
+<rect x="0%" y="160" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="185.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R1</text>
+<rect x="0%" y="236" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="261.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R2</text>
+<text x="44.5%" y="261.0" text-anchor="end" fill="#A1A1A6" font-size="13">drops reply</text>
+<rect x="0%" y="326" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="351.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">D</text>
+<text x="44.5%" y="351.0" text-anchor="end" fill="#A1A1A6" font-size="13">replies</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="8%" y1="126" x2="8%" y2="152" stroke="#A1A1A6" stroke-width="2"/><svg x="8%" y="151" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="12%" y="147.0" fill="#A1A1A6" font-size="13">request</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="8%" y1="202" x2="8%" y2="228" stroke="#A1A1A6" stroke-width="2"/><svg x="8%" y="227" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="12%" y="223.0" fill="#A1A1A6" font-size="13">request</text></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="8%" y1="278" x2="8%" y2="318" stroke="#A1A1A6" stroke-width="2"/><svg x="8%" y="317" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="12%" y="306.0" fill="#A1A1A6" font-size="13">request</text></g>
+  <g class="fx-in" style="--d:1.60s"><line x1="41%" y1="324" x2="41%" y2="284" stroke="#A1A1A6" stroke-width="2"/><svg x="41%" y="278" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg><text x="37.5%" y="306.0" text-anchor="end" fill="#A1A1A6" font-size="13">reply</text></g>
+<text x="53%" y="70" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">rp_filter = 2</text>
+<rect x="53%" y="84" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="109.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">A</text>
+<rect x="53%" y="160" width="47%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="56%" y="185.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R1</text>
+<rect x="53%" y="236" width="47%" height="40" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="56%" y="261.0" fill="#64D2FF" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R2</text>
+<text x="97.5%" y="261.0" text-anchor="end" fill="#64D2FF" font-size="13">drops request</text>
+<rect x="53%" y="326" width="47%" height="40" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="56%" y="351.0" fill="#86868B" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">D</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="61%" y1="126" x2="61%" y2="152" stroke="#A1A1A6" stroke-width="2"/><svg x="61%" y="151" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="65%" y="147.0" fill="#A1A1A6" font-size="13">request</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="61%" y1="202" x2="61%" y2="228" stroke="#A1A1A6" stroke-width="2"/><svg x="61%" y="227" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="65%" y="223.0" fill="#A1A1A6" font-size="13">request</text></g>
+<text x="65%" y="306.0" fill="#86868B" font-size="13">nothing leaves</text>
+</svg>
+</Figure>
+
+In the same state, I set `rp_filter` to 2 on R2, and D's capture came up empty. `rp_filter` looks up the **source** of each incoming packet in the route table. At 0 it's off. At 2 it drops the packet if there's no route at all to that source. At 1 it also drops the packet if that route points to a different device from the one it arrived on. R2 had no route to A, so it dropped the request on arrival, and `TcpExtIPReversePathFilter` went up by 1.
+
+I had kept it off until now to see where the reply stopped. The default on my Ubuntu 24.04 VM is 2.
+
+<Quiz id="back" variants={[{"q":"A router with ip_forward set to 0 receives a request bound for another subnet. If you capture on both of its devices, where does the request show up?","a":"Only on the incoming device","no":["Only on the outgoing device","On both of the devices"],"why":"The request reaches the router but never enters the next link, just as the arrow on the right side of Figure 4 ends at R1.","at":"has only the request"},{"q":"In Figure 5, the unreachable error from R2 went to D and not to A. Why?","a":"D sent the reply that R2 dropped","no":["D is closer to R2 than A is","A is set up to ignore such errors"],"why":"An error goes to the source of the dropped packet. The dropped packet was the reply, and its source was D.","at":"the sender of the dropped packet"},{"q":"A ping to a server shows 100% loss. A capture on the server has one request and one reply. Where do you look next?","a":"Routes on the routers the reply crosses","no":["The ip_forward value on the server that replied","The MAC of the device that got the request"],"why":"The request arrived, so the outbound path is fine. The reply left the server and stopped somewhere on the way back.","at":"the outbound path is fine"}]} />
+
+## The same rule explains a Kubernetes node's routes
+
+<Figure caption="A Pod hits its /32, an unused address hits this node's /26, and a Pod on the other node hits that node's /26">
+<svg width="640" height="350" style="height:350px" role="img" aria-label="10.42.157.196 hits its /32 route and goes to a cali device, 10.42.157.250 hits the blackhole /26 and is dropped, and 10.42.172.1 hits the /26 of the other node and goes to tunl0" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Each destination hits a different route</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Looking up three addresses on jd-k-worker</text>
+<text x="38.5%" y="90" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.196</text>
+<text x="48.5%" y="64" text-anchor="end" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.250</text>
+<text x="75.7%" y="64" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.172.1</text>
+<rect x="1.0%" y="134" width="8.8%" height="40" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="5.4%" y="159" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">193</text>
+<rect x="10.8%" y="134" width="8.8%" height="40" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="15.2%" y="159" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">194</text>
+<rect x="20.6%" y="134" width="8.8%" height="40" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="25.0%" y="159" text-anchor="middle" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">195</text>
+<rect x="30.400000000000002%" y="134" width="8.8%" height="40" rx="5" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="34.8%" y="159" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">196</text>
+<text x="1%" y="195" fill="#64D2FF" font-size="13" font-weight="700">/32: to a cali device</text>
+<rect x="0%" y="216" width="48.5%" height="58" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<rect x="51.5%" y="216" width="48.5%" height="58" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="2.5%" y="241" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.157.192/26</text>
+<text x="2.5%" y="261" fill="#A1A1A6" font-size="13">blackhole: dropped</text>
+<text x="54%" y="241" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.172.0/26</text>
+<text x="54%" y="261" fill="#A1A1A6" font-size="13">tunl0: to other node</text>
+<rect x="0%" y="298" width="100%" height="42" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="2.5%" y="324" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">default</text>
+<text x="97.5%" y="324" text-anchor="end" fill="#A1A1A6" font-size="13">the rest goes to eth0</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="34.9%" y1="97" x2="34.9%" y2="126" stroke="#64D2FF" stroke-width="2"/><svg x="34.9%" y="125" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="45%" y1="71" x2="45%" y2="208" stroke="#A1A1A6" stroke-width="2"/><svg x="45%" y="207" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+  <g class="fx-in" style="--d:1.20s"><line x1="75.7%" y1="71" x2="75.7%" y2="208" stroke="#A1A1A6" stroke-width="2"/><svg x="75.7%" y="207" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+</svg>
+</Figure>
+
+The lab server in the [veth post](/en/41) is a single node with no routes to others. So I started a two-node kind cluster with Calico in the VM. These are the worker's routes. Each `cali` device is the node end of a Pod's veth pair.
+
+<Lab title="Pod /32s and the other node's /26 share one table">
+<Shot src="/img/45/node.webp" w={1720} h={733} phone={{ src: '/img/45/node-phone.webp', w: 1170, h: 1692 }} name="node" alt="Routes on jd-k-worker: default, blackhole 10.42.157.192/26, four Pod routes to cali devices, and 10.42.172.0/26 via 172.18.0.3 dev tunl0, followed by three ip route get results" />
+</Lab>
+
+Calico hands out Pod addresses to nodes in `/26` blocks. This node's block is `10.42.157.192/26`, and it's listed as a `blackhole`: any packet that lands on it is dropped. Pods still work, because each Pod with an address in this block has its own `/32`, and that always beats the `blackhole`. Only an address with no Pod, such as `10.42.157.250`, ends up there. `ip route get` reports that as `Invalid argument`.
+
+<Figure caption="The worker picks a node by /26, and that node picks the Pod by /32">
+<svg width="640" height="522" style="height:522px" role="img" aria-label="The worker picks the other node by the 10.42.172.0/26 route and wraps the packet in an outer header addressed to that node, which picks a cali device by the 10.42.172.1/32 route" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">/26 finds the node, /32 finds the Pod</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">A ping from jd-w1 to coredns on the other node</text>
+<rect x="0%" y="58" width="100%" height="38" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="82.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">jd-w1</text>
+<text x="97.5%" y="82.0" text-anchor="end" fill="#A1A1A6" font-size="13">10.42.157.196</text>
+<line x1="24%" y1="98" x2="24%" y2="122" stroke="#A1A1A6" stroke-width="2"/><svg x="24%" y="121" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<rect x="0%" y="130" width="100%" height="92" rx="10" fill="none" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="152" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">jd-k-worker</text>
+<text x="97%" y="152" text-anchor="end" fill="#A1A1A6" font-size="13">TTL minus 1</text>
+<rect x="3%" y="164" width="94%" height="42" rx="6" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="6%" y="190" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.172.0/26</text>
+<text x="94%" y="190" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">dev tunl0</text>
+<line x1="24%" y1="224" x2="24%" y2="240" stroke="#A1A1A6" stroke-width="2"/><svg x="24%" y="239" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<rect x="12%" y="248" width="76%" height="78" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+<text x="15%" y="270" fill="#F5F5F7" font-size="13" font-weight="700">outer packet: to the other node</text>
+<rect x="16%" y="280" width="68%" height="36" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="19%" y="303" fill="#A1A1A6" font-size="13">inner packet: to 10.42.172.1</text>
+<line x1="24%" y1="328" x2="24%" y2="346" stroke="#A1A1A6" stroke-width="2"/><svg x="24%" y="345" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<rect x="0%" y="354" width="100%" height="92" rx="10" fill="none" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="376" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">jd-k-control-plane</text>
+<text x="97%" y="376" text-anchor="end" fill="#A1A1A6" font-size="13">TTL minus 1</text>
+<rect x="3%" y="388" width="49%" height="42" rx="6" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="6%" y="414" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.172.1/32</text>
+<text x="55%" y="414" fill="#A1A1A6" font-size="13">to a cali device</text>
+<line x1="24%" y1="448" x2="24%" y2="474" stroke="#A1A1A6" stroke-width="2"/><svg x="24%" y="473" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<rect x="0%" y="482" width="100%" height="38" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="3%" y="506.0" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">coredns</text>
+<text x="97.5%" y="506.0" text-anchor="end" fill="#A1A1A6" font-size="13">10.42.172.1</text>
+</svg>
+</Figure>
+
+Pods on the other node aren't listed one by one. A single route, `10.42.172.0/26`, sends all their traffic to that node (172.18.0.3), which then picks from its own `/32`s. A destination that matches nothing else falls through to `default`. Nodes are routers too, and both had `ip_forward` at 1. Pinging from a Pod, I got ttl 63 from the same node and 62 from the other.
+
+`tunl0` is a tunnel device that wraps the packet in a second IP header. Here, unlike on an Ethernet link, the `via` address does go into the packet, as the outer destination. The inner destination is still the Pod. The `onlink` on that route tells the kernel to treat the `via` address as directly reachable even though it's outside `tunl0`'s subnet.
+
+Calico adds every route to the Pod range (10.42).
+
+<Quiz id="node" variants={[{"q":"A new Pod with the address 10.42.157.197 starts on the node in Figure 7. Which route does the node need for packets to reach it?","a":"10.42.157.197/32 to a cali device","no":["10.42.157.192/26 to tunl0","10.42.0.0/16 to a cali device"],"why":"It takes a /32 to beat the blackhole /26. A /16 is shorter than the /26, so it would still lose to the blackhole.","at":"each Pod with an address in this block has its own"},{"q":"The Pod range of jd-k-control-plane is 10.42.172.0/26. On that node, only the route 10.42.157.192/26 to the worker was deleted. Which route does a packet from there to 10.42.157.196 follow now?","a":"The default route","no":["The blackhole route","A cali device route"],"why":"Of the routes left, only default matches this address. When I deleted it and pinged from a Pod on this node, the request went out to the default gateway and never reached the worker.","at":"A destination that matches nothing else"}]} />
+
+## Commands used in the lab
+
+You need a Linux lab machine with Bash, iproute2, and ping from iputils. Save this as `route-lab.sh` and run `sudo bash route-lab.sh`. It finishes in a few seconds and deletes the namespaces it created. For each ping, it counts the requests reaching D and the replies leaving it.
+
+```bash
+#!/usr/bin/env bash
+# Build A - R1 - R2 - D from namespaces and check whether each ping reaches D
+set -euo pipefail
+NS="jd-a jd-r1 jd-r2 jd-d jd-e"
+cleanup() { for n in $NS; do ip netns del "$n" 2>/dev/null || true; done; }
+trap cleanup EXIT
+cleanup
+for n in $NS; do ip netns add "$n"; ip -n "$n" link set lo up; done
+
+# link <namespace> <device> <address> <namespace> <device> <address>
+link() {
+  ip -n "$1" link add "$2" type veth peer name "$5" netns "$4"
+  ip -n "$1" addr add "$3" dev "$2"; ip -n "$1" link set "$2" up
+  ip -n "$4" addr add "$6" dev "$5"; ip -n "$4" link set "$5" up
+}
+link jd-a  va    192.0.2.1/24   jd-r1 to-a  192.0.2.254/24
+link jd-r1 to-r2 203.0.113.1/24 jd-r2 to-r1 203.0.113.2/24
+link jd-r2 to-d  198.51.100.254/24 jd-d vd  198.51.100.7/24
+
+# E has an address from D's subnet but is attached directly to R1
+ip -n jd-r1 link add to-e type veth peer name ve netns jd-e
+ip -n jd-r1 link set to-e up
+ip -n jd-e link set ve up
+ip -n jd-e addr add 198.51.100.9/32 dev ve
+ip -n jd-e route add 203.0.113.1 dev ve
+ip -n jd-e route add default via 203.0.113.1
+
+ip -n jd-a  route add default via 192.0.2.254
+ip -n jd-r1 route add 198.51.100.0/24 via 203.0.113.2
+ip -n jd-r1 route add 198.51.100.9 dev to-e
+ip -n jd-r2 route add 192.0.2.0/24 via 203.0.113.1
+ip -n jd-d  route add default via 198.51.100.254
+
+# What a new namespace inherits varies by system, so set it here
+# rp_filter uses the larger of all and the device value, so set every one to 0
+for r in jd-r1 jd-r2; do
+  ip netns exec $r sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0
+  for i in $(ip netns exec $r ls /proc/sys/net/ipv4/conf); do
+    ip netns exec $r sysctl -qw "net.ipv4.conf.$i.rp_filter=0"
+  done
+done
+
+# Requests D received and replies it sent
+count() { ip netns exec jd-d nstat -asz | awk '/IcmpInEchos|IcmpOutEchoReps/ {print $2}' | xargs; }
+try() {
+  local before after
+  before=$(count)
+  printf '\n== %s\n' "$1"
+  ip netns exec jd-a ping -c 1 -W 1 "$2" | grep -E 'ttl=|packet loss' || true
+  after=$(count)
+  echo "D: requests received, replies sent (total): $before -> $after"
+}
+
+try '1. Across two routers' 198.51.100.7
+try '2. The /32 route wins, so this goes to E' 198.51.100.9
+ip -n jd-r1 route get 198.51.100.7 | head -1
+ip -n jd-r1 route get 198.51.100.9 | head -1
+
+ip netns exec jd-r1 sysctl -qw net.ipv4.ip_forward=0
+try '3. ip_forward off on R1' 198.51.100.7
+ip netns exec jd-r1 nstat -asz | grep IpInAddrErrors
+ip netns exec jd-r1 sysctl -qw net.ipv4.ip_forward=1
+
+ip -n jd-r2 route del 192.0.2.0/24
+try '4. No route back to A on R2' 198.51.100.7
+
+ip netns exec jd-r2 sysctl -qw net.ipv4.conf.all.rp_filter=2
+try '5. Same as 4, with rp_filter=2 on R2' 198.51.100.7
+```
+
+I ran the first lab, which only changes the prefix length, on its own. Run everything from here on as root.
+
+```bash
+ip netns add jd-p
+ip -n jd-p link add d0 type dummy
+ip -n jd-p link set d0 up
+ip -n jd-p addr add 192.0.2.1/24 dev d0
+ip -n jd-p route get 192.0.2.100
+ip -n jd-p addr del 192.0.2.1/24 dev d0
+ip -n jd-p addr add 192.0.2.1/26 dev d0
+ip -n jd-p route get 192.0.2.100
+ip netns del jd-p
+```
+
+`cap.sh` started and stopped the captures for the screenshots, and it needs tcpdump. To try it, remove the `trap` line from `route-lab.sh` and run it again so the namespaces stay.
+
+```bash
+#!/usr/bin/env bash
+# bash cap.sh a:va d:vd : capture ICMP on both devices into va.log and vd.log. bash cap.sh stop : stop
+if [ "$1" = stop ]; then
+  sleep 0.5
+  xargs kill < cap.pid
+  sleep 0.3
+  exit
+fi
+: > cap.pid
+for t in "$@"; do
+  # tcpdump -v prints MAC and ttl on one line and IP on the next, so join them
+  ip netns exec jd-${t%%:*} tcpdump --immediate-mode -lntev -i ${t#*:} icmp 2> /dev/null \
+    > >(sed -unE '/^[0-9a-f:]{17} >/{s/^(\S+) > ([^,]+),.*(ttl [0-9]+),.*/\1 > \2, \3,/;h}
+      /^    [0-9]/{s/^ +//;s/, id [0-9]+//;s/, length [0-9]+//;H;x;s/,\n/, /p;s/.*//;h}' > ${t#*:}.log) &
+  echo $! >> cap.pid
+done
+sleep 1
+```
+
+`route-lab.sh` ends with R2's route deleted and `rp_filter` on. Turn off only `rp_filter` and capture again, and D shows the same three lines as before: request, reply, and unreachable. After that come the TTL runs and the deleted `/32`. When you're done, put the `trap` line back and run the script again to delete the namespaces.
+
+```bash
+ip netns exec jd-r2 sysctl -w net.ipv4.conf.all.rp_filter=0
+bash cap.sh a:va d:vd
+ip netns exec jd-a ping -c 1 -W 1 198.51.100.7
+bash cap.sh stop; cat vd.log
+
+# Restore R2's route, try TTL 1 and 2, then delete the /32 and ping E
+ip -n jd-r2 route add 192.0.2.0/24 via 203.0.113.1
+ip netns exec jd-a ping -c 1 -W 1 -t 1 198.51.100.7
+ip netns exec jd-a ping -c 1 -W 1 -t 2 198.51.100.7
+ip -n jd-r1 route del 198.51.100.9
+ip -n jd-r1 route get 198.51.100.9
+ip netns exec jd-a ping -c 1 -W 1 198.51.100.9
+```
+
+For the Kubernetes routes, you need Linux with Docker, kind, kubectl, and tcpdump. Turn off the default CNI and install Calico. Pod and node addresses differ from run to run.
+
+```bash
+cat > kind-lab.yaml <<'E'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: jd-k
+networking:
+  disableDefaultCNI: true
+  podSubnet: 10.42.0.0/16
+nodes:
+- role: control-plane
+- role: worker
+E
+kind create cluster --config kind-lab.yaml
+kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
+kubectl -n kube-system rollout status ds/calico-node --timeout=240s
+kubectl run jd-w1 --image=alpine:3.22 --overrides='{"spec":{"nodeName":"jd-k-worker"}}' -- sleep 1d
+kubectl run jd-c1 --image=alpine:3.22 --overrides='{"spec":{"nodeName":"jd-k-control-plane"}}' -- sleep 1d
+kubectl wait --for=condition=Ready pod/jd-w1 pod/jd-c1 --timeout=120s
+
+docker exec jd-k-worker ip route
+docker exec jd-k-worker sysctl net.ipv4.ip_forward
+IP=$(kubectl get pod jd-c1 -o jsonpath='{.status.podIP}')
+docker exec jd-k-worker ip route get $IP
+# Show the outer and inner headers of a packet leaving for the other node
+nsenter -t $(docker inspect -f '{{.State.Pid}}' jd-k-worker) -n tcpdump -c 2 -lnnvi eth0 ip proto 4 &
+sleep 2; kubectl exec jd-w1 -- ping -c 1 $IP; wait
+kind delete cluster --name jd-k
+```
+
+## Lab environment and limits
+
+- Routing and forwarding: Ubuntu 24.04 VM · kernel 6.8.0-147 · arm64 · iproute2 6.1.0 · iputils 20240117 · tcpdump 4.99.4
+- Kernel 4.18 comparison: Rocky Linux 8.10 · kernel 4.18.0-553 · x86_64 · iproute2 6.2.0 · iputils s20180629. To see whether an older kernel behaves the same, I reran cases 1 to 5 of `route-lab.sh`, and all of them matched the VM. This server has no tcpdump, so I compared kernel counters instead of captures.
+- Kubernetes: two kind nodes in the same VM · Kubernetes v1.38.0 · Calico v3.33.1 (IP-in-IP)
+- To see who adds the routes, I rebuilt the cluster and traced the kernel function `fib_table_insert` with bpftrace. A `calico` process added the `/32`s, the other node's `/26`, and the `blackhole`. I captured the tunnel's outer header on the worker's `eth0` in that same cluster.
+- I assigned the MACs on screen so their endings are easy to read. The script above leaves them random. The `length` and `id` values are trimmed from the captures.
+- When forwarding, the kernel checks `conf.<device>.forwarding` for the device the packet came in on. Changing `ip_forward` changes that value on every device.
+- What a new namespace inherits varies by system. For `rp_filter`, `all` and `default` were both 2 on the VM, but 1 and 0 on the 4.18 server. The kernel uses the larger of `all` and the device's own value, so the script sets 0 on `all` and on each device.
+- The namespaces in the routing lab had no firewall rules. With rules in place, a packet can be dropped even when its route is right.
+- I didn't test `metric`, which decides between routes with the same prefix length.
+- Linux has more than one route table, and `ip rule` decides which one the kernel looks at first. This post only covers `main`, the table `ip route` shows.
+
+## Wrap-up
+
+<Figure caption="The two failures looked alike, but one stopped at step 2 and the other at step 5">
+<svg width="640" height="392" style="height:392px" role="img" aria-label="The request is routed at A, R1, and R2, and the reply at D, R2, and R1. With ip_forward off it stopped at step 2, and with no route back it stopped at step 5" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">One ping takes six routing decisions</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Numbers show the order they are made in</text>
+<rect x="0%" y="78" width="100%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="104" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">A</text>
+<rect x="0%" y="168" width="100%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="194" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R1</text>
+<rect x="0%" y="258" width="100%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="284" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">R2</text>
+<rect x="0%" y="348" width="100%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="50%" y="374" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">D</text>
+<text x="7%" y="68" text-anchor="middle" fill="#A1A1A6" font-size="13">request</text>
+<text x="93%" y="68" text-anchor="middle" fill="#A1A1A6" font-size="13">reply</text>
+<line x1="7%" y1="120" x2="7%" y2="160" stroke="#A1A1A6" stroke-width="2"/><svg x="7%" y="159" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<line x1="93%" y1="166" x2="93%" y2="126" stroke="#A1A1A6" stroke-width="2"/><svg x="93%" y="120" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg>
+<circle cx="7%" cy="98" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="7%" y="102.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">1</text>
+<circle cx="93%" cy="368" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="93%" y="372.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">4</text>
+<line x1="7%" y1="210" x2="7%" y2="250" stroke="#A1A1A6" stroke-width="2"/><svg x="7%" y="249" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<line x1="93%" y1="256" x2="93%" y2="216" stroke="#A1A1A6" stroke-width="2"/><svg x="93%" y="210" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg>
+<circle cx="7%" cy="188" r="10" fill="none" stroke="#64D2FF" stroke-width="1.4"/><text x="7%" y="192.5" text-anchor="middle" fill="#64D2FF" font-size="12.5" font-weight="700">2</text>
+<circle cx="93%" cy="278" r="10" fill="none" stroke="#64D2FF" stroke-width="1.4"/><text x="93%" y="282.5" text-anchor="middle" fill="#64D2FF" font-size="12.5" font-weight="700">5</text>
+<line x1="7%" y1="300" x2="7%" y2="340" stroke="#A1A1A6" stroke-width="2"/><svg x="7%" y="339" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+<line x1="93%" y1="346" x2="93%" y2="306" stroke="#A1A1A6" stroke-width="2"/><svg x="93%" y="300" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg>
+<circle cx="7%" cy="278" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="7%" y="282.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">3</text>
+<circle cx="93%" cy="188" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="93%" y="192.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">6</text>
+<text x="13%" y="237" fill="#64D2FF" font-size="13" font-weight="700">ip_forward off: stops at 2</text>
+<text x="87%" y="327" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">no route to A: stops at 5</text>
+</svg>
+</Figure>
+
+A saw the same screen both times, but the packets stopped in different places. With `ip_forward` off, R1 didn't pass the request on. With the route deleted, R2 had nowhere to send the reply. One round trip takes six routing decisions, and each follows the longest matching prefix in the table at that hop.
+
+To narrow it down, capture at the destination and see whether the request arrived. If it did, run `ip route get <sender address>` on the destination and on each router the reply crosses. If it didn't, check the route to the destination and `ip_forward` on the routers the request crosses. With `rp_filter` on, they also need a route back to the sender.
+
+## References
+
+- [ip-route(8)](https://man7.org/linux/man-pages/man8/ip-route.8.html)
+- [IP Sysctl, Linux kernel docs](https://docs.kernel.org/networking/ip-sysctl.html)
+- [route.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/route.c)
+- [ip_forward.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_forward.c)
+- [RFC 1812: Requirements for IP Version 4 Routers](https://www.rfc-editor.org/rfc/rfc1812)
+- [RFC 4632: Classless Inter-domain Routing](https://www.rfc-editor.org/rfc/rfc4632)
+- [RFC 3704: Ingress Filtering for Multihomed Networks](https://www.rfc-editor.org/rfc/rfc3704)
+- [Calico: IP pools and blockSize](https://docs.tigera.io/calico/latest/reference/resources/ippool)
