@@ -1,0 +1,560 @@
+---
+title: "Kubernetes Pod networking — why does the outside see the node IP?"
+description: "I sent the same request from one Pod to three places. Pods on the same node and on another node saw the sender's Pod IP, but a server outside the cluster saw the node's IP."
+pubDate: 2026-12-24T20:00:00+09:00
+category: "Infra"
+subcategory: "Kubernetes"
+tags: ["Kubernetes", "CNI", "flannel", "Calico", "SNAT"]
+---
+
+<Lead>
+I sent the same request from one Pod to three places. Pods on the same node and on another node saw the sender's Pod IP, but a server outside the cluster saw the node's IP. Who changed the address?
+</Lead>
+
+<Lab title="Same sender, but the outside saw 172.18.0.4">
+<Shot src="/img/48/seen.webp" w={1720} h={603} phone={{ src: '/img/48/seen-phone.webp', w: 1170, h: 972 }} name="seen" alt="Pods a and b are on jd-k-worker, c is on jd-k-worker2. b and c report that the request from a came from 10.42.1.3, and the outside server reports 172.18.0.4" />
+</Lab>
+
+`ask` sends a request with `curl` from a Pod and prints the source address the server saw. 172.18.0.4 is the IP of `jd-k-worker`, the node that runs Pod `a`. I'll call it node 1 and `jd-k-worker2` node 2. Node 1 made the change, and following the three requests shows when and why.
+
+<Quiz id="pre" pre variants={[{"q":"When a Pod calls a server outside the cluster, the node rewrites the source to the node IP. Remove every such rule and where does the call get stuck? The server shares a network with the nodes and knows nothing about the Pod range.","a":"The server’s reply can’t get back","no":["The request can’t leave the node","Nowhere, it keeps working"],"why":"A node forwards by destination whatever the source is, so the request arrives. The server has no route to the Pod IP, so its reply goes elsewhere.","at":"it had no idea that this address lives on node 1"}]} />
+
+## Three paths split at the route table
+
+<Figure cover caption="All three reach the route table on node 1 the same way, and only the outside server sees a different source">
+<svg width="640" height="500" style="height:500px" role="img" aria-label="Requests from Pod a reach the route table on node 1 and split three ways: a cali device to b, flannel.1 to c on node 2, and eth0 to the outside. b and c see 10.42.1.3, the outside sees 172.18.0.4" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Three requests split at node 1’s routes</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Pod a sent one each to b, c, and outside</text>
+<rect x="0%" y="56" width="100%" height="218" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">Node 1</text>
+<text x="97%" y="78" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+<rect x="2%" y="90" width="27.5%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="15.75%" y="109" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">b</text><text x="15.75%" y="127" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.2</text>
+<rect x="32%" y="90" width="28%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="46.0%" y="109" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">a</text><text x="46.0%" y="127" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+<text x="64%" y="118" fill="#A1A1A6" font-size="13">a sends</text>
+<line x1="46%" y1="139" x2="46%" y2="170" stroke="#F5F5F7" stroke-width="2"/><svg x="46%" y="169" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg>
+<rect x="1.5%" y="178" width="97.0%" height="84" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+  <line x1="46%" y1="178" x2="46%" y2="190" stroke="#A1A1A6" stroke-width="1.4"/>
+  <line x1="16%" y1="190" x2="80.5%" y2="190" stroke="#A1A1A6" stroke-width="1.4"/>
+  <line x1="16%" y1="190" x2="16%" y2="203" stroke="#A1A1A6" stroke-width="1.4"/>
+<text x="16%" y="221" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.2</text>
+<text x="16%" y="246" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali…</text>
+  <line x1="46%" y1="190" x2="46%" y2="203" stroke="#A1A1A6" stroke-width="1.4"/>
+<text x="46%" y="221" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0/24</text>
+<text x="46%" y="246" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">flannel.1</text>
+  <line x1="80.5%" y1="190" x2="80.5%" y2="203" stroke="#A1A1A6" stroke-width="1.4"/>
+<text x="80.5%" y="221" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.0/16</text>
+<text x="80.5%" y="246" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+<text x="97%" y="168" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">Node 1 routes</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="16%" y1="176" x2="16%" y2="145" stroke="#F5F5F7" stroke-width="2"/><svg x="16%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#F5F5F7"/></svg></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="46%" y1="264" x2="46%" y2="312" stroke="#F5F5F7" stroke-width="2"/><svg x="46%" y="311" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg></g>
+  <g class="fx-in" style="--d:1.10s"><line x1="80.5%" y1="264" x2="80.5%" y2="342" stroke="#30D158" stroke-width="2"/><svg x="80.5%" y="341" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<rect x="30%" y="320" width="32%" height="86" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="46%" y="340" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Node 2</text>
+<rect x="32%" y="350" width="28%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="46.0%" y="369" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="46.0%" y="387" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+<rect x="66.5%" y="350" width="28.0%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="80.5%" y="369" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="80.5%" y="387" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+  <line x1="0%" y1="424" x2="100%" y2="424" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="446" fill="#A1A1A6" font-size="13.5">Source address each receiver saw</text>
+<text x="16%" y="470" text-anchor="middle" fill="#A1A1A6" font-size="13">b</text>
+<text x="16%" y="490" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+<text x="46%" y="470" text-anchor="middle" fill="#A1A1A6" font-size="13">c</text>
+<text x="46%" y="490" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+<text x="80.5%" y="470" text-anchor="middle" fill="#A1A1A6" font-size="13">Outside</text>
+<text x="80.5%" y="490" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+</svg>
+</Figure>
+
+Wherever it is headed, a packet from a Pod crosses its [veth](/en/41) into the node. From there, the [route table](/en/45) decides.
+
+<Lab title="b, c, and the outside match different entries">
+<Shot src="/img/48/routes.webp" w={1720} h={370} phone={{ src: '/img/48/routes-phone.webp', w: 1170, h: 822 }} name="routes" alt="Route table on node 1. 10.42.1.2 goes to a cali device, 10.42.2.0/24 to flannel.1, and 172.18.0.0/16 to eth0" />
+</Lab>
+
+The packet for `b` matches a `/32` entry (one address) and goes to that Pod's `cali` device. The one for `c` goes to `flannel.1`, gets wrapped in [VXLAN](/en/47), and reaches node 2. The outside server is on the nodes' own network, so `172.18.0.0/16` sends its packet out of `eth0` unwrapped. An internet address would match `default`, also through `eth0`.
+
+The [CNI plugin](/en/46) added the `/32` entries when it set up the Pods. To check the paths, I captured traffic on every node and lined up each connection's first packet by time.
+
+<Lab title="Another node, same inner source">
+<Shot src="/img/48/trace.webp" w={1720} h={606} phone={{ src: '/img/48/trace-phone.webp', w: 1170, h: 1332 }} name="trace" alt="From a to b the packet crosses only two cali devices. From a to c it crosses cali, flannel.1, and eth0 on worker, then eth0, flannel.1, and cali on worker2, with the inner source still 10.42.1.3" />
+</Lab>
+
+The 172.18.0.4 on `eth0` is the outer source that VXLAN added. Node 2 strips that wrapper and the original packet comes out unchanged, so `c` sees the address of `a`.
+
+Kubernetes requires that Pods reach each other without NAT, meaning no address is rewritten on the way, and leaves building those paths to the network plugin.
+
+<Quiz id="paths" variants={[{"q":"In Figure 1, a packet from a to c leaves eth0 on node 1 wrapped in VXLAN. What are the inner and outer source addresses?","a":"Pod IP inside, node IP outside","no":["Node IP inside, Pod IP outside","Node IP both inside and outside"],"why":"VXLAN leaves the original packet alone and adds node addresses around it. Once the receiving node unwraps it, the Pod IP is still there.","at":"Node 2 strips that wrapper"},{"q":"A Pod on node 1 sends a request to 10.42.9.7, a Pod on another node. Node 1 has a default route but no entry for 10.42.9.0/24. Which device does its route table send the packet out of?","a":"The eth0 device","no":["The flannel.1 device","A cali device"],"why":"With no matching entry, the default route applies. flannel.1 is used only when an entry names that node’s range.","at":"An internet address would match"}]} />
+
+## flanneld writes the entries for other nodes
+
+<Figure caption="flanneld on node 1 reads the Node object of node 2 and writes three entries">
+<svg width="640" height="430" style="height:430px" role="img" aria-label="flanneld on node 1 reads podCIDR, VtepMAC, and public-ip from the Node object of node 2 and writes one entry each into the route, neighbor, and FDB tables of node 1" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">flanneld copies Node values into tables</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Three entries for node 2, lookup key on top</text>
+<rect x="0%" y="56" width="100%" height="92" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">Node object of node 2 (API server)</text>
+<text x="17%" y="106" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">podCIDR</text>
+<text x="17%" y="130" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0/24</text>
+<text x="50%" y="106" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">VtepMAC</text>
+<text x="50%" y="130" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:…:0b</text>
+<text x="83%" y="106" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">public-ip</text>
+<text x="83%" y="130" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.3</text>
+<rect x="0%" y="196" width="100%" height="44" rx="10" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="50%" y="223" text-anchor="middle" fill="#30D158" font-size="14.5" font-weight="700">flanneld on node 1</text>
+<rect x="0%" y="288" width="100%" height="138" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="310" fill="#F5F5F7" font-size="13.5" font-weight="700">Kernel on node 1</text>
+<line x1="17%" y1="150" x2="17%" y2="188" stroke="#A1A1A6" stroke-width="2"/><svg x="17%" y="187" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+  <g class="fx-in" style="--d:0.30s"><line x1="17%" y1="242" x2="17%" y2="280" stroke="#30D158" stroke-width="2"/><svg x="17%" y="279" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="17%" y="340" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Route</text>
+<text x="17%" y="366" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0/24</text>
+  <line x1="4%" y1="379" x2="30%" y2="379" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="17%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">flannel.1</text>
+<line x1="50%" y1="150" x2="50%" y2="188" stroke="#A1A1A6" stroke-width="2"/><svg x="50%" y="187" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+  <g class="fx-in" style="--d:0.70s"><line x1="50%" y1="242" x2="50%" y2="280" stroke="#30D158" stroke-width="2"/><svg x="50%" y="279" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="50%" y="340" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Neighbor</text>
+<text x="50%" y="366" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0</text>
+  <line x1="37%" y1="379" x2="63%" y2="379" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="50%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:…:0b</text>
+<line x1="83%" y1="150" x2="83%" y2="188" stroke="#A1A1A6" stroke-width="2"/><svg x="83%" y="187" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+  <g class="fx-in" style="--d:1.10s"><line x1="83%" y1="242" x2="83%" y2="280" stroke="#30D158" stroke-width="2"/><svg x="83%" y="279" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="83%" y="340" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">FDB</text>
+<text x="83%" y="366" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:…:0b</text>
+  <line x1="70%" y1="379" x2="96%" y2="379" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="83%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.3</text>
+</svg>
+</Figure>
+
+The network plugin here is Canal. Calico handles the Pod devices and the `/32` entries, and flannel handles the paths between nodes through `flanneld`, a program it runs on every node.
+
+When `flanneld` starts on node 2, it records its own node IP and the MAC of `flannel.1` as annotations (notes attached to the Node object). `flanneld` on the other nodes watches Node objects through the API server and picks them up.
+
+<Lab title="The Node values appear in three entries on node 1">
+<Shot src="/img/48/rows.webp" w={1720} h={603} phone={{ src: '/img/48/rows-phone.webp', w: 1170, h: 1332 }} name="rows" alt="jd-k-worker2 has podCIDR 10.42.2.0/24, VtepMAC ee:2f:c8:ec:95:0b, and public-ip 172.18.0.3. The route, neighbor, and FDB tables on node 1 each hold one entry with the same values" />
+</Lab>
+
+`podCIDR` is the Pod range assigned to node 2. The route sends that range to `flannel.1`, the neighbor entry gives the MAC of `flannel.1` on node 2, and the FDB entry gives the IP of the node with that MAC. The [VXLAN post](/en/47) shows how the kernel looks them up.
+
+### A new node is Ready before it is reachable
+
+<Figure caption="Node 3 was Ready at 11 seconds, and the entries on node 1 appeared at 25">
+<svg width="640" height="350" style="height:350px" role="img" aria-label="After the Node object of node 3 appears, Ready turns on first. The flannel address info and the entries on node 1 appear together later" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Ready comes first, the route comes later</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Second 0 is when the Node object appears</text>
+<text x="0%" y="87" fill="#F5F5F7" font-size="13.5">Node object</text>
+<rect x="34%" y="66" width="66%" height="32" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.20s"><rect x="34.0%" y="66" width="66.0%" height="32" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="36.0%" y="87" fill="#F5F5F7" font-size="13">has podCIDR</text></g>
+<text x="0%" y="143" fill="#F5F5F7" font-size="13.5">Ready</text>
+<rect x="34%" y="122" width="66%" height="32" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.60s"><rect x="52.315%" y="122" width="47.685%" height="32" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="54.315%" y="143" fill="#F5F5F7" font-size="13">on</text></g>
+<text x="0%" y="199" fill="#F5F5F7" font-size="13.5">Node 3 address</text>
+<rect x="34%" y="178" width="66%" height="32" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:1.00s"><rect x="74.755%" y="178" width="25.245000000000005%" height="32" rx="5" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="76.755%" y="199" fill="#F5F5F7" font-size="13">set</text></g>
+<text x="0%" y="255" fill="#F5F5F7" font-size="13.5">Node 1 entries</text>
+<rect x="34%" y="234" width="66%" height="32" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:1.40s"><rect x="74.755%" y="234" width="25.245000000000005%" height="32" rx="5" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="76.755%" y="255" fill="#F5F5F7" font-size="13">added</text></g>
+  <line x1="52.315%" y1="122" x2="52.315%" y2="304" stroke="#FFB340" stroke-width="1.4"/>
+  <line x1="74.755%" y1="178" x2="74.755%" y2="304" stroke="#FFB340" stroke-width="1.4"/>
+  <line x1="52.315%" y1="298" x2="74.755%" y2="298" stroke="#FFB340" stroke-width="1.4"/>
+<text x="63.535%" y="318" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">14 s with no route</text>
+<text x="34.0%" y="342" text-anchor="start" fill="#86868B" font-size="13">0 s</text>
+<text x="67.0%" y="342" text-anchor="middle" fill="#86868B" font-size="13">20 s</text>
+<text x="100.0%" y="342" text-anchor="end" fill="#86868B" font-size="13">40 s</text>
+</svg>
+</Figure>
+
+I joined node 3 while watching the Node object and the tables on node 1. `flannel-ip` is the node IP from the annotations. Node 3's Pod range changes on each join, so it differs between screens.
+
+<Lab title="The annotation and three entries, almost at once">
+<Shot src="/img/48/join.webp" w={1720} h={370} phone={{ src: '/img/48/join-phone.webp', w: 1170, h: 822 }} name="join" alt="Ready=True at 19:36:12 while flannel-ip is none. flannel-ip appears at 19:36:25.603, and the neighbor, route, and FDB entries by 19:36:25.604" />
+</Lab>
+
+A node turns `Ready` once the [CNI config file](/en/46) is in place, and Canal writes that file before it starts `flanneld`. Until `flanneld` runs, other nodes have no route to it. That gap was 14 to 18 seconds in four joins, mostly spent pulling images, and 2.5 seconds on a node that already had them.
+
+### Entries are removed when the Node object is deleted
+
+<Figure caption="The bar for the entries ends with the Node object, whether or not the node is running">
+<svg width="640" height="418" style="height:418px" role="img" aria-label="Stopping node 3 leaves the entries on node 1 until the Node object is deleted. Deleting only the object removes the entries even while node 3 runs" data-shape="bar end = when it was removed" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Entries go when the Node object goes</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Node 3 stopped, or left on (② order only)</text>
+<text x="0%" y="76" fill="#F5F5F7" font-size="13.5" font-weight="700">① Stop node 3, delete the object 59 s later</text>
+<text x="0%" y="108" fill="#F5F5F7" font-size="13.5">Node 3</text>
+<rect x="34%" y="90" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="36%" y="108" fill="#86868B" font-size="13">stopped</text>
+<text x="0%" y="150" fill="#F5F5F7" font-size="13.5">Node object</text>
+<rect x="34%" y="132" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.40s"><rect x="34%" y="132" width="55.91142857142856%" height="26" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/></g>
+<text x="0%" y="192" fill="#F5F5F7" font-size="13.5">Node 1 entries</text>
+<rect x="34%" y="174" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.60s"><rect x="34%" y="174" width="55.91142857142856%" height="26" rx="4" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/></g>
+  <line x1="89.91142857142856%" y1="124" x2="89.91142857142856%" y2="208" stroke="#FFB340" stroke-width="1.4"/>
+<text x="89.91142857142856%" y="224" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">kubectl delete node</text>
+<text x="0%" y="260" fill="#F5F5F7" font-size="13.5" font-weight="700">② Delete the object, node 3 still runs</text>
+<text x="0%" y="292" fill="#F5F5F7" font-size="13.5">Node 3</text>
+<rect x="34%" y="274" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.80s"><rect x="34%" y="274" width="66.0%" height="26" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/></g>
+<text x="0%" y="334" fill="#F5F5F7" font-size="13.5">Node object</text>
+<rect x="34%" y="316" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:1.00s"><rect x="34%" y="316" width="11.314285714285717%" height="26" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/></g>
+<text x="0%" y="376" fill="#F5F5F7" font-size="13.5">Node 1 entries</text>
+<rect x="34%" y="358" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:1.20s"><rect x="34%" y="358" width="11.314285714285717%" height="26" rx="4" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/></g>
+  <line x1="45.31428571428572%" y1="308" x2="45.31428571428572%" y2="392" stroke="#FFB340" stroke-width="1.4"/>
+<text x="45.31428571428572%" y="408" text-anchor="start" fill="#FFB340" font-size="13" font-weight="700">kubectl delete node</text>
+</svg>
+</Figure>
+
+Do the entries disappear when a node goes down? I stopped node 3 and waited.
+
+<Lab title="NotReady with the entry still there, gone after the delete">
+<Shot src="/img/48/leave.webp" w={1720} h={474} phone={{ src: '/img/48/leave-phone.webp', w: 1170, h: 852 }} name="leave" alt="jd-k-worker3 is NotReady and the 10.42.4.0/24 route is present. After kubectl delete node the route is no longer listed" />
+</Lab>
+
+The node became `NotReady` after about 45 seconds, but the entries stayed. In a separate run, they were still there after more than five minutes. When I ran `kubectl delete node`, all three were gone within 0.1 seconds. Deleting only the object while node 3 kept running also removed them and cut off the healthy Pods there. `flanneld` checks only whether the Node object exists, not whether the node is alive.
+
+<Quiz id="rows" variants={[{"q":"A node broke, powered off, and has been NotReady for minutes. Nobody deleted its Node object. What happens to its Pod range in the route tables of the other nodes?","a":"It stays in place","no":["It goes at NotReady","It goes after 5 minutes"],"why":"flanneld removes entries only when it hears that the Node object is gone. While the object exists, nodes keep sending to the dead node.","at":"whether the Node object exists"},{"q":"In a cluster that uses flannel, a new node just became Ready, and other nodes have no entry for it yet. What are they waiting for?","a":"flanneld on the new node to record the node address","no":["The scheduler to place a Pod on the new node","The new node’s kubelet to choose a podCIDR"],"why":"Other nodes need the MAC and IP in the annotations to build the entries. The podCIDR was there before Ready.","at":"own node IP and"}]} />
+
+## What breaks when flanneld stops?
+
+<Figure caption="The entry for node 2 remains, so c is reachable. Node 3 is cut off in both directions">
+<svg width="640" height="436" style="height:436px" role="img" aria-label="With flanneld frozen on node 1, a still reaches c on node 2. A request to d on node 3 leaves by the default route, and node 1 drops requests from d" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Old routes stay, new ones never come</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Only flanneld on node 1 froze as node 3 joined</text>
+<rect x="0%" y="56" width="100%" height="136" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">Node 1</text>
+<text x="97%" y="78" text-anchor="end" fill="#FFB340" font-size="13.5" font-weight="700">flanneld frozen</text>
+<rect x="3%" y="112" width="29%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="17.5%" y="131" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">a</text><text x="17.5%" y="149" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+<rect x="38%" y="92" width="59%" height="88" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="41%" y="113" fill="#A1A1A6" font-size="13">Node 1 routes</text>
+<text x="41%" y="138" fill="#F5F5F7" font-size="13">Node 2  10.42.2.0/24</text>
+<text x="41%" y="163" fill="#FF8A80" font-size="13" font-weight="700">Node 3  no entry</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="17%" y1="194" x2="17%" y2="340" stroke="#30D158" stroke-width="2.4"/><svg x="17%" y="339" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="19.5%" y="306" fill="#A1A1A6" font-size="13">a → c</text><text x="19.5%" y="325" fill="#30D158" font-size="13.5" font-weight="700">works</text></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="50%" y1="194" x2="50%" y2="220" stroke="#A1A1A6" stroke-width="2"/><svg x="50%" y="219" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="50%" y="246" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text><text x="52.5%" y="214" fill="#A1A1A6" font-size="13">a → d</text><text x="50%" y="267" text-anchor="middle" fill="#FF8A80" font-size="13">leaks to default route</text></g>
+  <g class="fx-in" style="--d:1.30s"><line x1="88%" y1="346" x2="88%" y2="230" stroke="#A1A1A6" stroke-width="2"/><svg x="88%" y="224" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg><text x="88%" y="214" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text><text x="85.5%" y="312" text-anchor="end" fill="#A1A1A6" font-size="13">d → a</text><text x="85.5%" y="331" text-anchor="end" fill="#FF8A80" font-size="13">node 1 drops it</text></g>
+<rect x="0%" y="348" width="44%" height="82" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="368" fill="#F5F5F7" font-size="13.5" font-weight="700">Node 2</text>
+<rect x="6%" y="376" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="22.0%" y="395" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="22.0%" y="413" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+<rect x="56%" y="348" width="44%" height="82" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="59%" y="368" fill="#F5F5F7" font-size="13.5" font-weight="700">Node 3</text>
+<rect x="62%" y="376" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="78.0%" y="395" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">d</text><text x="78.0%" y="413" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.6.2</text>
+</svg>
+</Figure>
+
+`flanneld` only writes the entries, and the kernel carries the packets. I froze `flanneld` on node 1 with `SIGSTOP` and opened 250 connections from `a` to `c`, and all got replies.
+
+With it still frozen, I joined node 3 and started Pod `d` there.
+
+<Lab title="Node 2 has the new entry, frozen node 1 does not">
+<Shot src="/img/48/frozen.webp" w={1720} h={965} phone={{ src: '/img/48/frozen-phone.webp', w: 1170, h: 1782 }} name="frozen" alt="flanneld on node 1 is in state Tsl. The packet from a to d skips flannel.1, leaves through eth0, and gets no reply. worker2 has the 10.42.6.0/24 route. worker lacks it until kill -CONT, after which the request works" />
+</Lab>
+
+No entry matched the packet from `a`, so it skipped `flannel.1` and left through `eth0` on the default route with its Pod IP unchanged. With no reply, it was sent again.
+
+A packet from `d` to `a` was dropped at `flannel.1` on node 1. With no entry for `d`, the route back points to `eth0`, and this node drops packets arriving on any other device (`rp_filter=1`).
+
+<Figure caption="a → c works throughout, and only d on node 3 is unreachable once it joins">
+<svg width="640" height="318" style="height:318px" role="img" aria-label="Requests from a to c keep working after flanneld on node 1 freezes. Only requests from a to d fail, from the moment node 3 joins until flanneld resumes" data-shape="bar position = how long the state lasted" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Trouble shows when nodes change</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Order of events, not to scale</text>
+<text x="0%" y="120" fill="#F5F5F7" font-size="13.5">flanneld</text>
+<rect x="26%" y="96" width="74%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.20s"><rect x="26%" y="96" width="18%" height="38" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="35.0%" y="120" text-anchor="middle" fill="#F5F5F7" font-size="13">runs</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="44%" y="96" width="41%" height="38" rx="5" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="54.5%" y="120" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">frozen</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="85%" y="96" width="15%" height="38" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="92.5%" y="120" text-anchor="middle" fill="#F5F5F7" font-size="13">runs</text></g>
+<text x="0%" y="192" fill="#F5F5F7" font-size="13.5">a → c</text>
+<rect x="26%" y="168" width="74%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.60s"><rect x="26%" y="168" width="74%" height="38" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="54.5%" y="192" text-anchor="middle" fill="#F5F5F7" font-size="13">works</text></g>
+<text x="0%" y="264" fill="#F5F5F7" font-size="13.5">a → d</text>
+<rect x="26%" y="240" width="74%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:1.00s"><rect x="65%" y="240" width="20%" height="38" rx="5" fill="rgba(255,69,58,.16)" stroke="#FF8A80" stroke-width="1"/><text x="75.0%" y="264" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">fails</text></g>
+  <g class="fx-in" style="--d:1.00s"><rect x="85%" y="240" width="15%" height="38" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="92.5%" y="264" text-anchor="middle" fill="#F5F5F7" font-size="13">works</text></g>
+<text x="44%" y="78" text-anchor="middle" fill="#A1A1A6" font-size="13">freeze</text>
+  <line x1="44%" y1="84" x2="44%" y2="284" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="65%" y="78" text-anchor="middle" fill="#A1A1A6" font-size="13">node 3 joins</text>
+  <line x1="65%" y1="84" x2="65%" y2="284" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="88%" y="78" text-anchor="middle" fill="#A1A1A6" font-size="13">resume</text>
+  <line x1="85%" y1="84" x2="85%" y2="284" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="26%" y="310" fill="#86868B" font-size="13">time</text>
+<line x1="37%" y1="306" x2="100%" y2="306" stroke="#86868B" stroke-width="1.4"/><svg x="100%" y="306" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#86868B"/></svg>
+</svg>
+</Figure>
+
+Once I unfroze it, `flanneld` wrote the missing entries within 0.1 seconds. During a restart, 150 requests from `a` to `c` all got replies. So nothing looks wrong right after `flanneld` stops. Trouble starts when you add or replace a node, and only with the Pods there. Its five-second SNAT check stops too: flannel's line I deleted from `POSTROUTING` came back only after I unfroze it.
+
+<Quiz id="frozen" variants={[{"q":"flanneld on node 1 is stuck, and no node has joined or left. What happens when a Pod on node 1 opens a new connection to a Pod on node 2?","a":"It works as before","no":["The request stops on node 1","Only the reply is lost"],"why":"The kernel carries the packets, and the entries it needs are already in place. flanneld matters when the set of nodes changes.","at":"only writes the entries"},{"q":"In Figure 5, node 3 joined while flanneld on node 1 was frozen. Why did the request from a never reach node 3?","a":"Node 1 has no entry for node 3","no":["Node 3 has no entry for node 1","flannel.1 on node 1 is down"],"why":"Node 3 was healthy and did have an entry for node 1. flannel.1 was up as well, because traffic to node 2 kept working.","at":"No entry matched the packet"}]} />
+
+## The source changes only outside the Pod range
+
+<Figure caption="Inside the green border the source stays. For other destinations off the node, it becomes the node IP">
+<svg width="640" height="460" style="height:460px" role="img" aria-label="If the destination is b or c inside the Pod range 10.42.0.0/16, the source 10.42.1.3 stays. If it is the IP of node 2, the outside, or the internet, the source becomes 172.18.0.4" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The source changes only outside the range</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Where a’s packets go, except node 1 itself</text>
+<rect x="0%" y="56" width="100%" height="104" rx="14" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="80" fill="#A1A1A6" font-size="13.5">Anywhere else off node 1</text>
+<text x="96%" y="80" text-anchor="end" fill="#FFB340" font-size="13.5" font-weight="700">becomes node IP</text>
+<rect x="3%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="18.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Node 2</text><text x="18.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.3</text>
+<rect x="35%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="50.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+<rect x="67%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="82.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Internet</text><text x="82.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.1.1.1</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="50%" y1="230" x2="50%" y2="169" stroke="#FFB340" stroke-width="2"/><svg x="50%" y="163" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#FFB340"/></svg><text x="53%" y="190" fill="#A1A1A6" font-size="13">source (Node 1)</text><text x="53%" y="210" fill="#FFB340" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
+<rect x="34%" y="232" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="251" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">a</text><text x="50.0%" y="269" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="50%" y1="280" x2="50%" y2="341" stroke="#30D158" stroke-width="2"/><svg x="50%" y="340" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="53%" y="306" fill="#A1A1A6" font-size="13">source</text><text x="53%" y="326" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
+<rect x="0%" y="350" width="100%" height="104" rx="14" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="4%" y="374" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.0/16</text>
+<text x="96%" y="374" text-anchor="end" fill="#30D158" font-size="13.5" font-weight="700">stays as is</text>
+<rect x="8%" y="392" width="34%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="25.0%" y="411" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">b</text><text x="25.0%" y="429" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.2</text>
+<rect x="58%" y="392" width="34%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="75.0%" y="411" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="75.0%" y="429" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+</svg>
+</Figure>
+
+On the third path, the address and port had already changed when the packet left `eth0` on node 1.
+
+<Lab title="Pod IP on cali, node IP on eth0">
+<Shot src="/img/48/snat.webp" w={1720} h={284} phone={{ src: '/img/48/snat-phone.webp', w: 1170, h: 582 }} name="snat" alt="A packet from a to the outside. The source is 10.42.1.3 on the cali device of worker, and 172.18.0.4 on eth0 of worker and eth0 of the outside server" />
+</Lab>
+
+SNAT (source network address translation) swaps in the node IP on the way out and undoes it for the reply. When a Pod's packet leaves the node, only the destination matters. The IP of another node is outside the Pod range too, so a request from `a` to the IP of node 2 also carried 172.18.0.4.
+
+### The rule comes from CNI settings
+
+Kubernetes itself doesn't add this rule. iptables on node 1 had rules from flannel (`FLANNEL-POSTRTG`) and Calico (`cali-nat-outgoing`). I opened one connection at a time and checked which rule's counter (packets matched) rose.
+
+<Lab title="RETURN rose for c, MASQUERADE for the outside">
+<Shot src="/img/48/hits.webp" w={1720} h={347} phone={{ src: '/img/48/hits-phone.webp', w: 1170, h: 672 }} name="hits" alt="A request to c adds 1 to the FLANNEL-POSTRTG rule -s 10.42.1.0/24 -d 10.42.0.0/16 RETURN. A request to the outside adds 1 to -s 10.42.0.0/16 ! -d 224.0.0.0/4 MASQUERADE" />
+</Lab>
+
+`RETURN` exits this group of rules, and `MASQUERADE` rewrites the source to the IP of the outgoing device (224.0.0.0/4, which it skips, is multicast). Packets for the Pod range leave at `RETURN` unchanged. Packets for the outside hit flannel's `MASQUERADE` before Calico's rule. With `--ip-masq` off and the flannel rules removed, the Calico counter rose instead, with the same result.
+
+<Figure caption="With only ip-masq-agent and its defaults, the same server would see the Pod IP">
+<svg width="640" height="370" style="height:370px" role="img" aria-label="The flannel and Calico settings keep the Pod IP only on the way to c. The ip-masq-agent default keeps it on the way to the outside server at 172.18.0.5 too. On the way to the internet, all three use the node IP" data-shape="bar length = range left alone" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Each setting keeps a different range</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Source leaving the node, per docs and code</text>
+<rect x="0%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="16.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="16.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+<rect x="34%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="50.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+<rect x="68%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="84.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Internet</text><text x="84.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.1.1.1</text>
+<text x="0%" y="140" fill="#F5F5F7" font-size="13.5" font-weight="700">flannel &#45;&#45;ip-masq</text>
+  <g class="fx-in" style="--d:0.30s"><rect x="0%" y="149" width="32%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="16.0%" y="170" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Pod IP kept</text></g>
+<rect x="34%" y="149" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="50.0%" y="170" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+<rect x="68%" y="149" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="84.0%" y="170" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+<text x="0%" y="228" fill="#F5F5F7" font-size="13.5" font-weight="700">Calico natOutgoing</text>
+  <g class="fx-in" style="--d:0.60s"><rect x="0%" y="237" width="32%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="16.0%" y="258" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Pod IP kept</text></g>
+<rect x="34%" y="237" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="50.0%" y="258" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+<rect x="68%" y="237" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="84.0%" y="258" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+<text x="0%" y="316" fill="#F5F5F7" font-size="13.5" font-weight="700">ip-masq-agent default</text>
+  <g class="fx-in" style="--d:0.90s"><rect x="0%" y="325" width="66%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="33.0%" y="346" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Pod IP kept</text></g>
+<rect x="68%" y="325" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="84.0%" y="346" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+</svg>
+</Figure>
+
+What gets left alone depends on the setting. flannel leaves its own `Network` range alone, and Calico leaves every IPPool (the ranges it hands out to Pods, not load balancer ones). `ip-masq-agent` is a separate program for this rule alone, and by default it skips the private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) and link-local (169.254.0.0/16). The outside server, 172.18.0.5, falls in 172.16.0.0/12.
+
+### Without the rule, the reply gets lost
+
+<Figure caption="Without the rule, the reply goes to the outside server's default gateway and never reaches node 1">
+<svg width="640" height="500" style="height:500px" role="img" aria-label="With the rule, the reply returns to node 1 at 172.18.0.4. Without it, the outside sends the reply for 10.42.1.3 to its default gateway, where it is lost" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Without the rewrite, the reply gets lost</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The request arrives in both cases</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">With the SNAT rule</text>
+<rect x="0%" y="84" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="106" fill="#F5F5F7" font-size="14" font-weight="700">Node 1</text><text x="97%" y="106" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+<rect x="0%" y="182" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="204" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="97%" y="204" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="8%" y1="120" x2="8%" y2="174" stroke="#F5F5F7" stroke-width="2"/><svg x="8%" y="173" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="11%" y="144" fill="#A1A1A6" font-size="13">Request source</text><text x="11%" y="164" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="56%" y1="180" x2="56%" y2="126" stroke="#30D158" stroke-width="2"/><svg x="56%" y="120" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#30D158"/></svg><text x="59%" y="144" fill="#A1A1A6" font-size="13">Reply destination</text><text x="59%" y="164" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
+<text x="0%" y="258" fill="#F5F5F7" font-size="13.5" font-weight="700">Without the SNAT rule</text>
+<rect x="0%" y="268" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="290" fill="#F5F5F7" font-size="14" font-weight="700">Node 1</text><text x="97%" y="290" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+<rect x="0%" y="366" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="388" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="97%" y="388" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+  <g class="fx-in" style="--d:1.20s"><line x1="8%" y1="304" x2="8%" y2="358" stroke="#F5F5F7" stroke-width="2"/><svg x="8%" y="357" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="11%" y="328" fill="#A1A1A6" font-size="13">Request source</text><text x="11%" y="348" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
+  <g class="fx-in" style="--d:1.70s"><line x1="56%" y1="402" x2="56%" y2="452" stroke="#FF8A80" stroke-width="2"/><svg x="56%" y="451" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg><text x="59%" y="424" fill="#A1A1A6" font-size="13">Reply destination</text><text x="59%" y="444" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
+<rect x="0%" y="460" width="100%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="3%" y="482" fill="#F5F5F7" font-size="14" font-weight="700">Outside’s default gateway</text>
+<text x="93%" y="484" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+</svg>
+</Figure>
+
+I turned both settings off, removed the rules left on the nodes, and sent the same request.
+
+<Lab title="The request arrived, and a route back made it work">
+<Shot src="/img/48/norule.webp" w={1720} h={925} phone={{ src: '/img/48/norule-phone.webp', w: 1170, h: 1842 }} name="norule" alt="Zero flannel and Calico SNAT rules on node 1. eth0 of the outside server shows source 10.42.1.3, but there is no reply. Its route sends 10.42.1.3 to 172.18.0.1. After adding a route for 10.42.1.0/24 via 172.18.0.4, the request is answered and shows 10.42.1.3" />
+</Lab>
+
+The request reached the server, and the server replied to 10.42.1.3. But it had no idea that this address lives on node 1, so the reply went to its default gateway, away from the cluster. One route to the Pod range on the server made the request work with no rewriting.
+
+So the rule is needed when the outside doesn't know the Pod range. If your routers do, you can turn it off, and server logs will show Pod IPs. As long as it stays on, the allowlist of an external database needs node IPs, provided there is no other NAT on the way.
+
+After I disabled `--ip-masq` and restarted `flanneld` (v0.24.4), the rules it had already added stayed on the node, so remove those too.
+
+<Quiz id="snat" variants={[{"q":"You put Pod IPs in the allowlist of a database outside the cluster, and it refuses the connection. The nodes do SNAT, and there is no other NAT on the way. What belongs in the list if you leave SNAT on?","a":"IPs of nodes that can run the Pod","no":["The whole Pod range of the cluster","The gateway IP of the database network"],"why":"The database sees the source after it becomes the node IP. To list the Pod range, turn SNAT off and give the database network a route to that range.","at":"As long as it stays on"},{"q":"A Pod on node 1 sends a request to the IP of node 2. Which source does node 2 see? SNAT by flannel is on.","a":"The IP of node 1","no":["The IP of the Pod","The IP of node 2"],"why":"Node 2 is part of the cluster, but its IP is outside the Pod range. For packets leaving the node, the rule only checks whether the destination is inside that range.","at":"is outside the Pod range too"},{"q":"You turned off --ip-masq in flannel v0.24.4 on a Canal cluster, but the outside server still logs the node IP. What do you check on the node?","a":"Old flannel rules and Calico rules","no":["NAT rules for Kubernetes Services","Neighbor and FDB entries on flannel.1"],"why":"Old rules survive the setting, and once those are gone, the Calico rule takes over. Neighbor and FDB entries matter only on the way to a Pod on another node.","at":"the rules it had already added stayed on the node"}]} />
+
+## Find the fault by what still works
+
+<Figure caption="When only cross-node requests fail, start at the green band, eth0 on node 1">
+<svg width="640" height="374" style="height:374px" role="img" aria-label="A normal request reaches c. With no entry, the Pod IP shows up bare on eth0 of node 1 and the request ends there. With the path blocked, VXLAN leaves eth0 of node 1 but never reaches eth0 of node 2. Once node 2 is down and its neighbor entry expires, only ARP requests show up on eth0 of node 1" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The two eth0s tell the causes apart</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Down: node 2’s MAC expired, so ARP asks</text>
+<rect x="0%" y="208" width="100%" height="44" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="2%" y="109" fill="#F5F5F7" font-size="13.5">cali of a</text>
+  <line x1="30%" y1="104" x2="100%" y2="104" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="2%" y="169" fill="#F5F5F7" font-size="13.5">flannel.1</text>
+  <line x1="30%" y1="164" x2="46.5%" y2="164" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+  <line x1="66.5%" y1="164" x2="100%" y2="164" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="2%" y="235" fill="#F5F5F7" font-size="13.5" font-weight="700">Node 1 eth0</text>
+<text x="2%" y="301" fill="#F5F5F7" font-size="13.5">Node 2 eth0</text>
+  <line x1="30%" y1="296" x2="100%" y2="296" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="2%" y="361" fill="#F5F5F7" font-size="13.5">c</text>
+  <line x1="30%" y1="356" x2="100%" y2="356" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="37%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Normal</text>
+<text x="56.5%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">No entry</text>
+<text x="77%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Blocked</text>
+<text x="94%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">Down</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="37%" y1="90" x2="37%" y2="212" stroke="#30D158" stroke-width="2.4"/><svg x="37%" y="211" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="37%" y="235" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700">VXLAN</text><line x1="37%" y1="244" x2="37%" y2="350" stroke="#30D158" stroke-width="2.4"/><svg x="37%" y="349" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="56.5%" y1="90" x2="56.5%" y2="140" stroke="#F5F5F7" stroke-width="2.4"/><svg x="56.5%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="56.5%" y="169" text-anchor="middle" fill="#FF8A80" font-size="13">skipped</text><line x1="56.5%" y1="180" x2="56.5%" y2="212" stroke="#F5F5F7" stroke-width="2.4"/><svg x="56.5%" y="211" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="56.5%" y="235" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">Pod IP</text><text x="56.5%" y="278" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:1.20s"><line x1="77%" y1="90" x2="77%" y2="212" stroke="#F5F5F7" stroke-width="2.4"/><svg x="77%" y="211" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="77%" y="235" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">VXLAN</text><text x="77%" y="278" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:1.70s"><line x1="94%" y1="90" x2="94%" y2="170" stroke="#F5F5F7" stroke-width="2.4"/><svg x="94%" y="169" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="94%" y="200" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text><text x="94%" y="235" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">ARP</text></g>
+</svg>
+</Figure>
+
+With flannel VXLAN, first sort out which of the three paths work. If Pods on one node can talk, their devices and `/32` entries are fine.
+
+If only requests to other nodes fail, capture on `eth0` of the sending node. A bare Pod IP there means the entry for that node is missing, so look at `flanneld`. If VXLAN goes out, check `eth0` of the receiving node too. If it never arrives, something between the nodes blocks it or that node has just gone down. A while later, the kernel forgets the MAC for that node's IP, and only ARP requests go out. If VXLAN arrives and the request still fails, the receiving node may lack an entry for the way back, as with `d` earlier. With only UDP 8472 (VXLAN) blocked just before node 2, all three entries looked healthy and only cross-node requests failed. An entry in the table doesn't prove that the path is open.
+
+If only outbound requests fail, look in the same place. A Pod IP means the SNAT rule is missing. With a node IP and no reply, check firewalls and allowlists outside the cluster.
+
+| Symptom | Sender's `eth0` | Where to look |
+| --- | --- | --- |
+| Cross-node fails | bare Pod IP | `flanneld`, Node object |
+| Cross-node fails | VXLAN, absent on receiver | UDP 8472 between nodes, node state |
+| Cross-node fails | ARP requests only | whether the receiver is down |
+| Cross-node fails | VXLAN, present on receiver | firewall, entries, `flanneld` on receiver |
+| Outbound fails | bare Pod IP | SNAT settings |
+| Outbound fails | node IP | outside the cluster |
+
+If small requests work but large responses stall, check the [MTU](/en/47).
+
+## Commands used in the lab
+
+Run these as root on Linux with Docker, kind, kubectl, jq, and tcpdump. Keep all the files in one folder. Pod and node IPs change with every cluster, so use the values `up.sh` prints at the end.
+
+```bash title="up.sh: cluster and outside server"
+set -e
+kind create cluster --name jd-k --config - <<'Y'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking: { disableDefaultCNI: true, podSubnet: 10.42.0.0/16, serviceSubnet: 10.43.0.0/16 }
+nodes: [{ role: control-plane }, { role: worker }, { role: worker }]
+Y
+curl -fsSL https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/canal.yaml |
+  sed 's#"10.244.0.0/16"#"10.42.0.0/16"#' | kubectl apply -f - > /dev/null
+kubectl -n kube-system rollout status ds/canal --timeout=400s
+IMG=registry.k8s.io/e2e-test-images/agnhost:2.53
+for p in a:jd-k-worker b:jd-k-worker c:jd-k-worker2; do
+  kubectl run "${p%:*}" --image=$IMG --overrides="{\"spec\":{\"nodeName\":\"${p#*:}\"}}" -- netexec --http-port=8080
+done
+docker run -d --name jd-out --network kind $IMG netexec --http-port=8080
+kubectl wait --for=condition=Ready pod a b c --timeout=180s
+kubectl get pod -o wide
+docker inspect -f '{{.NetworkSettings.Networks.kind.IPAddress}}' jd-out
+```
+
+```bash title="lab.env: load it with . ./lab.env"
+# on <node> <command>: run a command from this machine inside the node's network namespace
+on() { local n=$1; shift; nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$n")" -n "$@"; }
+# ask <pod> <IP>: send a request from the Pod and print the source the receiver saw
+ask() { kubectl exec "$1" -- curl -s -m 2 -w '\n' "http://$2:8080/clientip"; }
+```
+
+```bash title="trace.sh: bash trace.sh a 10.42.2.2"
+#!/bin/bash
+# trace.sh <pod> <IP>: list the devices the first packet of a new connection crossed, in time order
+. ./lab.env
+src=$(kubectl get pod "$1" -o jsonpath='{.status.podIP}') dst=$2 tmp=$(mktemp -d)
+see() { # <node> <device> <label>
+  on "$1" timeout 3 tcpdump -ttlnnq --immediate-mode -T vxlan -i "$2" \
+    "(tcp[13] = 2 and dst port 8080) or (udp dst port 8472 and udp[63] = 2 and udp[52:2] = 8080)" 2> /dev/null |
+    awk -v who="$3" -v s="$src." -v d="$dst." '
+      /VXLAN/ { t = $1; sub(/\.[0-9]+$/, "", $3); sub(/\.8472.*/, "", $5); out = $3 " > " $5 " (VXLAN)"; next }
+      out     { if (index($2, s) && index($4, d)) printf "%s %-18s %s\n", t, who, out; out = ""; next }
+      index($5, d) { sub(/:$/, "", $5); printf "%s %-18s %s > %s\n", $1, who, $3, $5 }' > "$tmp/$1-$2" &
+}
+for n in $(kubectl get nodes -o name | cut -d/ -f2); do
+  [ "$(docker inspect -f '{{.State.Running}}' "$n")" = true ] || continue
+  for d in $(on "$n" ip -o link | grep -oE '(cali[0-9a-f]+|flannel\.1|eth0)@?' | tr -d @ | sort -u); do
+    see "$n" "$d" "${n#jd-k-} $(sed -E 's/^(cali).*/\1/' <<< "$d")"
+  done
+done
+see jd-out eth0 'outside eth0'
+sleep 1; ask "$1" "$dst" > "$tmp/ans"; wait
+sort -n "$tmp"/*-* | cut -d' ' -f2-; echo "seen as: $(cat "$tmp/ans")"; rm -r "$tmp"
+```
+
+```bash title="hits.sh: bash hits.sh jd-k-worker a 172.18.0.5"
+#!/bin/bash
+# hits.sh <node> <pod> <IP>: open one new connection and print the SNAT rules whose counters rose
+. ./lab.env
+rules() { docker exec "$1" iptables-save -c -t nat 2> /dev/null | grep -E '\] -A (FLANNEL-POSTRTG|cali-nat-outgoing)' | sed -E 's/ -m comment --comment "[^"]*"//g; s/^\[([0-9]+):[0-9]+\] -A /\1 /'; }
+b=$(rules "$1"); ask "$2" "$3" > /dev/null; a=$(rules "$1")
+paste -d' ' <(cut -d' ' -f1 <<< "$b") - <<< "$a" |
+  awk '{ n = $2 - $1; $1 = $2 = ""; if (n) print "+" n $0; else z++ } END { print "+0  (" z " other rules)" }'
+```
+
+```bash title="add-node.sh: bash add-node.sh jd-k-worker3"
+#!/bin/bash
+# Join one more worker to the kind cluster: add-node.sh jd-k-worker3
+set -e
+# With four nodes, 128 inotify instances are not enough. The old value goes into inotify.old
+[ -f inotify.old ] || sysctl -n fs.inotify.max_user_instances > inotify.old
+[ "$(cat inotify.old)" -ge 512 ] || sysctl -qw fs.inotify.max_user_instances=512
+n=$1 img=$(docker inspect -f '{{.Config.Image}}' jd-k-worker)
+docker run -d --name "$n" --hostname "$n" --privileged --network kind \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --tmpfs /tmp --tmpfs /run --volume /var --volume /lib/modules:/lib/modules:ro \
+  --cgroupns=private -e KIND_EXPERIMENTAL_CONTAINERD_SNAPSHOTTER \
+  --label io.x-k8s.kind.cluster=jd-k --label io.x-k8s.kind.role=worker "$img" > /dev/null
+until docker exec "$n" test -S /run/containerd/containerd.sock; do sleep 1; done
+join=$(docker exec jd-k-control-plane kubeadm token create --print-join-command)
+docker exec "$n" $join --skip-phases=preflight > /dev/null
+```
+
+```bash title="nosnat.sh: turn SNAT off"
+kubectl -n kube-system patch cm canal-config --type=merge -p '{"data":{"masquerade":"false"}}'
+kubectl -n kube-system get ds canal -o yaml | sed 's/- --ip-masq$/- --ip-masq=false/' | kubectl apply -f -
+kubectl -n kube-system rollout status ds/canal --timeout=180s
+kubectl patch ippools.crd.projectcalico.org default-ipv4-ippool --type=merge -p '{"spec":{"natOutgoing":false}}'
+# flannel v0.24.4 leaves the rules it added
+for n in jd-k-control-plane jd-k-worker jd-k-worker2; do
+  docker exec "$n" iptables -t nat -D POSTROUTING -m comment --comment 'flanneld masq' -j FLANNEL-POSTRTG
+  docker exec "$n" iptables -t nat -F FLANNEL-POSTRTG
+  docker exec "$n" iptables -t nat -X FLANNEL-POSTRTG
+done
+```
+
+`events.sh` in the join screen timestamps `ip -4 monitor route neigh` and `bridge monitor fdb` on node 1 alongside `kubectl get node -w`. To clean up, run `docker rm -fv jd-out jd-k-worker3` and `kind delete cluster --name jd-k`, then undo the limit `add-node.sh` raised with `sysctl -w fs.inotify.max_user_instances=$(cat inotify.old)`.
+
+## Lab setup and limits
+
+- Cluster: Ubuntu 24.04 VM · kernel 6.8.0-147 · arm64 · Docker 29.1.3 · kind development build (v0.34.0-alpha) · Kubernetes v1.38.0 · containerd 2.4.3 · Canal (Calico v3.33.1, flannel v0.24.4) · iptables v1.8.11 (nf_tables) inside the nodes
+- The nodes are containers in one VM. Before node 3 (the fourth node) could join, I had to raise `fs.inotify.max_user_instances` on the VM from 128 to 512. At 128, `kubelet` and `kube-proxy` on node 3 failed with `too many open files`, and the node never became `Ready`.
+- The outside server is on the same Docker network as the nodes. On the way to the internet (1.1.1.1), the VM rewrote the source once more.
+- I measured how entries come and go with flannel VXLAN in Canal. In a cluster that runs Calico alone or Cilium, a different program writes the paths.
+- When I stopped node 3, VXLAN kept leaving node 1 until the neighbor entry for its node IP expired, after 9 and 50 seconds in two tries. From then on I saw only ARP requests. This applies when the nodes share one L2 network.
+- A request from `a` to node 1's own IP never leaves the node, so it kept the Pod IP.
+- When I added a second IPPool that covers the outside server and left only Calico's rule on, the source stayed the Pod IP.
+- I checked `ip-masq-agent` only in its docs and source, and didn't run it.
+- The default for `rp_filter` varies by distribution. On this node, both `all` and `flannel.1` were 1. With the check off, the request from `d` did reach `a`, but the reply leaked out of `eth0` and the connection still failed.
+- With `--ip-masq` on, `flanneld` checks its SNAT rules every five seconds. The line that sends `POSTROUTING` to `FLANNEL-POSTRTG` was back within five seconds all three times I deleted it. When I deleted the inner `MASQUERADE` line, it only repeated an `iptables-restore` error and never restored it. Turn the setting off before you remove the rules. I tested whether old rules survive a restart only on v0.24.4. By the source, `flanneld` v0.25 and v0.26 remove them on exit, and that code is gone from v0.27.0.
+
+## Wrapping up
+
+Packets that leave a Pod split at the node's route table. `flanneld` writes the entries for other nodes from their Node objects and removes them when the objects go. The source becomes the node IP only on the way out of the Pod range, so that replies can find their way back. When a connection fails, capture on `eth0` of the sending node. A bare Pod IP there means either the entry for the other node or the SNAT rule is missing.
+
+## References
+
+- [Services, Load Balancing, and Networking, Kubernetes docs](https://kubernetes.io/docs/concepts/services-networking/) (the Pod network model)
+- [IP Masquerade Agent User Guide, Kubernetes docs](https://kubernetes.io/docs/tasks/administer-cluster/ip-masq-agent/)
+- [Default ranges in ip-masq-agent.go, ip-masq-agent](https://github.com/kubernetes-sigs/ip-masq-agent/blob/master/cmd/ip-masq-agent/ip-masq-agent.go)
+- [Configure outgoing NAT, Calico docs](https://docs.tigera.io/calico/latest/networking/configuring/workloads-outside-cluster)
+- [Configuration, flannel docs](https://github.com/flannel-io/flannel/blob/v0.24.4/Documentation/configuration.md)
+- [Node watch in kube.go, flannel v0.24.4](https://github.com/flannel-io/flannel/blob/v0.24.4/pkg/subnet/kube/kube.go)
+- [vxlan_network.go, flannel v0.24.4](https://github.com/flannel-io/flannel/blob/v0.24.4/pkg/backend/vxlan/vxlan_network.go) (the code that adds and removes neighbor, FDB, and route entries)
+- [SNAT rules in iptables.go, flannel v0.24.4](https://github.com/flannel-io/flannel/blob/v0.24.4/pkg/trafficmngr/iptables/iptables.go)
+- [iptables.go that removes rules on exit, flannel v0.25.0](https://github.com/flannel-io/flannel/blob/v0.25.0/pkg/trafficmngr/iptables/iptables.go), and [v0.27.0 without that code](https://github.com/flannel-io/flannel/blob/v0.27.0/pkg/trafficmngr/iptables/iptables.go)
+- [SNAT rule in nat.go](https://github.com/projectcalico/calico/blob/v3.33.1/felix/rules/nat.go) and [IPPool sets in masq_mgr.go](https://github.com/projectcalico/calico/blob/v3.33.1/felix/dataplane/linux/masq_mgr.go), Calico v3.33.1
+- [rp_filter in ip-sysctl, kernel docs](https://docs.kernel.org/networking/ip-sysctl.html)

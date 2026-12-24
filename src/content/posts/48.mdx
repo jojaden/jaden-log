@@ -1,0 +1,560 @@
+---
+title: "쿠버네티스 파드 통신 — 밖에서는 왜 노드 IP로 보일까?"
+description: "파드 하나에서 똑같은 요청을 세 곳에 보냈다. 같은 노드의 파드와 다른 노드의 파드는 보낸 파드의 IP를 봤는데, 클러스터 밖의 서버만 노드의 IP를 봤다."
+pubDate: 2026-12-24T20:00:00+09:00
+category: "Infra"
+subcategory: "Kubernetes"
+tags: ["Kubernetes", "CNI", "flannel", "Calico", "SNAT"]
+---
+
+<Lead>
+파드 하나에서 똑같은 요청을 세 곳에 보냈다. 같은 노드의 파드와 다른 노드의 파드는 보낸 파드의 IP를 봤는데, 클러스터 밖의 서버만 노드의 IP를 봤다. 누가 이 주소를 바꿨을까?
+</Lead>
+
+<Lab title="같은 파드가 보냈는데 바깥만 172.18.0.4를 봤다">
+<Shot src="/img/48/seen.webp" w={1720} h={603} phone={{ src: '/img/48/seen-phone.webp', w: 1170, h: 972 }} name="seen" alt="파드 a와 b는 jd-k-worker에, c는 jd-k-worker2에 있다. a가 보낸 요청을 b와 c는 10.42.1.3에서 왔다고 답하고, 바깥 서버는 172.18.0.4에서 왔다고 답한다" />
+</Lab>
+
+`ask`는 파드에서 `curl`로 요청을 보내고, 받은 서버가 본 출발지를 찍는 함수다. 172.18.0.4는 파드 `a`가 떠 있는 노드 `jd-k-worker`의 IP다. 아래에서는 이 노드를 노드 1, `jd-k-worker2`를 노드 2라고 부른다. 주소는 노드 1이 바꿨다. 세 요청을 차례로 따라가면 노드 1이 언제, 왜 바꾸는지 보인다.
+
+<Quiz id="pre" pre variants={[{"q":"파드가 클러스터 밖 서버로 요청을 보낼 때 노드가 출발지를 노드 IP로 바꾼다. 이 규칙을 모두 지우면 어디서 막힐까? 서버는 노드와 같은 네트워크에 있고 파드 대역은 모른다.","a":"서버가 보낸 응답이 못 돌아온다","no":["요청이 노드 밖으로 못 나간다","막히지 않고 그대로 통한다"],"why":"노드는 출발지가 무엇이든 목적지만 보고 내보내니 요청은 닿는다. 서버가 파드 IP로 응답할 길을 몰라 다른 곳으로 보낸다.","at":"이 주소가 노드 1에 있다는 것을 모르니"}]} />
+
+## 세 길은 노드의 경로표에서 갈라진다
+
+<Figure cover caption="셋 다 노드 1의 경로표까지는 똑같이 가고, 바깥 서버만 다른 출발지를 본다">
+<svg width="640" height="500" style="height:500px" role="img" aria-label="파드 a의 요청이 노드 1의 경로표에 닿아 세 갈래로 나뉜다. b로는 cali 장치, 노드 2의 c로는 flannel.1, 바깥으로는 eth0. b와 c가 본 출발지는 10.42.1.3, 바깥이 본 출발지는 172.18.0.4" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">세 요청은 노드 1의 경로표에서 갈라진다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">파드 a가 b, c, 바깥에 하나씩 보냈다</text>
+<rect x="0%" y="56" width="100%" height="218" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 1</text>
+<text x="97%" y="78" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+<rect x="2%" y="90" width="27.5%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="15.75%" y="109" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">b</text><text x="15.75%" y="127" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.2</text>
+<rect x="32%" y="90" width="28%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="46.0%" y="109" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">a</text><text x="46.0%" y="127" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+<text x="64%" y="118" fill="#A1A1A6" font-size="13">a가 보낸다</text>
+<line x1="46%" y1="139" x2="46%" y2="170" stroke="#F5F5F7" stroke-width="2"/><svg x="46%" y="169" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg>
+<rect x="1.5%" y="178" width="97.0%" height="84" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+  <line x1="46%" y1="178" x2="46%" y2="190" stroke="#A1A1A6" stroke-width="1.4"/>
+  <line x1="16%" y1="190" x2="80.5%" y2="190" stroke="#A1A1A6" stroke-width="1.4"/>
+  <line x1="16%" y1="190" x2="16%" y2="203" stroke="#A1A1A6" stroke-width="1.4"/>
+<text x="16%" y="221" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.2</text>
+<text x="16%" y="246" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali…</text>
+  <line x1="46%" y1="190" x2="46%" y2="203" stroke="#A1A1A6" stroke-width="1.4"/>
+<text x="46%" y="221" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0/24</text>
+<text x="46%" y="246" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">flannel.1</text>
+  <line x1="80.5%" y1="190" x2="80.5%" y2="203" stroke="#A1A1A6" stroke-width="1.4"/>
+<text x="80.5%" y="221" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.0/16</text>
+<text x="80.5%" y="246" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+<text x="97%" y="168" text-anchor="end" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 1의 경로표</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="16%" y1="176" x2="16%" y2="145" stroke="#F5F5F7" stroke-width="2"/><svg x="16%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#F5F5F7"/></svg></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="46%" y1="264" x2="46%" y2="312" stroke="#F5F5F7" stroke-width="2"/><svg x="46%" y="311" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg></g>
+  <g class="fx-in" style="--d:1.10s"><line x1="80.5%" y1="264" x2="80.5%" y2="342" stroke="#30D158" stroke-width="2"/><svg x="80.5%" y="341" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<rect x="30%" y="320" width="32%" height="86" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="46%" y="340" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 2</text>
+<rect x="32%" y="350" width="28%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="46.0%" y="369" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="46.0%" y="387" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+<rect x="66.5%" y="350" width="28.0%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="80.5%" y="369" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">바깥</text><text x="80.5%" y="387" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+  <line x1="0%" y1="424" x2="100%" y2="424" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="0%" y="446" fill="#A1A1A6" font-size="13.5">받은 쪽이 본 출발지</text>
+<text x="16%" y="470" text-anchor="middle" fill="#A1A1A6" font-size="13">b</text>
+<text x="16%" y="490" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+<text x="46%" y="470" text-anchor="middle" fill="#A1A1A6" font-size="13">c</text>
+<text x="46%" y="490" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+<text x="80.5%" y="470" text-anchor="middle" fill="#A1A1A6" font-size="13">바깥</text>
+<text x="80.5%" y="490" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+</svg>
+</Figure>
+
+파드에서 나온 패킷은 목적지가 어디든 [veth](/41)를 건너 노드로 올라온다. 여기까지는 셋이 같다. 그다음은 노드의 경로표가 정한다. 어느 줄이 걸리는지 고르는 규칙은 [라우팅 편](/45)에서 다뤘다.
+
+<Lab title="b, c, 바깥이 서로 다른 줄에 걸린다">
+<Shot src="/img/48/routes.webp" w={1720} h={370} phone={{ src: '/img/48/routes-phone.webp', w: 1170, h: 822 }} name="routes" alt="노드 1의 경로표. 10.42.1.2는 cali 장치로, 10.42.2.0/24는 flannel.1로, 172.18.0.0/16은 eth0로 간다" />
+</Lab>
+
+`b`로 가는 패킷은 주소 하나만 적힌 줄(`/32`)에 걸려 그 파드의 `cali` 장치로 간다. 노드 밖으로 나가지 않는다. `c`로 가는 패킷은 `flannel.1`로 간다. 여기서 [VXLAN](/47)으로 감싸여 노드 2에 닿는다. 바깥 서버는 노드와 같은 네트워크에 있어 `172.18.0.0/16` 줄에 걸리고, 감싸지 않은 채 `eth0`로 나간다. 인터넷 주소라면 `default` 줄(기본 경로)에 걸려 역시 `eth0`로 나간다.
+
+이 `/32` 줄은 파드를 만들 때 [CNI 플러그인](/46)이 넣었다. 패킷이 정말 그렇게 갔는지는 노드의 장치를 모두 캡처해 첫 패킷만 시간 순서로 늘어놓아 확인했다.
+
+<Lab title="노드가 달라도 안쪽 출발지는 그대로다">
+<Shot src="/img/48/trace.webp" w={1720} h={606} phone={{ src: '/img/48/trace-phone.webp', w: 1170, h: 1332 }} name="trace" alt="a에서 b로는 cali 장치 둘만 지난다. a에서 c로는 worker의 cali, flannel.1, eth0와 worker2의 eth0, flannel.1, cali를 지나고 안쪽 출발지는 10.42.1.3으로 같다" />
+</Lab>
+
+`eth0`에 찍힌 172.18.0.4는 VXLAN이 겉에 덧붙인 주소다. 노드 2가 그 껍질을 벗기면 안쪽 패킷이 그대로 나온다. 그래서 `c`는 `a`의 주소를 본다.
+
+쿠버네티스는 파드끼리 NAT(주소를 바꿔 주는 일) 없이 통신할 수 있어야 한다고 정해 두었다. 앞의 두 길은 이 요구를 지킨 결과다. 그 길을 까는 일은 네트워크 플러그인의 몫으로 남겨 뒀다.
+
+<Quiz id="paths" variants={[{"q":"그림 1에서 a가 c로 보낸 패킷은 VXLAN으로 감싸여 노드 1의 eth0를 나간다. 안쪽 패킷과 겉에 적힌 출발지는 각각 무엇일까?","a":"안쪽은 파드 IP, 겉은 노드 IP","no":["안쪽은 노드 IP, 겉은 파드 IP","안쪽과 겉이 모두 노드 IP"],"why":"VXLAN은 원래 패킷을 고치지 않고 노드 주소를 덧붙인다. 받는 노드가 껍질을 벗기면 파드 IP가 그대로 나온다.","at":"노드 2가 그 껍질을 벗기면"},{"q":"노드 1의 파드가 다른 노드의 파드 10.42.9.7로 요청을 보냈다. 노드 1의 경로표에 10.42.9.0/24 줄은 없고 기본 경로는 있다. 경로표는 패킷을 어느 장치로 내보낼까?","a":"eth0 장치","no":["flannel.1 장치","cali 장치"],"why":"걸리는 줄이 없으면 기본 경로를 탄다. flannel.1은 그 노드의 대역이 적힌 줄이 있을 때만 쓰인다.","at":"인터넷 주소라면 "}]} />
+
+## 다른 노드로 가는 줄은 flanneld가 적는다
+
+<Figure caption="노드 1의 flanneld가 노드 2의 Node 객체를 읽어 세 줄을 적는다">
+<svg width="640" height="430" style="height:430px" role="img" aria-label="노드 2의 Node 객체에 있는 podCIDR, VtepMAC, public-ip를 노드 1의 flanneld가 읽어 노드 1의 경로, 이웃, FDB에 한 줄씩 적는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">flanneld가 Node 객체의 값을 표에 옮긴다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드 2로 가는 세 줄, 위가 찾는 값이다</text>
+<rect x="0%" y="56" width="100%" height="92" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 2의 Node 객체 (API 서버)</text>
+<text x="17%" y="106" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">podCIDR</text>
+<text x="17%" y="130" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0/24</text>
+<text x="50%" y="106" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">VtepMAC</text>
+<text x="50%" y="130" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:…:0b</text>
+<text x="83%" y="106" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">public-ip</text>
+<text x="83%" y="130" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.3</text>
+<rect x="0%" y="196" width="100%" height="44" rx="10" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="50%" y="223" text-anchor="middle" fill="#30D158" font-size="14.5" font-weight="700">노드 1의 flanneld</text>
+<rect x="0%" y="288" width="100%" height="138" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="310" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 1의 커널</text>
+<line x1="17%" y1="150" x2="17%" y2="188" stroke="#A1A1A6" stroke-width="2"/><svg x="17%" y="187" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+  <g class="fx-in" style="--d:0.30s"><line x1="17%" y1="242" x2="17%" y2="280" stroke="#30D158" stroke-width="2"/><svg x="17%" y="279" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="17%" y="340" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">경로</text>
+<text x="17%" y="366" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0/24</text>
+  <line x1="4%" y1="379" x2="30%" y2="379" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="17%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">flannel.1</text>
+<line x1="50%" y1="150" x2="50%" y2="188" stroke="#A1A1A6" stroke-width="2"/><svg x="50%" y="187" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+  <g class="fx-in" style="--d:0.70s"><line x1="50%" y1="242" x2="50%" y2="280" stroke="#30D158" stroke-width="2"/><svg x="50%" y="279" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="50%" y="340" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">이웃</text>
+<text x="50%" y="366" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.0</text>
+  <line x1="37%" y1="379" x2="63%" y2="379" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="50%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:…:0b</text>
+<line x1="83%" y1="150" x2="83%" y2="188" stroke="#A1A1A6" stroke-width="2"/><svg x="83%" y="187" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+  <g class="fx-in" style="--d:1.10s"><line x1="83%" y1="242" x2="83%" y2="280" stroke="#30D158" stroke-width="2"/><svg x="83%" y="279" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+<text x="83%" y="340" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">FDB</text>
+<text x="83%" y="366" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ee:…:0b</text>
+  <line x1="70%" y1="379" x2="96%" y2="379" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="83%" y="402" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.3</text>
+</svg>
+</Figure>
+
+이 클러스터의 네트워크 플러그인은 Canal이다. 파드의 장치와 `/32` 줄은 Calico가 맡고, 노드 사이의 길은 flannel이 맡는다. `flanneld`는 flannel이 노드마다 하나씩 띄우는 프로그램이다.
+
+노드 2의 `flanneld`는 시작할 때 자기 노드의 IP와 `flannel.1`의 MAC을 Node 객체의 어노테이션(객체에 붙이는 메모)에 적는다. 다른 노드의 `flanneld`는 API 서버에서 Node 객체들을 지켜보다가 이 값을 가져간다.
+
+<Lab title="Node 객체의 값이 노드 1의 세 줄에 그대로 있다">
+<Shot src="/img/48/rows.webp" w={1720} h={603} phone={{ src: '/img/48/rows-phone.webp', w: 1170, h: 1332 }} name="rows" alt="jd-k-worker2의 podCIDR은 10.42.2.0/24, VtepMAC은 ee:2f:c8:ec:95:0b, public-ip는 172.18.0.3. 노드 1의 경로, 이웃, FDB에 같은 값이 한 줄씩 있다" />
+</Lab>
+
+`podCIDR`은 노드 2가 맡은 파드 대역이다. 경로는 그 대역을 `flannel.1`로 보내고, 이웃 표는 노드 2의 `flannel.1` MAC을, FDB는 그 MAC이 있는 노드의 IP를 알려 준다. 커널이 셋을 찾아 쓰는 순서는 [VXLAN 편](/47)에 있다.
+
+### 새 노드는 Ready가 된 뒤에도 잠깐 길이 없다
+
+<Figure caption="노드 3은 11초에 Ready가 됐고, 노드 1의 줄은 25초에 생겼다">
+<svg width="640" height="350" style="height:350px" role="img" aria-label="노드 3의 Node 객체가 생긴 뒤 Ready가 먼저 켜지고, 그 뒤에 flannel의 주소 정보와 노드 1의 줄이 같이 생긴다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Ready가 먼저고, 길은 나중에 생긴다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">새 노드의 Node 객체가 생긴 때가 0초</text>
+<text x="0%" y="87" fill="#F5F5F7" font-size="13.5">Node 객체</text>
+<rect x="34%" y="66" width="66%" height="32" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.20s"><rect x="34.0%" y="66" width="66.0%" height="32" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="36.0%" y="87" fill="#F5F5F7" font-size="13">podCIDR 있음</text></g>
+<text x="0%" y="143" fill="#F5F5F7" font-size="13.5">Ready</text>
+<rect x="34%" y="122" width="66%" height="32" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:0.60s"><rect x="52.315%" y="122" width="47.685%" height="32" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="54.315%" y="143" fill="#F5F5F7" font-size="13">켜짐</text></g>
+<text x="0%" y="199" fill="#F5F5F7" font-size="13.5">노드 3 주소 정보</text>
+<rect x="34%" y="178" width="66%" height="32" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:1.00s"><rect x="74.755%" y="178" width="25.245000000000005%" height="32" rx="5" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="76.755%" y="199" fill="#F5F5F7" font-size="13">적힘</text></g>
+<text x="0%" y="255" fill="#F5F5F7" font-size="13.5">노드 1의 줄</text>
+<rect x="34%" y="234" width="66%" height="32" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+  <g class="fx-in" style="--d:1.40s"><rect x="74.755%" y="234" width="25.245000000000005%" height="32" rx="5" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="76.755%" y="255" fill="#F5F5F7" font-size="13">생김</text></g>
+  <line x1="52.315%" y1="122" x2="52.315%" y2="304" stroke="#FFB340" stroke-width="1.4"/>
+  <line x1="74.755%" y1="178" x2="74.755%" y2="304" stroke="#FFB340" stroke-width="1.4"/>
+  <line x1="52.315%" y1="298" x2="74.755%" y2="298" stroke="#FFB340" stroke-width="1.4"/>
+<text x="63.535%" y="318" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">14초 동안 길이 없다</text>
+<text x="34.0%" y="342" text-anchor="start" fill="#86868B" font-size="13">0초</text>
+<text x="67.0%" y="342" text-anchor="middle" fill="#86868B" font-size="13">20초</text>
+<text x="100.0%" y="342" text-anchor="end" fill="#86868B" font-size="13">40초</text>
+</svg>
+</Figure>
+
+노드 3을 붙이면서 노드 1의 표와 Node 객체를 함께 지켜봤다. `flannel-ip`는 어노테이션의 노드 IP다. 노드 3의 파드 대역은 붙일 때마다 새로 받아서 화면마다 다르다.
+
+<Lab title="어노테이션과 세 줄이 거의 동시에 나타났다">
+<Shot src="/img/48/join.webp" w={1720} h={370} phone={{ src: '/img/48/join-phone.webp', w: 1170, h: 822 }} name="join" alt="19:36:12에 Ready=True이지만 flannel-ip는 none. 19:36:25.603에 flannel-ip가 적히고 19:36:25.604까지 이웃, 경로, FDB가 생긴다" />
+</Lab>
+
+노드의 `Ready`는 [CNI 설정 파일](/46)이 놓이면 켜진다. Canal은 그 파일을 `flanneld`보다 먼저 놓는다. 그래서 `Ready`인데 다른 노드에서는 갈 길이 없는 시간이 생긴다. 새 노드를 네 번 붙였을 때 14~18초였고, 대부분은 컨테이너 이미지를 받는 시간이었다. 이미지가 이미 있는 노드를 다시 붙였을 때는 2.5초였다.
+
+### 줄은 Node 객체를 지울 때 없어진다
+
+<Figure caption="줄 막대는 노드가 아니라 Node 객체와 같은 때에 끝난다">
+<svg width="640" height="418" style="height:418px" role="img" aria-label="노드 3을 꺼도 노드 1의 줄은 남아 있다가 Node 객체를 지울 때 없어진다. 노드 3을 켜 둔 채 객체만 지워도 줄이 없어진다" data-shape="막대의 끝 = 없어진 때" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">줄은 Node 객체와 함께 없어진다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드 3을 끈 경우와 켜 둔 경우(②는 순서만)</text>
+<text x="0%" y="76" fill="#F5F5F7" font-size="13.5" font-weight="700">① 노드 3을 끄고, 59초 뒤 객체를 지웠다</text>
+<text x="0%" y="108" fill="#F5F5F7" font-size="13.5">노드 3</text>
+<rect x="34%" y="90" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="36%" y="108" fill="#86868B" font-size="13">꺼져 있다</text>
+<text x="0%" y="150" fill="#F5F5F7" font-size="13.5">Node 객체</text>
+<rect x="34%" y="132" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.40s"><rect x="34%" y="132" width="55.91142857142856%" height="26" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/></g>
+<text x="0%" y="192" fill="#F5F5F7" font-size="13.5">노드 1의 줄</text>
+<rect x="34%" y="174" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.60s"><rect x="34%" y="174" width="55.91142857142856%" height="26" rx="4" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/></g>
+  <line x1="89.91142857142856%" y1="124" x2="89.91142857142856%" y2="208" stroke="#FFB340" stroke-width="1.4"/>
+<text x="89.91142857142856%" y="224" text-anchor="end" fill="#FFB340" font-size="13" font-weight="700">kubectl delete node</text>
+<text x="0%" y="260" fill="#F5F5F7" font-size="13.5" font-weight="700">② 노드 3을 켜 둔 채 객체만 지웠다</text>
+<text x="0%" y="292" fill="#F5F5F7" font-size="13.5">노드 3</text>
+<rect x="34%" y="274" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.80s"><rect x="34%" y="274" width="66.0%" height="26" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/></g>
+<text x="0%" y="334" fill="#F5F5F7" font-size="13.5">Node 객체</text>
+<rect x="34%" y="316" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:1.00s"><rect x="34%" y="316" width="11.314285714285717%" height="26" rx="4" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/></g>
+<text x="0%" y="376" fill="#F5F5F7" font-size="13.5">노드 1의 줄</text>
+<rect x="34%" y="358" width="66%" height="26" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:1.20s"><rect x="34%" y="358" width="11.314285714285717%" height="26" rx="4" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/></g>
+  <line x1="45.31428571428572%" y1="308" x2="45.31428571428572%" y2="392" stroke="#FFB340" stroke-width="1.4"/>
+<text x="45.31428571428572%" y="408" text-anchor="start" fill="#FFB340" font-size="13" font-weight="700">kubectl delete node</text>
+</svg>
+</Figure>
+
+노드가 꺼지면 이 줄도 없어질까? 노드 3을 끄기만 하고 기다려 봤다.
+
+<Lab title="NotReady인데 줄은 남아 있고, 객체를 지우자 없어졌다">
+<Shot src="/img/48/leave.webp" w={1720} h={474} phone={{ src: '/img/48/leave-phone.webp', w: 1170, h: 852 }} name="leave" alt="jd-k-worker3은 NotReady인데 10.42.4.0/24 경로가 있다. kubectl delete node 뒤에는 경로가 나오지 않는다" />
+</Lab>
+
+45초쯤 뒤 `NotReady`가 됐지만 줄은 그대로였다. 따로 한 번 더 꺼서 5분 넘게 두어도 남아 있었다. `kubectl delete node`를 치자 세 줄이 0.1초 안에 없어졌다. `flanneld`는 노드가 살아 있는지는 보지 않고 Node 객체가 있는지만 본다. 그래서 노드 3을 켜 둔 채 객체만 지워도 줄이 없어졌고, 멀쩡히 돌던 그 노드의 파드와 통신이 끊겼다.
+
+<Quiz id="rows" variants={[{"q":"노드 하나가 고장 나 꺼졌고 몇 분째 NotReady다. 아무도 Node 객체를 지우지 않았다. 다른 노드들의 경로표에서 이 노드의 파드 대역은 어떻게 될까?","a":"줄이 그대로 남아 있다","no":["NotReady가 될 때 없어진다","5분이 지나면 없어진다"],"why":"flanneld는 Node 객체가 없어졌다는 소식에만 줄을 지운다. 객체가 있으면 꺼진 노드로 계속 보낸다.","at":"노드가 살아 있는지는 보지 않고"},{"q":"flannel을 쓰는 클러스터에서 새 노드가 방금 Ready가 됐다. 다른 노드에 아직 그 노드로 가는 줄이 없다면 무엇을 기다리는 중일까?","a":"새 노드의 flanneld가 노드 주소를 적는 일","no":["스케줄러가 새 노드에 파드를 보내는 일","새 노드의 kubelet이 podCIDR을 정하는 일"],"why":"다른 노드는 어노테이션에 적힌 MAC과 IP가 있어야 줄을 만든다. podCIDR은 Ready보다 먼저 적혀 있었다.","at":"노드의 IP와 "}]} />
+
+## flanneld가 멈추면 무엇이 끊길까?
+
+<Figure caption="노드 2로 가는 줄은 남아 있어 통하고, 노드 3은 양쪽 방향이 모두 막힌다">
+<svg width="640" height="436" style="height:436px" role="img" aria-label="노드 1의 flanneld가 멈춘 동안 a에서 노드 2의 c로는 통하고, 노드 3의 d로 보낸 요청은 기본 경로로 새며, d가 보낸 요청은 노드 1이 버린다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">적힌 길은 남고, 새 길은 생기지 않는다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드 1의 flanneld만 멈추고 노드 3을 붙였다</text>
+<rect x="0%" y="56" width="100%" height="136" rx="12" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="78" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 1</text>
+<text x="97%" y="78" text-anchor="end" fill="#FFB340" font-size="13.5" font-weight="700">flanneld 멈춤</text>
+<rect x="3%" y="112" width="29%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="17.5%" y="131" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">a</text><text x="17.5%" y="149" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+<rect x="38%" y="92" width="59%" height="88" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="41%" y="113" fill="#A1A1A6" font-size="13">노드 1의 경로표</text>
+<text x="41%" y="138" fill="#F5F5F7" font-size="13">노드 2  10.42.2.0/24</text>
+<text x="41%" y="163" fill="#FF8A80" font-size="13" font-weight="700">노드 3  줄 없음</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="17%" y1="194" x2="17%" y2="340" stroke="#30D158" stroke-width="2.4"/><svg x="17%" y="339" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="19.5%" y="306" fill="#A1A1A6" font-size="13">a → c</text><text x="19.5%" y="325" fill="#30D158" font-size="13.5" font-weight="700">통한다</text></g>
+  <g class="fx-in" style="--d:0.80s"><line x1="50%" y1="194" x2="50%" y2="220" stroke="#A1A1A6" stroke-width="2"/><svg x="50%" y="219" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="50%" y="246" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text><text x="52.5%" y="214" fill="#A1A1A6" font-size="13">a → d</text><text x="50%" y="267" text-anchor="middle" fill="#FF8A80" font-size="13">기본 경로로 샌다</text></g>
+  <g class="fx-in" style="--d:1.30s"><line x1="88%" y1="346" x2="88%" y2="230" stroke="#A1A1A6" stroke-width="2"/><svg x="88%" y="224" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg><text x="88%" y="214" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text><text x="85.5%" y="312" text-anchor="end" fill="#A1A1A6" font-size="13">d → a</text><text x="85.5%" y="331" text-anchor="end" fill="#FF8A80" font-size="13">노드 1이 버린다</text></g>
+<rect x="0%" y="348" width="44%" height="82" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="3%" y="368" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 2</text>
+<rect x="6%" y="376" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="22.0%" y="395" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="22.0%" y="413" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+<rect x="56%" y="348" width="44%" height="82" rx="10" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="59%" y="368" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 3</text>
+<rect x="62%" y="376" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="78.0%" y="395" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">d</text><text x="78.0%" y="413" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.6.2</text>
+</svg>
+</Figure>
+
+`flanneld`는 줄을 적을 뿐이고, 패킷을 나르는 것은 커널이다. 노드 1의 `flanneld`만 얼려 두고(`SIGSTOP`) `a`에서 `c`로 새 연결을 250번 맺었더니 모두 응답이 왔다.
+
+그 상태에서 노드 3을 새로 붙이고 파드 `d`를 띄웠다.
+
+<Lab title="노드 2에는 새 줄이 있고, 얼어 있던 노드 1에는 없다">
+<Shot src="/img/48/frozen.webp" w={1720} h={965} phone={{ src: '/img/48/frozen-phone.webp', w: 1170, h: 1782 }} name="frozen" alt="노드 1의 flanneld는 Tsl 상태. a에서 d로 보낸 패킷은 flannel.1을 거치지 않고 eth0로 나가고 응답이 없다. worker2에는 10.42.6.0/24 경로가 있고 worker에는 없다가 kill -CONT 뒤에 생기고 통신이 된다" />
+</Lab>
+
+`a`가 보낸 패킷은 `flannel.1`을 거치지 않았다. 걸리는 줄이 없으니 기본 경로를 타고, 파드 주소를 단 채 `eth0`로 나갔다. 같은 패킷이 두 번 찍힌 것은 응답이 없어 다시 보냈기 때문이다.
+
+`d`에서 `a`로 보낸 패킷은 노드 1의 `flannel.1`까지 왔다가 버려졌다. 노드 1에는 `d`로 가는 줄이 없으니 돌아가는 길은 `eth0`다. 이 노드는 돌아가는 길이 들어온 장치와 다르면 패킷을 버린다(`rp_filter=1`).
+
+<Figure caption="멈춘 뒤에도 a → c는 그대로고, 노드 3이 들어온 뒤 그 노드의 d와만 막힌다">
+<svg width="640" height="318" style="height:318px" role="img" aria-label="노드 1의 flanneld가 멈춘 뒤에도 a에서 c로는 계속 통한다. 노드 3이 들어온 뒤부터 flanneld가 풀릴 때까지 a에서 d로만 막힌다" data-shape="막대의 자리 = 그 상태였던 동안" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">고장은 노드가 바뀔 때 드러난다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">일어난 순서, 간격은 실제 시간이 아니다</text>
+<text x="0%" y="120" fill="#F5F5F7" font-size="13.5">flanneld</text>
+<rect x="26%" y="96" width="74%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.20s"><rect x="26%" y="96" width="18%" height="38" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="35.0%" y="120" text-anchor="middle" fill="#F5F5F7" font-size="13">돈다</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="44%" y="96" width="41%" height="38" rx="5" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="54.5%" y="120" text-anchor="middle" fill="#FFB340" font-size="13" font-weight="700">멈춤</text></g>
+  <g class="fx-in" style="--d:0.20s"><rect x="85%" y="96" width="15%" height="38" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="92.5%" y="120" text-anchor="middle" fill="#F5F5F7" font-size="13">돈다</text></g>
+<text x="0%" y="192" fill="#F5F5F7" font-size="13.5">a → c</text>
+<rect x="26%" y="168" width="74%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:0.60s"><rect x="26%" y="168" width="74%" height="38" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="54.5%" y="192" text-anchor="middle" fill="#F5F5F7" font-size="13">통한다</text></g>
+<text x="0%" y="264" fill="#F5F5F7" font-size="13.5">a → d</text>
+<rect x="26%" y="240" width="74%" height="38" rx="5" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+  <g class="fx-in" style="--d:1.00s"><rect x="65%" y="240" width="20%" height="38" rx="5" fill="rgba(255,69,58,.16)" stroke="#FF8A80" stroke-width="1"/><text x="75.0%" y="264" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">막힌다</text></g>
+  <g class="fx-in" style="--d:1.00s"><rect x="85%" y="240" width="15%" height="38" rx="5" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="92.5%" y="264" text-anchor="middle" fill="#F5F5F7" font-size="13">통한다</text></g>
+<text x="44%" y="78" text-anchor="middle" fill="#A1A1A6" font-size="13">멈춤</text>
+  <line x1="44%" y1="84" x2="44%" y2="284" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="65%" y="78" text-anchor="middle" fill="#A1A1A6" font-size="13">노드 3 합류</text>
+  <line x1="65%" y1="84" x2="65%" y2="284" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="88%" y="78" text-anchor="middle" fill="#A1A1A6" font-size="13">다시 돎</text>
+  <line x1="85%" y1="84" x2="85%" y2="284" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="26%" y="310" fill="#86868B" font-size="13">시간</text>
+<line x1="37%" y1="306" x2="100%" y2="306" stroke="#86868B" stroke-width="1.4"/><svg x="100%" y="306" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#86868B"/></svg>
+</svg>
+</Figure>
+
+얼린 것을 풀자 0.1초 안에 밀린 줄이 적혔다. `flanneld`를 다시 시작하는 동안에도 `a`에서 `c`로 보낸 요청 150번에 모두 응답이 왔다. 그러니 `flanneld`가 멈춘 직후에는 아무 일도 없어 보이고, 노드를 늘리거나 바꿀 때 그 노드의 파드하고만 통신이 안 된다. 5초마다 하던 SNAT 규칙(다음 절) 확인도 멈춰서, 얼린 동안 지운 `POSTROUTING`의 flannel 줄은 풀어 준 뒤에야 돌아왔다.
+
+<Quiz id="frozen" variants={[{"q":"노드 1의 flanneld가 멈춰 있고, 그동안 노드는 늘거나 줄지 않았다. 노드 1의 파드가 노드 2의 파드로 새 연결을 맺으면 어떻게 될까?","a":"전처럼 연결되어 통한다","no":["요청이 노드 1에서 막힌다","노드 2의 응답만 막힌다"],"why":"패킷을 나르는 것은 커널이고, 필요한 줄은 이미 적혀 있다. flanneld는 노드가 바뀔 때 필요하다.","at":"줄을 적을 뿐이고"},{"q":"그림 5에서는 노드 1의 flanneld가 멈춘 동안 노드 3이 들어왔다. a가 d로 보낸 요청은 왜 노드 3에 닿지 못했을까?","a":"노드 1에 노드 3으로 가는 줄이 없어서","no":["노드 3에 노드 1로 가는 줄이 없어서","노드 1의 flannel.1이 꺼져서"],"why":"노드 3은 정상이라 노드 1로 가는 줄이 있었다. flannel.1도 켜져 있어 노드 2와는 계속 통했다.","at":"걸리는 줄이 없으니"}]} />
+
+## 출발지는 파드 대역 밖으로 나갈 때만 바뀐다
+
+<Figure caption="초록 테두리 안으로 가면 출발지가 남고, 노드 밖 다른 곳으로 가면 노드 IP가 된다">
+<svg width="640" height="460" style="height:460px" role="img" aria-label="목적지가 파드 대역 10.42.0.0/16 안의 b와 c면 출발지 10.42.1.3이 그대로 남고, 노드 2의 IP나 바깥, 인터넷이면 172.18.0.4로 바뀐다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">파드 대역을 벗어날 때만 출발지가 바뀐다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">a가 보낸 패킷의 목적지(노드 1 자신은 빼고)</text>
+<rect x="0%" y="56" width="100%" height="104" rx="14" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="80" fill="#A1A1A6" font-size="13.5">노드 1 밖의 다른 주소</text>
+<text x="96%" y="80" text-anchor="end" fill="#FFB340" font-size="13.5" font-weight="700">노드 IP로 바꾼다</text>
+<rect x="3%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="18.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">노드 2</text><text x="18.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.3</text>
+<rect x="35%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">바깥</text><text x="50.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+<rect x="67%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="82.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">인터넷</text><text x="82.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.1.1.1</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="50%" y1="230" x2="50%" y2="169" stroke="#FFB340" stroke-width="2"/><svg x="50%" y="163" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#FFB340"/></svg><text x="53%" y="190" fill="#A1A1A6" font-size="13">출발지 (노드 1)</text><text x="53%" y="210" fill="#FFB340" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
+<rect x="34%" y="232" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="251" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">a</text><text x="50.0%" y="269" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="50%" y1="280" x2="50%" y2="341" stroke="#30D158" stroke-width="2"/><svg x="50%" y="340" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="53%" y="306" fill="#A1A1A6" font-size="13">출발지</text><text x="53%" y="326" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
+<rect x="0%" y="350" width="100%" height="104" rx="14" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="4%" y="374" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.0/16</text>
+<text x="96%" y="374" text-anchor="end" fill="#30D158" font-size="13.5" font-weight="700">그대로 둔다</text>
+<rect x="8%" y="392" width="34%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="25.0%" y="411" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">b</text><text x="25.0%" y="429" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.2</text>
+<rect x="58%" y="392" width="34%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="75.0%" y="411" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="75.0%" y="429" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+</svg>
+</Figure>
+
+이제 셋째 길이다. 노드 1의 `eth0`를 나갈 때 주소와 포트가 이미 바뀌어 있었다.
+
+<Lab title="cali에서는 파드 IP, eth0에서는 노드 IP다">
+<Shot src="/img/48/snat.webp" w={1720} h={284} phone={{ src: '/img/48/snat-phone.webp', w: 1170, h: 582 }} name="snat" alt="a에서 바깥으로 보낸 패킷. worker의 cali에서는 출발지 10.42.1.3, worker의 eth0와 바깥의 eth0에서는 172.18.0.4" />
+</Lab>
+
+나갈 때 출발지를 노드 IP로 바꾸고, 응답이 오면 되돌려 파드에 건네는 일을 SNAT(출발지 주소 변환)이라고 한다. 파드가 보낸 패킷이 노드를 나갈 때 목적지만 보고 가른다. 다른 노드의 IP도 파드 대역 밖이라, `a`가 노드 2의 IP로 직접 보낸 요청에도 172.18.0.4가 찍혔다.
+
+### 바꾸는 규칙은 CNI 설정이다
+
+이 규칙은 쿠버네티스가 넣지 않는다. 노드 1의 iptables에는 flannel이 넣은 것(`FLANNEL-POSTRTG`)과 Calico가 넣은 것(`cali-nat-outgoing`)이 함께 있었다. 연결을 하나씩 새로 맺고 어느 규칙의 카운터(걸린 패킷 수)가 올랐는지 봤다.
+
+<Lab title="c로 갈 때는 RETURN, 바깥으로 갈 때는 MASQUERADE가 올랐다">
+<Shot src="/img/48/hits.webp" w={1720} h={347} phone={{ src: '/img/48/hits-phone.webp', w: 1170, h: 672 }} name="hits" alt="c로 보내면 FLANNEL-POSTRTG의 -s 10.42.1.0/24 -d 10.42.0.0/16 RETURN이 1 오르고, 바깥으로 보내면 -s 10.42.0.0/16 ! -d 224.0.0.0/4 MASQUERADE가 1 오른다" />
+</Lab>
+
+`RETURN`은 이 규칙 묶음에서 빠져나가라는 뜻이고, `MASQUERADE`는 나가는 장치의 IP로 바꾸라는 뜻이다. 파드 대역으로 가는 패킷은 `RETURN`에서 빠져 바뀌지 않는다. 바깥으로 가는 패킷은 앞에 있는 flannel의 `MASQUERADE`에 걸려서 Calico의 규칙까지 차례가 오지 않았다. flannel의 규칙이 빼 둔 224.0.0.0/4는 멀티캐스트 대역이다. `--ip-masq`를 끄고 flannel의 규칙을 지우자 Calico의 카운터가 올랐고 결과는 같았다.
+
+<Figure caption="ip-masq-agent만 쓰면 기본값에서는 같은 바깥 서버가 파드 IP를 본다">
+<svg width="640" height="370" style="height:370px" role="img" aria-label="flannel과 Calico의 설정은 c로 갈 때만 파드 IP를 그대로 두고, ip-masq-agent 기본값은 172.18.0.5인 바깥 서버로 갈 때도 파드 IP를 그대로 둔다. 인터넷으로 갈 때는 셋 다 노드 IP가 된다" data-shape="막대 길이 = 그대로 두는 범위" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">그대로 두는 범위는 설정마다 다르다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">노드를 떠날 때의 출발지, 문서와 소스 기준</text>
+<rect x="0%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="16.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="16.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+<rect x="34%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">바깥</text><text x="50.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+<rect x="68%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="84.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">인터넷</text><text x="84.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.1.1.1</text>
+<text x="0%" y="140" fill="#F5F5F7" font-size="13.5" font-weight="700">flannel &#45;&#45;ip-masq</text>
+  <g class="fx-in" style="--d:0.30s"><rect x="0%" y="149" width="32%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="16.0%" y="170" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">파드 IP 그대로</text></g>
+<rect x="34%" y="149" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="50.0%" y="170" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">노드 IP</text>
+<rect x="68%" y="149" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="84.0%" y="170" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">노드 IP</text>
+<text x="0%" y="228" fill="#F5F5F7" font-size="13.5" font-weight="700">Calico natOutgoing</text>
+  <g class="fx-in" style="--d:0.60s"><rect x="0%" y="237" width="32%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="16.0%" y="258" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">파드 IP 그대로</text></g>
+<rect x="34%" y="237" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="50.0%" y="258" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">노드 IP</text>
+<rect x="68%" y="237" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="84.0%" y="258" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">노드 IP</text>
+<text x="0%" y="316" fill="#F5F5F7" font-size="13.5" font-weight="700">ip-masq-agent 기본값</text>
+  <g class="fx-in" style="--d:0.90s"><rect x="0%" y="325" width="66%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="33.0%" y="346" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">파드 IP 그대로</text></g>
+<rect x="68%" y="325" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="84.0%" y="346" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">노드 IP</text>
+</svg>
+</Figure>
+
+무엇을 그대로 둘지는 설정마다 다르다. flannel은 자기 `Network` 대역을, Calico는 모든 IPPool(파드에 나눠 줄 대역, 로드 밸런서 전용은 빼고)을 그대로 둔다. `ip-masq-agent`는 이 규칙만 맡는 별도 프로그램이고, 기본값이 사설 대역(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)과 링크 로컬(169.254.0.0/16)을 그대로 둔다. 바깥 서버 172.18.0.5는 172.16.0.0/12에 든다.
+
+### 규칙이 없으면 응답이 돌아오지 못한다
+
+<Figure caption="규칙이 없으면 응답이 노드 1 대신 바깥의 기본 게이트웨이로 간다">
+<svg width="640" height="500" style="height:500px" role="img" aria-label="규칙이 있으면 응답이 172.18.0.4인 노드 1로 돌아온다. 규칙이 없으면 바깥이 10.42.1.3으로 보내는 응답이 기본 게이트웨이로 가서 사라진다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">바꾸지 않으면 응답이 돌아오지 못한다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">요청은 두 경우 모두 바깥에 닿는다</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">SNAT 규칙이 있을 때</text>
+<rect x="0%" y="84" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="106" fill="#F5F5F7" font-size="14" font-weight="700">노드 1</text><text x="97%" y="106" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+<rect x="0%" y="182" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="204" fill="#F5F5F7" font-size="14" font-weight="700">바깥</text><text x="97%" y="204" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="8%" y1="120" x2="8%" y2="174" stroke="#F5F5F7" stroke-width="2"/><svg x="8%" y="173" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="11%" y="144" fill="#A1A1A6" font-size="13">요청의 출발지</text><text x="11%" y="164" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="56%" y1="180" x2="56%" y2="126" stroke="#30D158" stroke-width="2"/><svg x="56%" y="120" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#30D158"/></svg><text x="59%" y="144" fill="#A1A1A6" font-size="13">응답의 목적지</text><text x="59%" y="164" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
+<text x="0%" y="258" fill="#F5F5F7" font-size="13.5" font-weight="700">SNAT 규칙이 없을 때</text>
+<rect x="0%" y="268" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="290" fill="#F5F5F7" font-size="14" font-weight="700">노드 1</text><text x="97%" y="290" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+<rect x="0%" y="366" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="388" fill="#F5F5F7" font-size="14" font-weight="700">바깥</text><text x="97%" y="388" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+  <g class="fx-in" style="--d:1.20s"><line x1="8%" y1="304" x2="8%" y2="358" stroke="#F5F5F7" stroke-width="2"/><svg x="8%" y="357" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="11%" y="328" fill="#A1A1A6" font-size="13">요청의 출발지</text><text x="11%" y="348" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
+  <g class="fx-in" style="--d:1.70s"><line x1="56%" y1="402" x2="56%" y2="452" stroke="#FF8A80" stroke-width="2"/><svg x="56%" y="451" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg><text x="59%" y="424" fill="#A1A1A6" font-size="13">응답의 목적지</text><text x="59%" y="444" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
+<rect x="0%" y="460" width="100%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="3%" y="482" fill="#F5F5F7" font-size="14" font-weight="700">바깥의 기본 게이트웨이</text>
+<text x="93%" y="484" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+</svg>
+</Figure>
+
+두 설정을 모두 끄고 노드에 남은 규칙까지 지운 뒤 같은 요청을 보냈다.
+
+<Lab title="요청은 닿았고, 바깥에 돌아올 길을 알려 주자 통했다">
+<Shot src="/img/48/norule.webp" w={1720} h={925} phone={{ src: '/img/48/norule-phone.webp', w: 1170, h: 1842 }} name="norule" alt="노드 1에 flannel과 Calico의 SNAT 규칙이 0개. 바깥의 eth0에 출발지 10.42.1.3이 찍히지만 응답이 없다. 바깥의 경로는 10.42.1.3을 172.18.0.1로 보낸다. 10.42.1.0/24를 172.18.0.4로 보내는 경로를 넣자 10.42.1.3으로 응답이 온다" />
+</Lab>
+
+요청은 바깥 서버까지 갔다. 서버는 10.42.1.3으로 응답했지만, 이 주소가 노드 1에 있다는 것을 모르니 기본 게이트웨이로 보냈다. 그 길을 따라가 보니 응답은 게이트웨이를 지나 더 바깥의 네트워크로 나갔다. 파드 대역으로 가는 경로를 서버에 한 줄 넣자 출발지를 바꾸지 않고도 통했다.
+
+그래서 이 규칙은 바깥이 파드 대역을 모를 때 필요하다. 바깥 라우터가 파드 대역의 길을 안다면 꺼도 되고, 그러면 서버의 접속 기록에 파드 IP가 남는다. 켜 둔 채라면 외부 DB의 허용 목록에는 노드 IP를 적어야 한다(사이에 다른 NAT이 없을 때).
+
+설정을 끌 때 하나 더 볼 것이 있다. `--ip-masq`를 끄고 `flanneld`(v0.24.4)를 다시 띄워도 먼저 넣어 둔 규칙은 노드에 남아 있었다.
+
+<Quiz id="snat" variants={[{"q":"클러스터 밖 DB의 허용 목록에 파드 IP를 적었는데 접속이 거절된다. 노드의 SNAT은 켜져 있고, 노드와 DB 사이에 다른 NAT은 없다. 이대로 두고 접속하려면 목록에 무엇을 적어야 할까?","a":"파드가 뜰 수 있는 노드들의 IP","no":["파드 대역 전체","DB가 있는 네트워크의 게이트웨이 IP"],"why":"DB는 노드 IP로 바뀐 출발지를 본다. 파드 대역을 적으려면 SNAT을 끄고, DB 쪽 네트워크가 파드 대역의 길을 알아야 한다.","at":"켜 둔 채라면"},{"q":"노드 1의 파드가 노드 2의 IP로 요청을 보냈다. 노드 2는 어떤 출발지를 볼까? flannel의 SNAT은 켜져 있다.","a":"노드 1의 IP","no":["파드의 IP","노드 2의 IP"],"why":"노드 2가 클러스터 안에 있어도 그 IP는 파드 대역 밖이다. 노드를 나가는 패킷이면 규칙은 목적지가 파드 대역 안인지만 본다.","at":"다른 노드의 IP도 파드 대역 밖이라"},{"q":"flannel의 --ip-masq를 껐는데 바깥 서버에 여전히 노드 IP가 찍힌다. Canal 클러스터고 flannel은 v0.24.4다. 노드에서 무엇을 확인할까?","a":"옛 flannel 규칙과 Calico 규칙","no":["쿠버네티스 Service의 NAT 규칙","flannel.1의 이웃 줄과 FDB 줄"],"why":"설정을 꺼도 옛 규칙은 남고, 그것까지 지워도 Calico의 규칙이 이어받는다. 이웃과 FDB는 다른 노드의 파드로 갈 때만 쓰인다.","at":"먼저 넣어 둔 규칙은 노드에 남아 있었다"}]} />
+
+## 어디까지 되는지로 고장 난 곳을 좁힌다
+
+<Figure caption="다른 노드로만 안 될 때는 초록 줄, 노드 1의 eth0부터 본다">
+<svg width="640" height="374" style="height:374px" role="img" aria-label="정상이면 c까지 간다. 줄이 없으면 노드 1의 eth0에 파드 IP가 그대로 나오고 끝난다. 노드 사이가 막히면 노드 1의 eth0에 VXLAN이 나오지만 노드 2의 eth0에는 닿지 않는다. 노드 2가 꺼지고 이웃 항목이 만료되면 노드 1의 eth0에 ARP 요청만 나온다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">두 eth0를 차례로 보면 원인이 갈린다</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">꺼짐: 노드 2 IP의 MAC을 잊고 ARP로 묻는다</text>
+<rect x="0%" y="208" width="100%" height="44" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="2%" y="109" fill="#F5F5F7" font-size="13.5">a의 cali</text>
+  <line x1="30%" y1="104" x2="100%" y2="104" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="2%" y="169" fill="#F5F5F7" font-size="13.5">flannel.1</text>
+  <line x1="30%" y1="164" x2="46.5%" y2="164" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+  <line x1="66.5%" y1="164" x2="100%" y2="164" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="2%" y="235" fill="#F5F5F7" font-size="13.5" font-weight="700">노드 1 eth0</text>
+<text x="2%" y="301" fill="#F5F5F7" font-size="13.5">노드 2 eth0</text>
+  <line x1="30%" y1="296" x2="100%" y2="296" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="2%" y="361" fill="#F5F5F7" font-size="13.5">c</text>
+  <line x1="30%" y1="356" x2="100%" y2="356" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
+<text x="37%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">정상</text>
+<text x="56.5%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">줄 없음</text>
+<text x="77%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">막힘</text>
+<text x="94%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">꺼짐</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="37%" y1="90" x2="37%" y2="212" stroke="#30D158" stroke-width="2.4"/><svg x="37%" y="211" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="37%" y="235" text-anchor="middle" fill="#30D158" font-size="13" font-weight="700">VXLAN</text><line x1="37%" y1="244" x2="37%" y2="350" stroke="#30D158" stroke-width="2.4"/><svg x="37%" y="349" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="56.5%" y1="90" x2="56.5%" y2="140" stroke="#F5F5F7" stroke-width="2.4"/><svg x="56.5%" y="139" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="56.5%" y="169" text-anchor="middle" fill="#FF8A80" font-size="13">안 거친다</text><line x1="56.5%" y1="180" x2="56.5%" y2="212" stroke="#F5F5F7" stroke-width="2.4"/><svg x="56.5%" y="211" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="56.5%" y="235" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">파드 IP</text><text x="56.5%" y="278" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:1.20s"><line x1="77%" y1="90" x2="77%" y2="212" stroke="#F5F5F7" stroke-width="2.4"/><svg x="77%" y="211" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="77%" y="235" text-anchor="middle" fill="#F5F5F7" font-size="13" font-weight="700">VXLAN</text><text x="77%" y="278" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:1.70s"><line x1="94%" y1="90" x2="94%" y2="170" stroke="#F5F5F7" stroke-width="2.4"/><svg x="94%" y="169" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="94%" y="200" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text><text x="94%" y="235" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">ARP</text></g>
+</svg>
+</Figure>
+
+flannel VXLAN을 쓰는 이 구성에서 세 길 가운데 되는 곳과 안 되는 곳을 먼저 나눈다. 같은 노드의 파드로는 된다면 파드의 장치와 `/32` 줄은 괜찮은 것이다.
+
+다른 노드로만 안 되면 보내는 노드의 `eth0`를 캡처한다. 파드 IP가 그대로 보이면 그 노드로 가는 줄이 없는 것이고, `flanneld`를 본다. VXLAN이 나가면 받는 노드의 `eth0`도 본다. 거기 없으면 노드 사이가 막혔거나 그 노드가 막 꺼진 것이다. 꺼진 지 조금 지나 커널이 그 노드 IP의 MAC을 잊으면 ARP 요청만 나간다. VXLAN이 닿았는데도 안 되면 앞에서 `d`가 `a`로 보냈을 때처럼 받는 노드에 돌아갈 줄이 없는지 본다. 노드 2에 닿기 직전에서 UDP 8472(flannel의 VXLAN 포트)만 막아 보니 세 줄은 모두 멀쩡했고, 같은 노드와 바깥으로는 그대로 됐다. 줄이 있다고 길이 뚫린 것은 아니다.
+
+바깥으로만 안 될 때도 같은 자리를 본다. 출발지가 파드 IP면 SNAT 규칙이 없는 것이다. 노드 IP인데 응답이 없으면 클러스터 밖의 방화벽이나 허용 목록을 본다.
+
+| 증상 | 보내는 노드 `eth0` | 볼 곳 |
+| --- | --- | --- |
+| 다른 노드만 안 됨 | 파드 IP 그대로 | `flanneld`, Node 객체 |
+| 다른 노드만 안 됨 | VXLAN, 받는 노드에는 없음 | 노드 사이 UDP 8472, 노드 상태 |
+| 다른 노드만 안 됨 | ARP 요청만 | 받는 노드가 꺼졌는지 |
+| 다른 노드만 안 됨 | VXLAN, 받는 노드에도 있음 | 받는 노드의 방화벽, 줄, `flanneld` |
+| 바깥만 안 됨 | 파드 IP 그대로 | SNAT 설정 |
+| 바깥만 안 됨 | 노드 IP | 클러스터 밖 |
+
+작은 요청은 되는데 큰 응답에서 멈춘다면 [MTU](/47)를 본다.
+
+## 실습에서 쓴 명령
+
+Docker, kind, kubectl, jq, tcpdump가 있는 리눅스에서 root로 돌린다. 파일은 모두 한 폴더에 둔다. 파드와 노드의 IP는 클러스터를 만들 때마다 달라지니 `up.sh`가 끝에 찍는 값을 쓴다.
+
+```bash title="up.sh — 클러스터와 바깥 서버"
+set -e
+kind create cluster --name jd-k --config - <<'Y'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking: { disableDefaultCNI: true, podSubnet: 10.42.0.0/16, serviceSubnet: 10.43.0.0/16 }
+nodes: [{ role: control-plane }, { role: worker }, { role: worker }]
+Y
+curl -fsSL https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/canal.yaml |
+  sed 's#"10.244.0.0/16"#"10.42.0.0/16"#' | kubectl apply -f - > /dev/null
+kubectl -n kube-system rollout status ds/canal --timeout=400s
+IMG=registry.k8s.io/e2e-test-images/agnhost:2.53
+for p in a:jd-k-worker b:jd-k-worker c:jd-k-worker2; do
+  kubectl run "${p%:*}" --image=$IMG --overrides="{\"spec\":{\"nodeName\":\"${p#*:}\"}}" -- netexec --http-port=8080
+done
+docker run -d --name jd-out --network kind $IMG netexec --http-port=8080
+kubectl wait --for=condition=Ready pod a b c --timeout=180s
+kubectl get pod -o wide
+docker inspect -f '{{.NetworkSettings.Networks.kind.IPAddress}}' jd-out
+```
+
+```bash title="lab.env — . ./lab.env 로 불러 쓴다"
+# on <노드> <명령>: 노드의 네트워크 네임스페이스에서 이 컴퓨터의 명령을 돌린다
+on() { local n=$1; shift; nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$n")" -n "$@"; }
+# ask <파드> <IP>: 파드에서 요청을 보내고, 받은 쪽이 본 출발지를 찍는다
+ask() { kubectl exec "$1" -- curl -s -m 2 -w '\n' "http://$2:8080/clientip"; }
+```
+
+```bash title="trace.sh — bash trace.sh a 10.42.2.2"
+#!/bin/bash
+# trace.sh <파드> <IP>: 새 연결의 첫 패킷이 지나간 장치를 시간 순서로 찍는다
+. ./lab.env
+src=$(kubectl get pod "$1" -o jsonpath='{.status.podIP}') dst=$2 tmp=$(mktemp -d)
+see() { # <노드> <장치> <이름>
+  on "$1" timeout 3 tcpdump -ttlnnq --immediate-mode -T vxlan -i "$2" \
+    "(tcp[13] = 2 and dst port 8080) or (udp dst port 8472 and udp[63] = 2 and udp[52:2] = 8080)" 2> /dev/null |
+    awk -v who="$3" -v s="$src." -v d="$dst." '
+      /VXLAN/ { t = $1; sub(/\.[0-9]+$/, "", $3); sub(/\.8472.*/, "", $5); out = $3 " > " $5 " (VXLAN)"; next }
+      out     { if (index($2, s) && index($4, d)) printf "%s %-18s %s\n", t, who, out; out = ""; next }
+      index($5, d) { sub(/:$/, "", $5); printf "%s %-18s %s > %s\n", $1, who, $3, $5 }' > "$tmp/$1-$2" &
+}
+for n in $(kubectl get nodes -o name | cut -d/ -f2); do
+  [ "$(docker inspect -f '{{.State.Running}}' "$n")" = true ] || continue
+  for d in $(on "$n" ip -o link | grep -oE '(cali[0-9a-f]+|flannel\.1|eth0)@?' | tr -d @ | sort -u); do
+    see "$n" "$d" "${n#jd-k-} $(sed -E 's/^(cali).*/\1/' <<< "$d")"
+  done
+done
+see jd-out eth0 'outside eth0'
+sleep 1; ask "$1" "$dst" > "$tmp/ans"; wait
+sort -n "$tmp"/*-* | cut -d' ' -f2-; echo "seen as: $(cat "$tmp/ans")"; rm -r "$tmp"
+```
+
+```bash title="hits.sh — bash hits.sh jd-k-worker a 172.18.0.5"
+#!/bin/bash
+# hits.sh <노드> <파드> <IP>: 새 연결 하나를 보내고 카운터가 오른 SNAT 규칙을 찍는다
+. ./lab.env
+rules() { docker exec "$1" iptables-save -c -t nat 2> /dev/null | grep -E '\] -A (FLANNEL-POSTRTG|cali-nat-outgoing)' | sed -E 's/ -m comment --comment "[^"]*"//g; s/^\[([0-9]+):[0-9]+\] -A /\1 /'; }
+b=$(rules "$1"); ask "$2" "$3" > /dev/null; a=$(rules "$1")
+paste -d' ' <(cut -d' ' -f1 <<< "$b") - <<< "$a" |
+  awk '{ n = $2 - $1; $1 = $2 = ""; if (n) print "+" n $0; else z++ } END { print "+0  (" z " other rules)" }'
+```
+
+```bash title="add-node.sh — bash add-node.sh jd-k-worker3"
+#!/bin/bash
+# kind 클러스터에 워커를 하나 더 붙인다: add-node.sh jd-k-worker3
+set -e
+# 노드가 넷이면 inotify 인스턴스가 128개로는 모자란다. 원래 값은 inotify.old 에 적어 둔다
+[ -f inotify.old ] || sysctl -n fs.inotify.max_user_instances > inotify.old
+[ "$(cat inotify.old)" -ge 512 ] || sysctl -qw fs.inotify.max_user_instances=512
+n=$1 img=$(docker inspect -f '{{.Config.Image}}' jd-k-worker)
+docker run -d --name "$n" --hostname "$n" --privileged --network kind \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --tmpfs /tmp --tmpfs /run --volume /var --volume /lib/modules:/lib/modules:ro \
+  --cgroupns=private -e KIND_EXPERIMENTAL_CONTAINERD_SNAPSHOTTER \
+  --label io.x-k8s.kind.cluster=jd-k --label io.x-k8s.kind.role=worker "$img" > /dev/null
+until docker exec "$n" test -S /run/containerd/containerd.sock; do sleep 1; done
+join=$(docker exec jd-k-control-plane kubeadm token create --print-join-command)
+docker exec "$n" $join --skip-phases=preflight > /dev/null
+```
+
+```bash title="nosnat.sh — 두 SNAT 설정을 끄고 남은 규칙을 지운다"
+kubectl -n kube-system patch cm canal-config --type=merge -p '{"data":{"masquerade":"false"}}'
+kubectl -n kube-system get ds canal -o yaml | sed 's/- --ip-masq$/- --ip-masq=false/' | kubectl apply -f -
+kubectl -n kube-system rollout status ds/canal --timeout=180s
+kubectl patch ippools.crd.projectcalico.org default-ipv4-ippool --type=merge -p '{"spec":{"natOutgoing":false}}'
+# flannel v0.24.4 는 먼저 넣은 규칙을 지우지 않는다
+for n in jd-k-control-plane jd-k-worker jd-k-worker2; do
+  docker exec "$n" iptables -t nat -D POSTROUTING -m comment --comment 'flanneld masq' -j FLANNEL-POSTRTG
+  docker exec "$n" iptables -t nat -F FLANNEL-POSTRTG
+  docker exec "$n" iptables -t nat -X FLANNEL-POSTRTG
+done
+```
+
+노드가 들어올 때의 화면을 찍은 `events.sh`는 노드 1에서 `ip -4 monitor route neigh`와 `bridge monitor fdb`를, VM에서 `kubectl get node -w`를 함께 돌려 시각을 붙인 것이다. 다 쓰면 `docker rm -fv jd-out jd-k-worker3`과 `kind delete cluster --name jd-k`로 지우고, `add-node.sh`가 올린 값은 `sysctl -w fs.inotify.max_user_instances=$(cat inotify.old)`로 되돌린다.
+
+## 실습 환경과 한계
+
+- 클러스터: Ubuntu 24.04 VM · 커널 6.8.0-147 · arm64 · Docker 29.1.3 · kind 개발판(v0.34.0-alpha) · Kubernetes v1.38.0 · containerd 2.4.3 · Canal(Calico v3.33.1, flannel v0.24.4) · 노드 안의 iptables v1.8.11(nf_tables)
+- 노드 세 대는 한 VM 안의 컨테이너다. 컨트롤 플레인까지 네 대째인 노드 3을 붙일 때는 VM의 `fs.inotify.max_user_instances`를 128에서 512로 올려야 했다. 128에서는 노드 3의 `kubelet`과 `kube-proxy`가 `too many open files` 오류를 냈고, 노드가 `Ready`가 되지 못했다.
+- 바깥 서버도 같은 Docker 네트워크에 있어서 노드와 바로 통한다. 인터넷(1.1.1.1)으로 나갈 때는 VM이 출발지를 한 번 더 바꿨다.
+- 줄이 생기고 없어지는 방식은 Canal의 flannel VXLAN에서 쟀다. Calico만 쓰거나 Cilium을 쓰는 클러스터는 길을 적는 프로그램이 다르다.
+- 노드 3을 껐을 때 노드 1에서는 노드 3의 IP에 대한 이웃 항목이 만료될 때까지 VXLAN이 계속 나갔다. 두 번 재니 9초와 50초였고, 그 뒤로는 ARP 요청만 보였다. 노드들이 같은 L2 네트워크에 있을 때의 일이다.
+- `a`가 노드 1 자신의 IP로 보낸 요청은 노드를 나가지 않아 파드 IP가 그대로 찍혔다.
+- Calico 규칙만 켜 두고 바깥 서버가 든 대역을 둘째 IPPool로 넣자 출발지가 파드 IP로 남았다.
+- `ip-masq-agent`는 문서와 소스로만 확인했고 돌려 보지는 않았다.
+- `rp_filter`의 기본값은 배포판마다 다르다. 이 노드에서는 `all`과 `flannel.1`이 모두 1이었다. 꺼 보니 `d`의 요청은 `a`에 닿았지만, 응답이 `eth0`로 새서 통신은 여전히 되지 않았다.
+- `--ip-masq`가 켜져 있으면 `flanneld`가 5초마다 SNAT 규칙을 확인한다. `POSTROUTING`에서 `FLANNEL-POSTRTG`로 보내는 줄은 세 번 지웠을 때 모두 5초 안에 돌아왔다. 그런데 안쪽의 `MASQUERADE` 줄을 지웠을 때는 `iptables-restore` 오류만 되풀이하고 되살리지 못했다. 그러니 규칙은 설정부터 끄고 지운다. 다시 띄운 뒤에도 옛 규칙이 남는 것은 v0.24.4에서만 재 봤다. 소스로는 v0.25와 v0.26의 `flanneld`는 종료할 때 규칙을 지우고, v0.27.0부터는 그 코드가 없다.
+
+## 정리
+
+파드를 떠난 패킷은 노드의 경로표에서 갈라진다. 다른 노드로 가는 줄은 `flanneld`가 Node 객체를 보고 적고, 객체가 없어질 때 지운다. 출발지는 파드 대역 밖으로 나갈 때만 노드 IP가 된다. 바깥은 파드 대역으로 돌아올 길을 모르기 때문이다. 통신이 안 될 때는 보내는 노드의 `eth0`를 캡처한다. 파드 IP가 그대로 보이면 다른 노드로 가는 줄이나 SNAT 규칙이 빠진 것이다.
+
+## 참고 자료
+
+- [Services, Load Balancing, and Networking, 쿠버네티스 문서](https://kubernetes.io/docs/concepts/services-networking/) (파드 네트워크 모델)
+- [IP Masquerade Agent User Guide, 쿠버네티스 문서](https://kubernetes.io/docs/tasks/administer-cluster/ip-masq-agent/)
+- [ip-masq-agent.go의 기본 대역, ip-masq-agent](https://github.com/kubernetes-sigs/ip-masq-agent/blob/master/cmd/ip-masq-agent/ip-masq-agent.go)
+- [Configure outgoing NAT, Calico 문서](https://docs.tigera.io/calico/latest/networking/configuring/workloads-outside-cluster)
+- [Configuration, flannel 문서](https://github.com/flannel-io/flannel/blob/v0.24.4/Documentation/configuration.md)
+- [kube.go의 Node 감시, flannel v0.24.4](https://github.com/flannel-io/flannel/blob/v0.24.4/pkg/subnet/kube/kube.go)
+- [vxlan_network.go, flannel v0.24.4](https://github.com/flannel-io/flannel/blob/v0.24.4/pkg/backend/vxlan/vxlan_network.go) (이웃, FDB, 경로를 적고 지우는 코드)
+- [iptables.go의 SNAT 규칙, flannel v0.24.4](https://github.com/flannel-io/flannel/blob/v0.24.4/pkg/trafficmngr/iptables/iptables.go)
+- [끝날 때 규칙을 지우는 iptables.go, flannel v0.25.0](https://github.com/flannel-io/flannel/blob/v0.25.0/pkg/trafficmngr/iptables/iptables.go), [그 코드가 빠진 v0.27.0](https://github.com/flannel-io/flannel/blob/v0.27.0/pkg/trafficmngr/iptables/iptables.go)
+- [nat.go의 SNAT 규칙](https://github.com/projectcalico/calico/blob/v3.33.1/felix/rules/nat.go)과 [masq_mgr.go의 IPPool 목록](https://github.com/projectcalico/calico/blob/v3.33.1/felix/dataplane/linux/masq_mgr.go), Calico v3.33.1
+- [ip-sysctl의 rp_filter, 커널 문서](https://docs.kernel.org/networking/ip-sysctl.html)

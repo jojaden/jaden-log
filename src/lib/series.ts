@@ -99,7 +99,7 @@ export const SERIES: Series[] = [
     title: { ko: '쿠버네티스 네트워킹 시리즈', en: 'Kubernetes networking' },
     parts: [
       { id: '46', label: { ko: '파드 IP 할당과 CNI·IPAM', en: 'How CNI and IPAM assign Pod addresses' } },
-      { label: { ko: '같은 노드와 다른 노드의 파드 통신', en: 'Pod traffic within and across nodes' } },
+      { id: '48', label: { ko: '같은 노드와 다른 노드의 파드 통신', en: 'Pod traffic within and across nodes' } },
       { label: { ko: 'ClusterIP와 EndpointSlice', en: 'ClusterIP and EndpointSlices' } },
       { label: { ko: 'kube-proxy와 iptables·IPVS·nftables', en: 'kube-proxy with iptables, IPVS and nftables' } },
       { label: { ko: 'CoreDNS와 서비스 탐색', en: 'Service discovery with CoreDNS' } },
