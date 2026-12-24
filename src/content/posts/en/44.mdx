@@ -1,0 +1,472 @@
+---
+title: "Linux bridge and FDB — Why did C see a ping meant for B?"
+description: "I plugged three veths into a Linux bridge and sent a ping. The first time, C saw only an ARP request. Seven minutes later, C saw the ping itself."
+pubDate: 2026-12-24T14:00:00+09:00
+category: "CS"
+subcategory: "네트워크"
+tags: ["Linux", "bridge", "FDB", "ARP", "tcpdump"]
+---
+
+<Lead>
+I pinged `jd-b` from `jd-a` with `tcpdump` running next door in `jd-c`. On the first ping, C captured a single ARP request and nothing else. Seven quiet minutes later I sent the same ping, and this time the echo request itself showed up at C. Why would C get a frame addressed to B?
+</Lead>
+
+In the [veth post](/en/41), one veth pair joined two namespaces directly. This time there are three. Let's plug them into a Linux bridge and watch from C to see where the bridge sends each frame. Later on, the bridge gets an IP address and carries traffic to another subnet.
+
+<Quiz id="pre" pre variants={[{"q":"Namespaces A, B, and C are plugged into one bridge. How does the bridge find out which port B is on?","a":"From the source MAC of frames B sends","no":["From the destination IP of frames A sends","From the command that gave B its IP"],"why":"The bridge pairs the source MAC of each arriving frame with its port. It ignores IP addresses, so giving B an address tells the bridge nothing about where B is.","at":"records the source MAC along with the port it came in on"}]} />
+
+## Where does a third namespace plug in?
+
+<Figure caption="The far end of all three veths becomes a port on the bridge br0">
+<svg width="640" height="308" style="height:308px" role="img" aria-label="The far ends pa, pb, and pc of the veth pairs from jd-a, jd-b, and jd-c are plugged into bridge br0 inside jd-br" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Three far ends plug into br0</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Each line is one veth pair</text>
+<rect x="1.5%" y="58" width="31.0%" height="82" rx="10" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="17%" y="80" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">jd-a</text>
+<text x="17%" y="104" text-anchor="middle" fill="#F5F5F7" font-size="17" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">va</text>
+<text x="17%" y="126" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.1</text>
+  <line x1="17%" y1="140" x2="17%" y2="214" stroke="#A1A1A6" stroke-width="1.4"/>
+<rect x="34.5%" y="58" width="31.0%" height="82" rx="10" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="50%" y="80" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">jd-b</text>
+<text x="50%" y="104" text-anchor="middle" fill="#F5F5F7" font-size="17" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vb</text>
+<text x="50%" y="126" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.2</text>
+  <line x1="50%" y1="140" x2="50%" y2="214" stroke="#A1A1A6" stroke-width="1.4"/>
+<rect x="67.5%" y="58" width="31.0%" height="82" rx="10" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="83%" y="80" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">jd-c</text>
+<text x="83%" y="104" text-anchor="middle" fill="#F5F5F7" font-size="17" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vc</text>
+<text x="83%" y="126" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.3</text>
+  <line x1="83%" y1="140" x2="83%" y2="214" stroke="#A1A1A6" stroke-width="1.4"/>
+<text x="19%" y="181" fill="#A1A1A6" font-size="13">veth pair</text>
+<rect x="0%" y="192" width="100%" height="112" rx="12" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<rect x="1%" y="214" width="98%" height="44" rx="8" fill="rgba(100,210,255,.10)" stroke="rgba(100,210,255,.55)" stroke-width="1"/>
+<rect x="10%" y="218" width="14%" height="36" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="17%" y="240.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pa</text>
+<rect x="43%" y="218" width="14%" height="36" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="50%" y="240.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pb</text>
+<rect x="76%" y="218" width="14%" height="36" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="83%" y="240.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pc</text>
+<text x="33.5%" y="241" text-anchor="middle" fill="#64D2FF" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">br0</text>
+<text x="50%" y="285" text-anchor="middle" fill="#A1A1A6" font-size="13">namespace jd-br</text>
+</svg>
+</Figure>
+
+Into a bridge. A veth has only two ends, so one pair can't join three namespaces. Each namespace gets its own veth, and the far ends meet in one place: a Linux bridge. It's a device inside the kernel that behaves like a switch, and the interfaces plugged into it are called ports.
+
+Setting `master` on an interface is all it takes to plug it in. I did this for `pa`, `pb`, and `pc`. To keep the MAC addresses readable, A's ends in `0a`, B's in `0b`, and C's in `0c`.
+
+```bash
+ip -n jd-br link set pa master br0 up
+```
+
+<Lab title="Three ports plugged in, no MAC learned yet">
+<Shot src="/img/44/ports.webp" w={1720} h={304} phone={{ src: '/img/44/ports-phone.webp', w: 1170, h: 792 }} name="ports" alt="Three lines for pa, pb, and pc attached to br0, and an empty FDB listing" />
+</Lab>
+
+The second command prints nothing. It reads the FDB (forwarding database), the table that pairs MAC addresses with ports. So far it has no learned (`dynamic`) rows.
+
+## C got one ARP request from the first ping
+
+<Figure cover caption="Only the ARP request, sent to everyone, leaves through two ports. The other three leave through one">
+<svg width="640" height="512" style="height:512px" role="img" aria-label="The four frames of the first ping. Only the ARP request leaves through both pb and pc. The other three leave through a single port" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Only one of four frames reaches C</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The first ping from jd-a to jd-b</text>
+<text x="17%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">va</text>
+<text x="50%" y="74" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vb</text>
+<text x="83%" y="74" text-anchor="middle" fill="#64D2FF" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vc</text>
+  <g class="fx-in" style="--d:0.10s"><circle cx="4.5%" cy="102" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="106.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">1</text><text x="10%" y="107" fill="#F5F5F7" font-size="13.5" font-weight="700">ARP request, to all</text><line x1="17%" y1="118" x2="17%" y2="148" stroke="#F5F5F7" stroke-width="2"/><svg x="17%" y="147" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><line x1="50%" y1="154" x2="50%" y2="124" stroke="#A1A1A6" stroke-width="1.6"/><svg x="50%" y="118" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg><line x1="83%" y1="154" x2="83%" y2="124" stroke="#64D2FF" stroke-width="2.4"/><svg x="83%" y="118" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg><rect x="1%" y="154" width="98%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><rect x="10%" y="158" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="17%" y="172.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pa</text><rect x="43%" y="158" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="50%" y="172.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pb</text><rect x="76%" y="158" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="#64D2FF" stroke-width="1.6"/><text x="83%" y="172.5" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pc</text></g>
+  <g class="fx-in" style="--d:0.55s"><circle cx="4.5%" cy="210" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="214.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">2</text><text x="10%" y="215" fill="#F5F5F7" font-size="13.5" font-weight="700">ARP reply, to A</text><line x1="50%" y1="226" x2="50%" y2="256" stroke="#F5F5F7" stroke-width="2"/><svg x="50%" y="255" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><line x1="17%" y1="262" x2="17%" y2="232" stroke="#A1A1A6" stroke-width="1.6"/><svg x="17%" y="226" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg><rect x="1%" y="262" width="98%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><rect x="10%" y="266" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="17%" y="280.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pa</text><rect x="43%" y="266" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="50%" y="280.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pb</text><rect x="76%" y="266" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="83%" y="280.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pc</text><text x="83%" y="249" text-anchor="middle" fill="#86868B" font-size="13">nothing</text></g>
+  <g class="fx-in" style="--d:1.00s"><circle cx="4.5%" cy="318" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="322.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">3</text><text x="10%" y="323" fill="#F5F5F7" font-size="13.5" font-weight="700">Echo request, to B</text><line x1="17%" y1="334" x2="17%" y2="364" stroke="#F5F5F7" stroke-width="2"/><svg x="17%" y="363" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><line x1="50%" y1="370" x2="50%" y2="340" stroke="#A1A1A6" stroke-width="1.6"/><svg x="50%" y="334" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg><rect x="1%" y="370" width="98%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><rect x="10%" y="374" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="17%" y="388.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pa</text><rect x="43%" y="374" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="50%" y="388.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pb</text><rect x="76%" y="374" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="83%" y="388.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pc</text><text x="83%" y="357" text-anchor="middle" fill="#86868B" font-size="13">nothing</text></g>
+  <g class="fx-in" style="--d:1.45s"><circle cx="4.5%" cy="426" r="10" fill="none" stroke="#A1A1A6" stroke-width="1.4"/><text x="4.5%" y="430.5" text-anchor="middle" fill="#A1A1A6" font-size="12.5" font-weight="700">4</text><text x="10%" y="431" fill="#F5F5F7" font-size="13.5" font-weight="700">Echo reply, to A</text><line x1="50%" y1="442" x2="50%" y2="472" stroke="#F5F5F7" stroke-width="2"/><svg x="50%" y="471" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><line x1="17%" y1="478" x2="17%" y2="448" stroke="#A1A1A6" stroke-width="1.6"/><svg x="17%" y="442" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg><rect x="1%" y="478" width="98%" height="28" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><rect x="10%" y="482" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="17%" y="496.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pa</text><rect x="43%" y="482" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="50%" y="496.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pb</text><rect x="76%" y="482" width="14%" height="20" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="83%" y="496.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pc</text><text x="83%" y="465" text-anchor="middle" fill="#86868B" font-size="13">nothing</text></g>
+</svg>
+</Figure>
+
+With captures running on both A and C, I sent one ping from A to B. `cap.sh` is a small script that starts and stops `tcpdump`.
+
+<Lab title="Four lines at A, one line at C">
+<Shot src="/img/44/first.webp" w={1720} h={623} phone={{ src: '/img/44/first-phone.webp', w: 1170, h: 1362 }} name="first" alt="A captured four lines: ARP request, ARP reply, echo request, echo reply. C captured one line, the ARP request sent to ff:ff:ff:ff:ff:ff" />
+</Lab>
+
+The first frame goes to `ff:ff:ff:ff:ff:ff`, the broadcast address. A doesn't know the MAC for 192.0.2.2 yet, so it asks everyone (the [veth post](/en/41) covers ARP and the neighbor table). A bridge sends a broadcast out of every port except the one it came in on, which is how it reached C.
+
+The other three frames are addressed to either A or B, and none of them went to C. So the bridge already knew which ports A and B were on. Who told it?
+
+## The bridge learns ports from source MACs
+
+<Figure caption="The source MAC is recorded with the ingress port. The destination MAC is looked up in that same table">
+<svg width="640" height="410" style="height:410px" role="img" aria-label="The bridge records the source MAC with the ingress port pa in the FDB, looks up the destination MAC, and sends the frame out through pb" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Record the source, look up the destination</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">A frame from A to B came in through pa</text>
+<rect x="0%" y="58" width="32%" height="66" rx="6" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<rect x="32%" y="58" width="32%" height="66" rx="6" fill="rgba(100,210,255,.10)" stroke="rgba(100,210,255,.55)" stroke-width="1"/>
+<rect x="64%" y="58" width="10.700000000000003%" height="66" rx="6" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<rect x="74.7%" y="58" width="25.299999999999997%" height="66" rx="6" fill="rgba(255,255,255,.015)" stroke="rgba(255,255,255,.16)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="16%" y="82" text-anchor="middle" fill="#A1A1A6" font-size="13">Dest. MAC</text>
+<text x="16%" y="106" text-anchor="middle" fill="#F5F5F7" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:0b</text>
+<text x="48%" y="82" text-anchor="middle" fill="#A1A1A6" font-size="13">Source MAC</text>
+<text x="48%" y="106" text-anchor="middle" fill="#64D2FF" font-size="16" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:0a</text>
+<text x="69.3%" y="96" text-anchor="middle" fill="#86868B" font-size="13">Type</text>
+<text x="87.3%" y="84" text-anchor="middle" fill="#86868B" font-size="13">IP packet</text>
+<text x="87.3%" y="105" text-anchor="middle" fill="#86868B" font-size="13">not read</text>
+<text x="16%" y="142" text-anchor="middle" fill="#86868B" font-size="13">6 bytes</text>
+<text x="48%" y="142" text-anchor="middle" fill="#86868B" font-size="13">6 bytes</text>
+<text x="69.3%" y="142" text-anchor="middle" fill="#86868B" font-size="13">2 bytes</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="48%" y1="150" x2="48%" y2="220" stroke="#64D2FF" stroke-width="2.2"/><svg x="48%" y="219" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="50.5%" y="190" fill="#64D2FF" font-size="14" font-weight="700">First, record</text><text x="50.5%" y="210" fill="#A1A1A6" font-size="13">with ingress port pa</text></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="16%" y1="150" x2="16%" y2="220" stroke="#A1A1A6" stroke-width="1.8"/><svg x="16%" y="219" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="18.5%" y="190" fill="#F5F5F7" font-size="14" font-weight="700">Then look up</text></g>
+<rect x="0%" y="226" width="100%" height="104" rx="10" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="97%" y="316" text-anchor="end" fill="#A1A1A6" font-size="13.5">FDB: MAC and port pairs</text>
+<rect x="3%" y="240" width="42%" height="50" rx="7" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.25)" stroke-width="1"/>
+<text x="24%" y="271" text-anchor="middle" fill="#F5F5F7" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:0b  →  pb</text>
+<rect x="48%" y="240" width="49%" height="50" rx="7" fill="rgba(100,210,255,.10)" stroke="rgba(100,210,255,.55)" stroke-width="1"/>
+<text x="72.5%" y="271" text-anchor="middle" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:0a  →  pa</text>
+  <g class="fx-in" style="--d:1.60s"><line x1="16%" y1="291" x2="16%" y2="362" stroke="#A1A1A6" stroke-width="1.8"/><svg x="16%" y="361" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="18.5%" y="356" fill="#F5F5F7" font-size="14" font-weight="700">Send out</text></g>
+<rect x="3%" y="368" width="26%" height="34" rx="7" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/><text x="16%" y="390" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pb</text>
+</svg>
+</Figure>
+
+A and B did. The ARP request gave away A's port, and the reply gave away B's. A frame carries the sender's MAC as well as the destination's. Each time a frame arrives, the bridge **records the source MAC along with the port it came in on**. Then it looks up the destination MAC to pick the port to send it out of. It never looks at the IP address.
+
+<Lab title="Only A and B, which sent frames, are listed">
+<Shot src="/img/44/learned.webp" w={1720} h={198} phone={{ src: '/img/44/learned-phone.webp', w: 1170, h: 282 }} name="learned" alt="Two FDB rows: 02:00:00:00:00:0a dev pa and 02:00:00:00:00:0b dev pb" />
+</Lab>
+
+There's no row for C. It received the ARP request but hasn't sent anything, and receiving leaves no trace in the table.
+
+If the same MAC later arrives on a different port, the bridge updates the row with the new port. Move a device to another port and the table catches up as soon as that device sends one frame.
+
+<Quiz id="learn" variants={[{"q":"In step 1 of Figure 2, the ARP request left through pb and pc but not pa. Why?","a":"The request came in on pa","no":["A had no row in the FDB","A was not answering ARP"],"why":"A broadcast leaves through every port except the one it arrived on. Whether A has a row in the table does not matter here.","at":"sends a broadcast out of every port except"},{"q":"After the first ping, the FDB had no row for C. What would add one?","a":"C sends a ping to A","no":["C receives an ARP request for A","C keeps its capture running"],"why":"A row appears when a frame with the MAC of C as its source arrives. Receiving or listening tells the bridge nothing about where C is.","at":"receiving leaves no trace in the table"}]} />
+
+## Seven minutes later, C saw the ping
+
+### Only the FDB rows had expired
+
+<Figure caption="A still remembered B's MAC, but the bridge forgot B's port after 314 seconds">
+<svg width="640" height="296" style="height:296px" role="img" aria-label="The neighbor entry in jd-a stayed, but the FDB row for B was removed, and the ping sent after that also showed up at C" data-shape="bar length = how long the row for B lasted" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Only the FDB row expired</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">No pings for 7 minutes after the first</text>
+<text x="2%" y="74" fill="#A1A1A6" font-size="13.5">Neighbor table in jd-a</text>
+<rect x="2.00%" y="84" width="96.00%" height="34" rx="5" fill="rgba(255,255,255,.13)"/>
+<text x="4%" y="106" fill="#F5F5F7" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">192.0.2.2 = …:0b</text>
+<text x="2%" y="148" fill="#A1A1A6" font-size="13.5">FDB in br0</text>
+<rect x="2.00%" y="158" width="62.80%" height="34" rx="5" fill="rgba(255,255,255,.13)"/>
+<text x="4%" y="180" fill="#F5F5F7" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:0b → pb</text>
+  <g class="fx-in" style="--d:0.50s;--t:0.6s"><rect x="64.80%" y="158" width="21.60%" height="34" rx="5" fill="rgba(100,210,255,.10)" stroke="#64D2FF" stroke-dasharray="4 3"/><text x="75.6%" y="180" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">empty</text></g>
+<rect x="86.40%" y="158" width="11.60%" height="34" rx="5" fill="rgba(255,255,255,.13)"/><text x="92.2%" y="180" text-anchor="middle" fill="#F5F5F7" font-size="13">back</text>
+  <line x1="2%" y1="214" x2="98%" y2="214" stroke="#86868B" stroke-width="1.4"/>
+  <line x1="2.00%" y1="210" x2="2.00%" y2="220" stroke="#86868B" stroke-width="1.4"/>
+<text x="2.00%" y="236" text-anchor="start" fill="#A1A1A6" font-size="13">0</text>
+  <line x1="64.80%" y1="210" x2="64.80%" y2="220" stroke="#86868B" stroke-width="1.4"/>
+<text x="64.80%" y="236" text-anchor="middle" fill="#A1A1A6" font-size="13">314 s</text>
+  <line x1="86.40%" y1="200" x2="86.40%" y2="246" stroke="#64D2FF" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="86.40%" y="262" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700">422 s</text>
+<text x="2%" y="262" fill="#F5F5F7" font-size="13.5" font-weight="700">First ping</text>
+<text x="2%" y="284" fill="#A1A1A6" font-size="13">not seen by C</text>
+<text x="98%" y="284" text-anchor="end" fill="#64D2FF" font-size="13.5" font-weight="700">Same ping, now seen by C</text>
+</svg>
+</Figure>
+
+I stopped pinging, waited seven minutes, and read both tables. Then I sent the ping again with a capture running on C.
+
+<Lab title="Neighbor entry kept, FDB empty, echo request at C">
+<Shot src="/img/44/aged.webp" w={1720} h={620} phone={{ src: '/img/44/aged-phone.webp', w: 1170, h: 1122 }} name="aged" alt="After sleep 420, the neighbor table in jd-a still has 02:00:00:00:00:0b for 192.0.2.2 as STALE, the FDB is empty, and C captured one ICMP echo request from A to B" />
+</Lab>
+
+FDB rows have a lifetime. If no frame arrives from a MAC for 300 seconds, the kernel removes its row. In this run both rows were gone 314 seconds after the first ping (the limits section covers why it ran past 300).
+
+Only frames **from** that MAC extend its lifetime. To check, I cut the lifetime to 10 seconds, pinned B's MAC on A, and stopped B from answering pings. Then I pinged every half second. Frames kept flowing to B the whole time, yet from the 21st ping, just past 10 seconds, they showed up at C.
+
+### An unknown destination goes out of every other port
+
+<Figure caption="Same frame, but without a row in the FDB it also leaves through pc">
+<svg width="640" height="446" style="height:446px" role="img" aria-label="With a row for B the frame leaves through pb only. Without one it leaves through both pb and pc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">No row means every other port</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Both are echo requests from A to B</text>
+<rect x="0%" y="58" width="100%" height="182" rx="12" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.13)" stroke-width="1"/>
+<text x="3%" y="82" fill="#F5F5F7" font-size="14" font-weight="700">First ping (after the ARP reply)</text>
+<text x="17%" y="110" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">va</text>
+<text x="50%" y="110" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vb</text>
+<text x="83%" y="110" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vc</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="17%" y1="118" x2="17%" y2="152" stroke="#F5F5F7" stroke-width="2"/><svg x="17%" y="151" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><line x1="50%" y1="158" x2="50%" y2="124" stroke="#A1A1A6" stroke-width="1.8"/><svg x="50%" y="118" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg></g>
+<rect x="1%" y="158" width="98%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<rect x="10%" y="162" width="14%" height="22" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="17%" y="177.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pa</text>
+<rect x="43%" y="162" width="14%" height="22" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="50%" y="177.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pb</text>
+<rect x="76%" y="162" width="14%" height="22" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="83%" y="177.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pc</text>
+<text x="3%" y="218" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">FDB</text>
+<rect x="16%" y="199" width="42%" height="28" rx="6" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.25)" stroke-width="1"/>
+<text x="37%" y="218" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:0b → pb</text>
+<rect x="0%" y="254" width="100%" height="182" rx="12" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.13)" stroke-width="1"/>
+<text x="3%" y="278" fill="#F5F5F7" font-size="14" font-weight="700">Seven minutes later</text>
+<text x="17%" y="306" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">va</text>
+<text x="50%" y="306" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vb</text>
+<text x="83%" y="306" text-anchor="middle" fill="#64D2FF" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vc</text>
+  <g class="fx-in" style="--d:0.90s"><line x1="17%" y1="314" x2="17%" y2="348" stroke="#F5F5F7" stroke-width="2"/><svg x="17%" y="347" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><line x1="50%" y1="354" x2="50%" y2="320" stroke="#A1A1A6" stroke-width="1.8"/><svg x="50%" y="314" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg><line x1="83%" y1="354" x2="83%" y2="320" stroke="#64D2FF" stroke-width="2.4"/><svg x="83%" y="314" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg></g>
+<rect x="1%" y="354" width="98%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<rect x="10%" y="358" width="14%" height="22" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="17%" y="373.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pa</text>
+<rect x="43%" y="358" width="14%" height="22" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="50%" y="373.5" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pb</text>
+<rect x="76%" y="358" width="14%" height="22" rx="5" fill="rgba(18,18,20,1)" stroke="#64D2FF" stroke-width="1.6"/>
+<text x="83%" y="373.5" text-anchor="middle" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pc</text>
+<text x="3%" y="414" fill="#86868B" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">FDB</text>
+<rect x="16%" y="395" width="42%" height="28" rx="6" fill="none" stroke="#64D2FF" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="37%" y="414" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">no row for B</text>
+</svg>
+</Figure>
+
+The FDB had no learned rows before the first ping either. That time A asked with ARP, and B's reply told the bridge its port before the ping went out. This time A still had B's MAC, so it skipped ARP and sent the frame straight to `…:0b`. The bridge had no port on file for that MAC. Instead of dropping the frame, it sent it out of every port except the one it came in on, which is called flooding.
+
+B received it and answered, so the ping succeeded. C saw only the request. That request had already put A back in the table, so B's reply went only to `pa`. The reply restored B's row too.
+
+<Quiz id="age" variants={[{"q":"In Figure 4, the ping at 422 s went out without ARP, yet C saw it. Why?","a":"The bridge forgot the port of B","no":["A forgot the MAC of B","B moved to a different port"],"why":"A still had the MAC of B, so it had no need for ARP. What disappeared was the row for B in the FDB of the bridge.","at":"The bridge had no port on file for that MAC"},{"q":"The MAC of B is pinned on A, and the FDB has just recorded a row for B. From then on, A sends B a UDP packet every second, and B sends no frames at all. With a lifetime of 300 seconds, what happened to the row for B after 10 minutes?","a":"It expired and is gone","no":["It stayed because it was in use"],"why":"Only frames sent by B extend the lifetime. Frames going to B use the row without renewing it.","at":"Frames kept flowing to B the whole time"},{"q":"A knows the MAC of B, but the FDB has no learned rows. A pings B. The request also reaches C, but the reply from B does not. Why?","a":"The bridge learned the port of A from the request","no":["B asked for the MAC of A before it sent the reply","C filtered out a reply that was not meant for it"],"why":"The request came from A, so the row for A was there first. The reply then left through pa alone and never reached C.","at":"That request had already put A back in the table"}]} />
+
+## Give the bridge an IP and it becomes a gateway
+
+<Figure caption="A frame addressed to br0's own MAC goes up to the IP layer instead of out of a port">
+<svg width="640" height="422" style="height:422px" role="img" aria-label="A frame for B leaves through a bridge port. A frame addressed to the MAC of br0 goes up to the IP layer of jd-br and leaves through w0" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Frames for br0 itself go up</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The blue path leads to another subnet</text>
+<rect x="0%" y="58" width="100%" height="236" rx="12" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="3%" y="80" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">jd-br</text>
+<rect x="3%" y="92" width="94%" height="62" rx="10" fill="rgba(100,210,255,.10)" stroke="rgba(100,210,255,.55)" stroke-width="1"/>
+<text x="6%" y="116" fill="#F5F5F7" font-size="14" font-weight="700">IP layer (picks by route)</text>
+<text x="6%" y="139" fill="#A1A1A6" font-size="13">br0 192.0.2.254 · w0 198.51.100.1</text>
+<rect x="3%" y="208" width="63%" height="44" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<rect x="6%" y="214" width="14%" height="32" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="13%" y="235" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pa</text>
+<rect x="49%" y="214" width="14%" height="32" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="56%" y="235" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">pb</text>
+<text x="34.5%" y="235" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">br0 …:f0</text>
+<rect x="78%" y="214" width="17%" height="32" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="86.5%" y="235" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">w0</text>
+<text x="3%" y="187" fill="#A1A1A6" font-size="13">Picks by MAC</text>
+<rect x="0%" y="352" width="26%" height="62" rx="9" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="13.0%" y="377" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">va</text>
+<text x="13.0%" y="399" text-anchor="middle" fill="#A1A1A6" font-size="13">192.0.2.1</text>
+<rect x="43%" y="352" width="26%" height="62" rx="9" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="56.0%" y="377" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vb</text>
+<text x="56.0%" y="399" text-anchor="middle" fill="#A1A1A6" font-size="13">192.0.2.2</text>
+<rect x="73%" y="352" width="27%" height="62" rx="9" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="86.5%" y="377" text-anchor="middle" fill="#F5F5F7" font-size="15" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vd</text>
+<text x="86.5%" y="399" text-anchor="middle" fill="#A1A1A6" font-size="13">198.51.100.7</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="9%" y1="352" x2="9%" y2="253" stroke="#A1A1A6" stroke-width="1.8"/><svg x="9%" y="247" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#A1A1A6"/></svg><line x1="56%" y1="247" x2="56%" y2="346" stroke="#A1A1A6" stroke-width="1.8"/><svg x="56%" y="345" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="17%" y1="352" x2="17%" y2="253" stroke="#64D2FF" stroke-width="2.2"/><svg x="17%" y="247" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg><line x1="35.5%" y1="208" x2="35.5%" y2="161" stroke="#64D2FF" stroke-width="2.4"/><svg x="35.5%" y="155" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg><line x1="86.5%" y1="155" x2="86.5%" y2="207" stroke="#64D2FF" stroke-width="2.4"/><svg x="86.5%" y="206" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><line x1="86.5%" y1="247" x2="86.5%" y2="346" stroke="#64D2FF" stroke-width="2.2"/><svg x="86.5%" y="345" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg></g>
+<text x="38%" y="187" fill="#64D2FF" font-size="13.5" font-weight="700">Up</text>
+<text x="84%" y="187" text-anchor="end" fill="#64D2FF" font-size="13.5" font-weight="700">Out</text>
+<text x="20%" y="324" fill="#64D2FF" font-size="13" font-weight="700">To …:f0</text>
+<text x="54%" y="344" text-anchor="end" fill="#A1A1A6" font-size="13">To …:0b</text>
+</svg>
+</Figure>
+
+Next I connected `jd-d` (198.51.100.7), on another subnet, to `jd-br` with a veth whose far end, `w0`, isn't plugged into `br0`. Then I gave `br0` the address 192.0.2.254 and made it A's default gateway (`gw.sh` in the output below, with its commands in the script at the end). Before that, 192.0.2.254 didn't answer, and without a default route 198.51.100.7 was `Network is unreachable`.
+
+<Lab title="The ping to the other subnet goes to br0's MAC and returns with ttl 63">
+<Shot src="/img/44/gateway.webp" w={1720} h={706} phone={{ src: '/img/44/gateway-phone.webp', w: 1170, h: 1542 }} name="gateway" alt="The reply from 192.0.2.2 has ttl 64 and the one from 198.51.100.7 has ttl 63. The echo requests go to 02:00:00:00:00:0b and 02:00:00:00:00:f0. The FDB lists f0 dev br0 permanent" />
+</Lab>
+
+The echo request for B goes to MAC `0b`. The one for the other subnet goes to `br0` at `f0`, while its destination IP is still 198.51.100.7.
+
+The bridge still looks only at the MAC. Its own `f0` is in the FDB as `permanent`, so this frame isn't sent out of a port and goes up to the IP layer of `jd-br`. That row predates the IP. With an IP, `br0` also answers ARP, so A learns which MAC to use.
+
+The IP layer checks the route table, lowers the TTL by 1, and sends the packet out through `w0`. The reply loses 1 on its way back too, hence 63. This kind of forwarding requires `net.ipv4.ip_forward` to be 1.
+
+<Quiz id="gw" variants={[{"q":"In Figure 6, the frame A sent toward 198.51.100.7 went up to the IP layer at br0. What caused that?","a":"Its destination MAC belongs to br0","no":["Its destination IP belongs to br0","Its destination MAC is not in the FDB"],"why":"The bridge checks the destination MAC and passes its own up. The destination IP was 198.51.100.7 on jd-d, and the MAC of br0 is in the FDB as permanent.","at":"this frame isn’t sent out of a port"},{"q":"A ping from A crosses two gateways to a server on another subnet, and the reply takes the same path back. If the server sends the reply with TTL 64, what ttl does A see?","a":"62","no":["63","60"],"why":"The reply loses 1 at each gateway, which leaves 62. What the outbound trip lowered was the TTL of the request, so it is not subtracted again.","at":"The reply loses 1 on its way back too"}]} />
+
+## Are Pod veths plugged into a bridge too?
+
+<Figure caption="Docker picks the device from the FDB, Calico on the lab server from the route table">
+<svg width="640" height="544" style="height:544px" role="img" aria-label="Docker plugs container veths into docker0 and picks a port from the FDB. Calico uses no bridge and picks a cali device from one IP route per pod" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Same veth, different table</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">What the node-side end attaches to</text>
+<rect x="0%" y="58" width="100%" height="232" rx="12" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.13)" stroke-width="1"/>
+<text x="3%" y="82" fill="#F5F5F7" font-size="14" font-weight="700">Docker: plugged into a bridge</text>
+<rect x="3%" y="146" width="94%" height="38" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<rect x="6%" y="94" width="40%" height="30" rx="8" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="26%" y="114" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.17.0.2 …:3c</text>
+  <line x1="26%" y1="124" x2="26%" y2="151" stroke="#A1A1A6" stroke-width="1.4"/>
+<rect x="6%" y="151" width="40%" height="28" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="26%" y="170" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">veth7326786</text>
+<rect x="54%" y="94" width="40%" height="30" rx="8" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="74%" y="114" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.17.0.3 …:d5</text>
+  <line x1="74%" y1="124" x2="74%" y2="151" stroke="#A1A1A6" stroke-width="1.4"/>
+<rect x="54%" y="151" width="40%" height="28" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="74%" y="170" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">vethc535ed5</text>
+<rect x="3%" y="211" width="94%" height="72" rx="8" fill="rgba(100,210,255,.10)" stroke="rgba(100,210,255,.55)" stroke-width="1"/>
+<text x="3%" y="199" fill="#A1A1A6" font-size="13">Ports of docker0</text>
+<text x="6%" y="252" fill="#F5F5F7" font-size="13.5" font-weight="700">FDB</text>
+<text x="94%" y="237" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:3c → veth7326786</text>
+<text x="94%" y="265" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">…:d5 → vethc535ed5</text>
+<rect x="0%" y="304" width="100%" height="232" rx="12" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.13)" stroke-width="1"/>
+<text x="3%" y="328" fill="#F5F5F7" font-size="14" font-weight="700">Calico: no bridge</text>
+<rect x="6%" y="340" width="40%" height="30" rx="8" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="26%" y="360" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.8</text>
+  <line x1="26%" y1="370" x2="26%" y2="397" stroke="#A1A1A6" stroke-width="1.4"/>
+<rect x="6%" y="397" width="40%" height="28" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="26%" y="416" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali89c6…</text>
+<rect x="54%" y="340" width="40%" height="30" rx="8" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="74%" y="360" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.3</text>
+  <line x1="74%" y1="370" x2="74%" y2="397" stroke="#A1A1A6" stroke-width="1.4"/>
+<rect x="54%" y="397" width="40%" height="28" rx="5" fill="rgba(18,18,20,1)" stroke="rgba(255,255,255,.40)" stroke-width="1"/>
+<text x="74%" y="416" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cali647b…</text>
+<rect x="3%" y="457" width="94%" height="72" rx="8" fill="rgba(100,210,255,.10)" stroke="rgba(100,210,255,.55)" stroke-width="1"/>
+<text x="3%" y="445" fill="#A1A1A6" font-size="13">Not on any bridge</text>
+<text x="6%" y="498" fill="#F5F5F7" font-size="13.5" font-weight="700">Routes</text>
+<text x="94%" y="483" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.8 → cali89c6…</text>
+<text x="94%" y="511" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.3 → cali647b…</text>
+</svg>
+</Figure>
+
+It depends on the CNI, the plugin that connects Pods to the network. For comparison, start with Docker, outside Kubernetes. Two containers on its default network give the same structure we just built.
+
+<Lab title="docker0 is a bridge with an IP address">
+<Shot src="/img/44/docker.webp" w={1720} h={646} phone={{ src: '/img/44/docker-phone.webp', w: 1170, h: 1152 }} name="docker" alt="docker0 has 172.17.0.1/16, the container's default route is via 172.17.0.1, the IPs and MACs of both containers, and the two MACs docker0 has learned with their veths" />
+</Lab>
+
+The container's default route points to 172.17.0.1, the IP of `docker0`, and both container MACs are in the FDB. In Kubernetes, the CNI bridge plugin does the same job. The flannel CNI plugin hands Pods to that bridge plugin unless told otherwise.
+
+Calico on the lab server uses no bridge.
+
+<Lab title="Of 21 cali devices, 0 are plugged into a bridge">
+<Shot src="/img/44/calico.webp" w={1720} h={410} phone={{ src: '/img/44/calico-phone.webp', w: 1170, h: 642 }} name="calico" alt="21 cali devices, 0 of them with a master, and one route each for Pod IPs 10.42.0.3 and 10.42.0.8 to their cali devices" />
+</Lab>
+
+Not one `cali` device has a `master`. Each Pod IP has its own route, and the node picks the device from the route table. When a Pod asks for its gateway, 169.254.1.1, the `cali` device answers with proxy ARP, as the [veth post](/en/41) traced. On a node like this, start with `ip route` rather than the FDB to find a Pod's device.
+
+<Quiz id="cni" variants={[{"q":"On the lower node in Figure 7, you want to know which device a packet to 10.42.0.8 leaves through. Where do you look?","a":"The Pod IP line in ip route","no":["The Pod MAC line in bridge fdb","The master name in ip link"],"why":"The cali devices on this node are not plugged into a bridge, so the FDB plays no part. The route for each Pod IP decides the device.","at":"the node picks the device from the route table"},{"q":"A container on the default Docker network sends a packet to a server on the internet. Whose MAC is the destination of the frame leaving the container?","a":"The docker0 bridge","no":["The target server","The other container"],"why":"For another subnet, the frame goes to the MAC of the default gateway, docker0. The server appears only as the destination IP.","at":"default route points to"}]} />
+
+## Commands used in the lab
+
+You need a Linux lab machine with Bash, iproute2, ping from iputils, and tcpdump. Save this as `bridge-lab.sh` and run `sudo bash bridge-lab.sh`. It uses a 10-second lifetime, finishes within a minute, and deletes the namespaces it created.
+
+```bash
+#!/usr/bin/env bash
+# For the default 300-second lifetime: sudo AGE=30000 WAIT=420 bash bridge-lab.sh
+set -eu
+AGE=${AGE:-1000} WAIT=${WAIT:-25}   # AGE is in hundredths of a second
+if ip netns list | grep '^jd-'; then echo 'a name above is already in use'; exit 1; fi
+trap 'for n in a b c d br; do ip netns del jd-$n 2> /dev/null || true; done' EXIT
+
+ip netns add jd-br
+ip -n jd-br link add br0 address 02:00:00:00:00:f0 type bridge ageing_time "$AGE"
+ip -n jd-br link set br0 up
+i=1
+for n in a b c; do
+  ip netns add jd-$n
+  ip netns exec jd-$n sysctl -qw net.ipv6.conf.all.disable_ipv6=1
+  ip link add v$n netns jd-$n address 02:00:00:00:00:0$n type veth peer name p$n netns jd-br
+  ip -n jd-$n addr add 192.0.2.$i/24 dev v$n
+  ip -n jd-$n link set v$n up
+  ip -n jd-br link set p$n master br0 up
+  i=$((i + 1))
+done
+
+fdb() { echo '-- FDB'; bridge -n jd-br fdb show br br0 dynamic; }
+# watch_ping <where to capture> <destination>: one ping from A while capturing
+watch_ping() {
+  echo "-- capture on v$1, ping $2 from A"
+  ip netns exec jd-$1 tcpdump --immediate-mode -lnteq -i v$1 'arp or icmp' 2> /dev/null &
+  local pid=$!
+  sleep 1
+  ip netns exec jd-a ping -c 1 "$2" | grep ttl
+  sleep 1
+  kill $pid; wait $pid || true
+}
+
+fdb
+watch_ping c 192.0.2.2
+fdb
+echo "-- waiting ${WAIT} s"; sleep "$WAIT"
+ip -n jd-a neigh show dev va
+fdb
+watch_ping c 192.0.2.2
+
+# Use br0 as the gateway to another subnet
+ip netns add jd-d
+ip link add vd netns jd-d type veth peer name w0 netns jd-br
+ip -n jd-d addr add 198.51.100.7/24 dev vd
+ip -n jd-d link set vd up
+ip -n jd-br addr add 198.51.100.1/24 dev w0
+ip -n jd-br link set w0 up
+ip -n jd-br addr add 192.0.2.254/24 dev br0
+ip netns exec jd-br sysctl -qw net.ipv4.ip_forward=1
+ip -n jd-a route add default via 192.0.2.254
+ip -n jd-d route add default via 198.51.100.1
+watch_ping a 198.51.100.7
+```
+
+The `gw.sh` on screen is the set of `ip` commands under `# Use br0 as the gateway to another subnet` in this script. `cap.sh` started and stopped the captures for the screenshots. To try it, remove the `trap` line from the script above so the namespaces stay, then run `cap.sh` as root.
+
+```bash
+#!/usr/bin/env bash
+# ./cap.sh a c : capture on va and vc into a.log and c.log. ./cap.sh stop : stop
+if [ "$1" = stop ]; then
+  sleep 0.5
+  xargs kill < cap.pid
+  sleep 0.3
+  exit
+fi
+: > cap.pid
+for n in "$@"; do
+  ip netns exec jd-$n tcpdump --immediate-mode -lnteq -i v$n 'arp or icmp' \
+    2> /dev/null > >(sed -uE 's/, length [0-9]+//g; s/, id [0-9]+//' > $n.log) &
+  echo $! >> cap.pid
+done
+sleep 1
+```
+
+These commands started and removed the containers in the Docker screenshot.
+
+```bash
+docker run -d --rm --name jd-44-web alpine:3.22 sleep 3600
+docker run -d --rm --name jd-44-cli alpine:3.22 sleep 3600
+docker rm -f jd-44-web jd-44-cli
+```
+
+The FDB lifetime is `ageing_time`, and `ip -d link show br0` prints the default as 30000. The ip-link(8) man page says the unit is seconds, but setting 1000 gave me 10 seconds, so read it as hundredths of a second.
+
+## Lab environment and limits
+
+- Bridge, FDB, gateway, and Docker: Ubuntu 24.04 VM · kernel 6.8.0-147 · arm64 · iproute2 6.1.0 · tcpdump 4.99.4 · Docker 29.1.3
+- The `length` and `id` values are trimmed from the capture screens.
+- Calico node and kernel 4.18 comparison: Rocky Linux 8.10 · kernel 4.18.0-553 · x86_64 · RKE2 v1.28.2 · CNI Canal (Calico and flannel)
+- I ran the same lab on the kernel 4.18 server. It has no tcpdump, so I compared C's received packet count. It rose by one on the first ping, stayed put on a ping right after, and rose by one again once the FDB was empty.
+- The lifetime is 300 seconds, but the rows disappeared 314 seconds after the first ping. For one thing, B rechecked A's MAC with ARP five seconds after that ping, which restarted both lifetimes. For another, an expired row stays until a cleanup the kernel has scheduled (`br_fdb_cleanup`) runs. I ran it once more and timed the cleanup with bpftrace. A cleanup scheduled 4 seconds before the first ping, to run 300 seconds later, ran about 10 seconds late, and both rows disappeared then. That was 307 seconds after the first ping. According to the kernel source, with this VM's `CONFIG_HZ=1000` a 300-second timer is rounded up to the next slot, and slots are about 32 seconds apart.
+- I checked the bridge plugin and flannel only in their docs. Canal on the lab server includes flannel, but Calico is the part that connects Pods.
+- iptables rules can apply to bridged frames (`br_netfilter`). The namespaces here had no rules, and turning that setting on or off changed neither the captures nor the FDB.
+
+## Wrap-up
+
+<Figure caption="The bridge records the source MAC, then the destination MAC alone decides where the frame goes">
+<svg width="640" height="296" style="height:296px" role="img" aria-label="If the destination MAC is in the FDB the frame leaves through one port. If it is missing it leaves through all other ports. If it is br0 itself it goes up to the IP layer" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The destination MAC picks the branch</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">A frame from A came in through pa</text>
+<rect x="14%" y="58" width="72%" height="48" rx="10" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="50%" y="78" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">A frame arrives</text>
+<text x="50%" y="97" text-anchor="middle" fill="#A1A1A6" font-size="13">Source MAC is recorded first</text>
+  <line x1="50%" y1="106" x2="50%" y2="130" stroke="#A1A1A6" stroke-width="1.4"/>
+  <line x1="16%" y1="130" x2="84%" y2="130" stroke="#A1A1A6" stroke-width="1.4"/>
+  <g class="fx-in" style="--d:0.20s"><line x1="16%" y1="130" x2="16%" y2="150" stroke="#A1A1A6" stroke-width="1.6"/><svg x="16%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="1.1999999999999993%" y="156" width="29.6%" height="62" rx="9" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/><text x="16%" y="181" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">In the FDB</text><text x="16%" y="203" text-anchor="middle" fill="#A1A1A6" font-size="13">…:0b → pb</text><line x1="16%" y1="218" x2="16%" y2="256" stroke="#A1A1A6" stroke-width="1.8"/><svg x="16%" y="255" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="16%" y="284" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">pb</text></g>
+  <g class="fx-in" style="--d:0.60s"><line x1="50%" y1="130" x2="50%" y2="150" stroke="#64D2FF" stroke-width="2"/><svg x="50%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><rect x="32.8%" y="156" width="34.400000000000006%" height="62" rx="9" fill="rgba(100,210,255,.10)" stroke="rgba(100,210,255,.55)" stroke-width="1"/><text x="50%" y="181" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">Unknown MAC</text><text x="50%" y="203" text-anchor="middle" fill="#A1A1A6" font-size="13">not in the FDB</text><line x1="43%" y1="218" x2="43%" y2="256" stroke="#64D2FF" stroke-width="2.2"/><svg x="43%" y="255" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><line x1="57%" y1="218" x2="57%" y2="256" stroke="#64D2FF" stroke-width="2.2"/><svg x="57%" y="255" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="50%" y="284" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">pb · pc</text></g>
+  <g class="fx-in" style="--d:1.00s"><line x1="84%" y1="130" x2="84%" y2="150" stroke="#A1A1A6" stroke-width="1.6"/><svg x="84%" y="149" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><rect x="69.2%" y="156" width="29.599999999999994%" height="62" rx="9" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/><text x="84%" y="181" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">br0 itself</text><text x="84%" y="203" text-anchor="middle" fill="#A1A1A6" font-size="13">…:f0</text><line x1="84%" y1="218" x2="84%" y2="256" stroke="#A1A1A6" stroke-width="1.8"/><svg x="84%" y="255" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="84%" y="284" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">IP layer</text></g>
+</svg>
+</Figure>
+
+Both pings started with no learned rows in the FDB. On the first one, A asked with ARP, and B's reply told the bridge its port. Seven minutes later A still knew B's MAC and skipped ARP. The bridge no longer knew B's port when the echo request arrived, so it sent the request to C as well.
+
+If frames between bridged containers turn up somewhere they shouldn't, run `bridge fdb show br <bridge>`. Check that the destination MAC has a row, and which port it names. A learned row appears or moves only when that MAC sends a frame.
+
+<Quiz id="move" variants={[{"q":"With pb still up, a second device with the same MAC and IP as B appears behind pc. It has not sent anything yet, and the FDB still lists the MAC of B on pb. Where does a frame from A to that MAC go?","a":"Only to pb","no":["Only to pc","To both pb and pc"],"why":"The row points to pb, so the frame leaves through pb alone. In my test the row changed to pc only after the new device sent a ping, and later frames then went to pc.","at":"only when that MAC sends a frame"},{"q":"A, B, and C share one bridge and one subnet. The MAC of C is pinned on B, and B streams logs to C, which sends no frames at all. A capture on A keeps showing those frames. What do you check first?","a":"Whether the FDB has a row for C","no":["Whether A has C as a neighbor","Whether B routes through A"],"why":"Without a row for C, the destination, the bridge sends those frames to A as well. The neighbor table on A matters only when A is sending.","at":"Check that the destination MAC has a row"}]} />
+
+## References
+
+- [bridge(8)](https://man7.org/linux/man-pages/man8/bridge.8.html)
+- [ip-link(8): ageing_time](https://man7.org/linux/man-pages/man8/ip-link.8.html)
+- [Ethernet Bridging, Linux kernel docs](https://docs.kernel.org/networking/bridge.html)
+- [br_input.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/net/bridge/br_input.c)
+- [br_fdb.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/net/bridge/br_fdb.c)
+- [timer.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/kernel/time/timer.c)
+- [Docker bridge network driver](https://docs.docker.com/engine/network/drivers/bridge/)
+- [CNI bridge plugin](https://www.cni.dev/plugins/current/main/bridge/)
+- [flannel CNI plugin](https://github.com/flannel-io/cni-plugin)
+- [Calico FAQ: 169.254.1.1](https://docs.tigera.io/calico/latest/reference/faq)
