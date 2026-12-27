@@ -485,11 +485,11 @@ nodes:
 - role: control-plane
 - role: worker
 E
-kind create cluster --config kind-lab.yaml
-kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
-kubectl -n kube-system rollout status ds/calico-node --timeout=240s
-kubectl run jd-w1 --image=alpine:3.22 --overrides='{"spec":{"nodeName":"jd-k-worker"}}' -- sleep 1d
-kubectl run jd-c1 --image=alpine:3.22 --overrides='{"spec":{"nodeName":"jd-k-control-plane"}}' -- sleep 1d
+kind create cluster --config kind-lab.yaml &&
+kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml &&
+kubectl -n kube-system rollout status ds/calico-node --timeout=240s &&
+kubectl run jd-w1 --image=alpine:3.22 --overrides='{"spec":{"nodeName":"jd-k-worker"}}' -- sleep 1d &&
+kubectl run jd-c1 --image=alpine:3.22 --overrides='{"spec":{"nodeName":"jd-k-control-plane"}}' -- sleep 1d &&
 kubectl wait --for=condition=Ready pod/jd-w1 pod/jd-c1 --timeout=120s
 
 docker exec jd-k-worker ip route
