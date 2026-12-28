@@ -1,6 +1,6 @@
 ---
-title: "Linux routing and IP forwarding — How far did the failed ping get?"
-description: "Two pings ended in the same 100% packet loss. One request vanished at the first router. The other reached its destination, which even sent a reply."
+title: "Linux routing and IP forwarding — Why only the containers lose the internet"
+description: "The server can reach the internet, but the containers on it can't. Their packets get out only if the server forwards them like a router. How Linux picks a route, and how to find where a packet stopped."
 pubDate: 2026-12-24T15:00:00+09:00
 category: "CS"
 subcategory: "네트워크"
@@ -8,14 +8,58 @@ tags: ["Linux", "routing", "ip_forward", "subnet", "tcpdump"]
 ---
 
 <Lead>
-I pinged a server two routers away and made it fail in two different ways. The screen said `100% packet loss` both times. In one case the request vanished at the first router. In the other, the server received the request and even sent a reply. How do you find out where a packet stopped?
+Sometimes a server can reach the internet but the containers on it can't. The container is `Up`, and its IP hasn't changed. A packet from a container gets out only if the server passes it on, and here the server isn't doing that. Once you know how Linux picks a route and forwards packets, you can find where one stopped.
 </Lead>
 
-The [bridge post](/en/44) ended with a bridge that had an IP address and carried traffic one hop into another subnet. This time there are two routers, and A, R1, R2, and D form a line. Each one is a network namespace, with a capture running on every link.
+In the [bridge post](/en/44), containers talked to each other inside one server. This time we leave that server. Whether a container goes out to the internet or a Kubernetes Pod reaches a Pod on another node, a Linux server is doing the job of a router.
 
-<Quiz id="pre" pre variants={[{"q":"There are two routers between A and D. A sent an echo request, and D replied. What decides the path of that reply?","a":"The route table at each hop on its way","no":["A record of the routers the request crossed","The route table on A, which sent the request"],"why":"The reply is a new packet, so D and each router pick a route from their own tables. The request carries no list of the routers it crossed.","at":"the reply is routed anew at every hop"}]} />
+<Quiz id="pre" pre variants={[{"q":"A container pinged a distant server two routers away, and the server replied. What decides the path of that reply?","a":"The route table at each hop on its way","no":["A record of the routers the request crossed","The route table on the container that sent it"],"why":"The reply is a new packet, so the distant server and each router pick a route from their own tables. The request carries no list of the routers it crossed.","at":"the reply is routed anew at every hop"}]} />
 
-## The prefix length sets what you can reach directly
+## To let a container out, the server becomes a router
+
+<Figure cover caption="A container's way out has one extra step, where the server passes the packet on">
+<svg width="640" height="424" style="height:424px" role="img" aria-label="A program on the server goes straight out through eth0. A packet from a container enters docker0 and leaves through eth0 only if the server forwards it, which needs ip_forward set to 1" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The server passes on container packets</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Its own programs go straight to eth0</text>
+<rect x="0%" y="56" width="100%" height="300" rx="12" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="3%" y="78" fill="#A1A1A6" font-size="13">one server</text>
+<rect x="4%" y="90" width="44%" height="56" rx="10" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="26%" y="114" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">container</text>
+<text x="26%" y="135" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.17.0.2</text>
+<rect x="54%" y="90" width="44%" height="56" rx="10" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="76%" y="114" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">server program</text>
+<text x="76%" y="135" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">curl</text>
+<rect x="4%" y="176" width="44%" height="32" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="26%" y="197" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">docker0</text>
+<rect x="4%" y="238" width="44%" height="56" rx="9" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/>
+<text x="26%" y="262" text-anchor="middle" fill="#64D2FF" font-size="14.5" font-weight="700">server forwards</text>
+<text x="26%" y="283" text-anchor="middle" fill="#64D2FF" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">ip_forward = 1</text>
+<rect x="4%" y="318" width="94%" height="30" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="51%" y="338" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+<text x="50%" y="414" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">internet</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="26%" y1="147" x2="26%" y2="169" stroke="#A1A1A6" stroke-width="2"/><svg x="26%" y="168" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><line x1="26%" y1="209" x2="26%" y2="231" stroke="#A1A1A6" stroke-width="2"/><svg x="26%" y="230" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><line x1="26%" y1="295" x2="26%" y2="311" stroke="#64D2FF" stroke-width="2.4"/><svg x="26%" y="310" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="76%" y1="147" x2="76%" y2="311" stroke="#A1A1A6" stroke-width="2"/><svg x="76%" y="310" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg></g><line x1="50%" y1="349" x2="50%" y2="390" stroke="#A1A1A6" stroke-width="2"/><svg x="50%" y="389" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg>
+</svg>
+</Figure>
+
+A router takes packets meant for someone else and passes them on. Linux does this when `net.ipv4.ip_forward` is 1 and doesn't when it's 0. It picks where to send them from its **route table**, the list you see when you run `ip route`.
+
+I started a container called `jd-45-app` and changed only the server's `ip_forward`, to 0. Then I made the same HTTP request to 1.1.1.1 from the server and from the container.
+
+```console title="The server gets an answer, the container times out"
+$ sysctl -w net.ipv4.ip_forward=0
+net.ipv4.ip_forward = 0
+$ curl -s -o /dev/null -m 3 -w '%{http_code}\n' http://1.1.1.1
+301
+$ docker exec jd-45-app wget -T 3 -q -O /dev/null http://1.1.1.1
+wget: download timed out
+```
+
+The `301` is the HTTP status that 1.1.1.1 answered with. The container's request got as far as `docker0` but never showed up on `eth0`, the network card facing out. When I set the value back to 1, the container got answers again. Docker turns this on when it starts. If some other configuration later writes 0 over it, this is what you get.
+
+Packets travel the same way whether there's one server or several. **Each machine on the way passes the packet on by the most specific route in its own table. The reply finds its way from scratch too.** What decides whether you need a router at all?
+
+## The prefix length sets what you can reach without a router
 
 <Figure caption="The same 192.0.2.100 is inside the subnet with /24 and outside it with /26">
 <svg width="640" height="314" style="height:314px" role="img" aria-label="With 192.0.2.1/24, 192.0.2.100 is inside the subnet. With /26 the subnet ends at .63, so .100 is outside" data-shape="bar width = directly reachable addresses" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -39,7 +83,7 @@ The [bridge post](/en/44) ended with a bridge that had an IP address and carried
 </svg>
 </Figure>
 
-The `/24` in `192.0.2.1/24` says that the first 24 bits name the network. The other 8 give 256 addresses. A `/26` leaves 6 bits, or 64 addresses, so the network ends at 192.0.2.63. A range like this is called a subnet.
+The `/24` in `192.0.2.1/24` says that the first 24 bits name the network. The other 8 give 256 addresses. A `/26` leaves 6 bits, or 64 addresses, so the network ends at 192.0.2.63. A range like this is called a subnet. You send directly to anyone inside it and hand packets to a router only when they leave it.
 
 When you give a device an address, the kernel also adds a route to that subnet ([veth post](/en/41)). So a different prefix length means a different route.
 
@@ -50,6 +94,8 @@ When you give a device an address, the kernel also adds a route to that subnet (
 `ip route get` shows the route the kernel would pick, without sending a packet.
 
 ## Outside the subnet, each link gets its own destination MAC
+
+To see two routers at work, I connected four network namespaces in a line: A, R1, R2, and D. Think of A as the container, R1 as the server it runs on, and D as a server far away. With a capture running on every link, I pinged D from A.
 
 <Figure caption="The destination IP never changes. The destination MAC and TTL differ on each link">
 <svg width="640" height="424" style="height:424px" role="img" aria-label="Three links from A to D. The destination IP stays 198.51.100.7, the destination MAC becomes that of R1, R2, then D, and the TTL goes 64, 63, 62" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -80,7 +126,7 @@ When you give a device an address, the kernel also adds a route to that subnet (
 </svg>
 </Figure>
 
-D (198.51.100.7) is outside A's subnet, so A follows its default route. `via 192.0.2.254` means "hand it to R1." A asks for R1's MAC and puts it in the frame as the destination, while the destination IP stays D's. On an Ethernet link, the address after `via` is only used to find that MAC and never goes into the packet.
+D (198.51.100.7) is outside A's subnet, so A follows its default route. `via 192.0.2.254` means "hand it to R1." To send over a link, you need the MAC, the address of the network card at the other end. A asks for R1's MAC with ARP and uses it as the destination, while the destination IP stays D's. The address after `via` is only used to find that MAC and never goes into the packet.
 
 <Lab title="The same request, captured on three links">
 <Shot src="/img/45/trip.webp" w={1720} h={580} phone={{ src: '/img/45/trip-phone.webp', w: 1170, h: 1302 }} name="trip" alt="The default route on A and the request on three links. The destination MAC is 1a, 21, then 0d, the ttl is 64, 63, then 62, and the destination IP is always 198.51.100.7" />
@@ -90,7 +136,7 @@ The destination MAC belongs to whoever receives the frame next on that link. If 
 
 A router lowers the TTL by 1 each time it forwards a packet. If that makes it 0, the router drops the packet and tells the sender. With `-t 1`, ping got `Time to live exceeded` from R1. With `-t 2`, it came from R2.
 
-<Quiz id="path" variants={[{"q":"A device has the address 192.0.2.1/26, and there are no other routes. What happens to a packet for 192.0.2.50?","a":"It leaves directly through that device","no":["It fails because there is no route","It leaves through a gateway first"],"why":"With /26 the subnet covers .0 through .63, so .50 is directly reachable. No route to a gateway was ever added.","at":"the network ends at 192.0.2.63"},{"q":"In Figure 2, the frame A sent had the MAC of R1 as its destination. Why did A not use the MAC of D?","a":"The route it followed has a via","no":["D did not answer the ARP request","The destination IP became that of R1"],"why":"When the chosen route has a via, A asks for the MAC of that gateway and uses it. A never asks for the MAC of D, and the destination IP stays that of D.","at":"If the route has a"},{"q":"There are three routers on the way to a server. Which one drops a packet sent with a TTL of 2?","a":"The second router","no":["The first router","The third router"],"why":"The first router lowers it to 1 and forwards it. At the second it reaches 0, so that router drops the packet and notifies the sender.","at":"the router drops the packet and tells the sender"}]} />
+<Quiz id="path" variants={[{"q":"A device has the address 192.0.2.1/26, and there are no other routes. What happens to a packet for 192.0.2.50?","a":"It leaves directly through that device","no":["It fails because there is no route","It leaves through a gateway first"],"why":"With /26 the subnet covers .0 through .63, so .50 is directly reachable. No route to a gateway was ever added.","at":"the network ends at 192.0.2.63"},{"q":"In Figure 3, the frame A sent had the MAC of R1 as its destination. Why did A not use the MAC of D?","a":"The route it followed has a via","no":["D did not answer the ARP request","The destination IP became that of R1"],"why":"When the chosen route has a via, A asks for the MAC of that gateway and uses it. A never asks for the MAC of D, and the destination IP stays that of D.","at":"If the route has a"},{"q":"There are three routers on the way to a server. Which one drops a packet sent with a TTL of 2?","a":"The second router","no":["The first router","The third router"],"why":"The first router lowers it to 1 and forwards it. At the second it reaches 0, so that router drops the packet and notifies the sender.","at":"the router drops the packet and tells the sender"}]} />
 
 ## When two routes match, the longer prefix wins
 
@@ -126,11 +172,11 @@ I attached one more server, E, to R1. Its address, 198.51.100.9, comes from the 
 
 198.51.100.9 matches both. Of the routes that match, the kernel picks **the one with the longest prefix**. A route written as plain `198.51.100.9` covers a single address, so it's a `/32`, and it beats the `/24`. This is longest prefix match, or LPM. E is only one router away, so A sees its replies with ttl 63.
 
-The order you add routes in doesn't matter: adding the `/32` first gave the same result. Once I deleted the `/32`, .9 also left through `to-r2`, and the ping failed because R2 couldn't find E. The default route, `0.0.0.0/0`, matches every address. Its prefix is the shortest possible, so it's used only when nothing else matches.
+The order you add routes in doesn't matter. Once I deleted the `/32`, .9 also left through `to-r2`, and the ping failed because R2 couldn't find E. The default route, `0.0.0.0/0`, matches every address. Its prefix is the shortest possible, so it's used only when nothing else matches.
 
-<Quiz id="lpm" variants={[{"q":"A route table sends 10.0.0.0/8 to X, 10.1.0.0/16 to Y, and default to Z. Where does a packet for 10.1.9.9 go?","a":"Y","no":["X","Z"],"why":"All three match, and /16 is the longest. The /8 covers a wider range and loses, and default is used only when nothing else matches.","at":"Of the routes that match"},{"q":"In Figure 3, the /32 route is deleted from R1, and then A pings 198.51.100.9. What does R1 do with the request?","a":"Sends it out through to-r2","no":["Sends it out through to-e","Drops it for lack of a route"],"why":"Without the /32, the /24 still matches this address. That E is attached to R1 makes no difference unless a route says so.","at":"also left through"}]} />
+<Quiz id="lpm" variants={[{"q":"A route table sends 10.0.0.0/8 to X, 10.1.0.0/16 to Y, and default to Z. Where does a packet for 10.1.9.9 go?","a":"Y","no":["X","Z"],"why":"All three match, and /16 is the longest. The /8 covers a wider range and loses, and default is used only when nothing else matches.","at":"Of the routes that match"},{"q":"In Figure 4, the /32 route is deleted from R1, and then A pings 198.51.100.9. What does R1 do with the request?","a":"Sends it out through to-r2","no":["Sends it out through to-e","Drops it for lack of a route"],"why":"Without the /32, the /24 still matches this address. That E is attached to R1 makes no difference unless a route says so.","at":"also left through"}]} />
 
-## With ip_forward off, the request vanished at R1
+## A router with ip_forward off drops packets silently
 
 <Figure caption="Both requests reach R1. With forwarding off, nothing enters the next link">
 <svg width="640" height="382" style="height:382px" role="img" aria-label="With ip_forward at 1 the request passes R1 and R2 and reaches D. At 0 it is dropped at R1 and never enters the next link" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -166,13 +212,13 @@ The order you add routes in doesn't matter: adding the `/32` first gave the same
 </svg>
 </Figure>
 
-R1 has been passing on packets meant for someone else. On Linux, `net.ipv4.ip_forward` controls that. I left the routes alone and set it to 0 on R1.
+Now I recreate the container failure from the start of this post on R1. I left the routes alone and set only `ip_forward` to 0.
 
 <Lab title="to-a has the request, to-r2 has nothing">
 <Shot src="/img/45/off.webp" w={1720} h={663} phone={{ src: '/img/45/off-phone.webp', w: 1170, h: 1362 }} name="off" alt="After ip_forward is set to 0 the ping shows 100% loss. The to-a capture has one request line, the to-r2 capture is empty, and IpInAddrErrors is 1" />
 </Lab>
 
-The capture on `to-a`, the device facing A, has only the request. R1 sent no error back to A. On R1, `IpInAddrErrors` went up by 1. R1 still answered when A pinged 192.0.2.254, because this setting only decides whether R1 forwards packets meant for others. If you can ping the gateway but nothing beyond it, this value is one thing to check.
+The capture on `to-a`, the device facing A, has only the request. R1 sent no error back to A, and `IpInAddrErrors` went up by 1. R1 still answered when A pinged 192.0.2.254, because `ip_forward` only decides whether R1 forwards packets meant for others. So if you can ping the gateway but nothing beyond it, check this value.
 
 ## The request arrived, but the reply never made it back
 
@@ -257,9 +303,9 @@ So when a ping fails, capture at the destination too. If D's capture shows both 
 
 In the same state, I set `rp_filter` to 2 on R2, and D's capture came up empty. `rp_filter` looks up the **source** of each incoming packet in the route table. At 0 it's off. At 2 it drops the packet if there's no route at all to that source. At 1 it also drops the packet if that route points to a different device from the one it arrived on. R2 had no route to A, so it dropped the request on arrival, and `TcpExtIPReversePathFilter` went up by 1.
 
-I had kept it off until now to see where the reply stopped. The default on my Ubuntu 24.04 VM is 2.
+I had kept it off until now to see where the reply stopped. The default on my Ubuntu 24.04 VM is 2. If requests disappear on a server with two or more network cards, suspect this value too.
 
-<Quiz id="back" variants={[{"q":"A router with ip_forward set to 0 receives a request bound for another subnet. If you capture on both of its devices, where does the request show up?","a":"Only on the incoming device","no":["Only on the outgoing device","On both of the devices"],"why":"The request reaches the router but never enters the next link, just as the arrow on the right side of Figure 4 ends at R1.","at":"has only the request"},{"q":"In Figure 5, the unreachable error from R2 went to D and not to A. Why?","a":"D sent the reply that R2 dropped","no":["D is closer to R2 than A is","A is set up to ignore such errors"],"why":"An error goes to the source of the dropped packet. The dropped packet was the reply, and its source was D.","at":"the sender of the dropped packet"},{"q":"A ping to a server shows 100% loss. A capture on the server has one request and one reply. Where do you look next?","a":"Routes on the routers the reply crosses","no":["The ip_forward value on the server that replied","The MAC of the device that got the request"],"why":"The request arrived, so the outbound path is fine. The reply left the server and stopped somewhere on the way back.","at":"the outbound path is fine"}]} />
+<Quiz id="back" variants={[{"q":"A router with ip_forward set to 0 receives a request bound for another subnet. If you capture on both of its devices, where does the request show up?","a":"Only on the incoming device","no":["Only on the outgoing device","On both of the devices"],"why":"The request reaches the router but never enters the next link, just as the arrow on the right side of Figure 5 ends at R1.","at":"has only the request"},{"q":"In Figure 6, the unreachable error from R2 went to D and not to A. Why?","a":"D sent the reply that R2 dropped","no":["D is closer to R2 than A is","A is set up to ignore such errors"],"why":"An error goes to the source of the dropped packet. The dropped packet was the reply, and its source was D.","at":"the sender of the dropped packet"},{"q":"A ping to a server shows 100% loss. A capture on the server has one request and one reply. Where do you look next?","a":"Routes on the routers the reply crosses","no":["The ip_forward value on the server that replied","The MAC of the device that got the request"],"why":"The request arrived, so the outbound path is fine. The reply left the server and stopped somewhere on the way back.","at":"the outbound path is fine"}]} />
 
 ## The same rule explains a Kubernetes node's routes
 
@@ -294,7 +340,7 @@ I had kept it off until now to see where the reply stopped. The default on my Ub
 </svg>
 </Figure>
 
-The lab server in the [veth post](/en/41) is a single node with no routes to others. So I started a two-node kind cluster with Calico in the VM. These are the worker's routes. Each `cali` device is the node end of a Pod's veth pair.
+When a Pod reaches another node, the nodes do the work of R1 and R2. I installed Calico, which handles the Pod network, on two nodes and looked at the worker's routes. Each `cali` device is the node end of a Pod's veth pair.
 
 <Lab title="Pod /32s and the other node's /26 share one table">
 <Shot src="/img/45/node.webp" w={1720} h={733} phone={{ src: '/img/45/node-phone.webp', w: 1170, h: 1692 }} name="node" alt="Routes on jd-k-worker: default, blackhole 10.42.157.192/26, four Pod routes to cali devices, and 10.42.172.0/26 via 172.18.0.3 dev tunl0, followed by three ip route get results" />
@@ -335,15 +381,24 @@ Calico hands out Pod addresses to nodes in `/26` blocks. This node's block is `1
 </svg>
 </Figure>
 
-Pods on the other node aren't listed one by one. A single route, `10.42.172.0/26`, sends all their traffic to that node (172.18.0.3), which then picks from its own `/32`s. A destination that matches nothing else falls through to `default`. Nodes are routers too, and both had `ip_forward` at 1. Pinging from a Pod, I got ttl 63 from the same node and 62 from the other.
+Pods on the other node aren't listed one by one. A single route, `10.42.172.0/26`, sends all their traffic to that node (172.18.0.3), which then picks from its own `/32`s. A destination that matches nothing else falls through to `default`. Both nodes had `ip_forward` at 1. Pinging from a Pod, I got ttl 63 from the same node and 62 from the other.
 
-`tunl0` is a tunnel device that wraps the packet in a second IP header. Here, unlike on an Ethernet link, the `via` address does go into the packet, as the outer destination. The inner destination is still the Pod. The `onlink` on that route tells the kernel to treat the `via` address as directly reachable even though it's outside `tunl0`'s subnet.
+`tunl0` is a tunnel device that wraps the packet in a second IP header. Here the `via` address does go into the packet, as the outer destination. The inner destination is still the Pod. Calico adds every route to the Pod range (10.42).
 
-Calico adds every route to the Pod range (10.42).
-
-<Quiz id="node" variants={[{"q":"A new Pod with the address 10.42.157.197 starts on the node in Figure 7. Which route does the node need for packets to reach it?","a":"10.42.157.197/32 to a cali device","no":["10.42.157.192/26 to tunl0","10.42.0.0/16 to a cali device"],"why":"It takes a /32 to beat the blackhole /26. A /16 is shorter than the /26, so it would still lose to the blackhole.","at":"each Pod with an address in this block has its own"},{"q":"The Pod range of jd-k-control-plane is 10.42.172.0/26. On that node, only the route 10.42.157.192/26 to the worker was deleted. Which route does a packet from there to 10.42.157.196 follow now?","a":"The default route","no":["The blackhole route","A cali device route"],"why":"Of the routes left, only default matches this address. When I deleted it and pinged from a Pod on this node, the request went out to the default gateway and never reached the worker.","at":"A destination that matches nothing else"}]} />
+<Quiz id="node" variants={[{"q":"A new Pod with the address 10.42.157.197 starts on the node in Figure 8. Which route does the node need for packets to reach it?","a":"10.42.157.197/32 to a cali device","no":["10.42.157.192/26 to tunl0","10.42.0.0/16 to a cali device"],"why":"It takes a /32 to beat the blackhole /26. A /16 is shorter than the /26, so it would still lose to the blackhole.","at":"each Pod with an address in this block has its own"},{"q":"The Pod range of jd-k-control-plane is 10.42.172.0/26. On that node, only the route 10.42.157.192/26 to the worker was deleted. Which route does a packet from there to 10.42.157.196 follow now?","a":"The default route","no":["The blackhole route","A cali device route"],"why":"Of the routes left, only default matches this address. When I deleted it and pinged from a Pod on this node, the request went out to the default gateway and never reached the worker.","at":"A destination that matches nothing else"}]} />
 
 ## Commands used in the lab
+
+This makes the container that lost the internet. Don't run it on a server you use, because every container there loses its connection too.
+
+```bash
+docker run -d --name jd-45-app alpine:3.22 sleep 600
+sysctl -w net.ipv4.ip_forward=0
+curl -s -o /dev/null -m 3 -w '%{http_code}\n' http://1.1.1.1
+docker exec jd-45-app wget -T 3 -q -O /dev/null http://1.1.1.1
+sysctl -w net.ipv4.ip_forward=1
+docker rm -f jd-45-app
+```
 
 You need a Linux lab machine with Bash, iproute2, and ping from iputils. Save this as `route-lab.sh` and run `sudo bash route-lab.sh`. It finishes in a few seconds and deletes the namespaces it created. For each ping, it counts the requests reaching D and the replies leaving it.
 
@@ -506,6 +561,7 @@ kind delete cluster --name jd-k
 
 - Routing and forwarding: Ubuntu 24.04 VM · kernel 6.8.0-147 · arm64 · iproute2 6.1.0 · iputils 20240117 · tcpdump 4.99.4
 - Kernel 4.18 comparison: Rocky Linux 8.10 · kernel 4.18.0-553 · x86_64 · iproute2 6.2.0 · iputils s20180629. To see whether an older kernel behaves the same, I reran cases 1 to 5 of `route-lab.sh`, and all of them matched the VM. This server has no tcpdump, so I compared kernel counters instead of captures.
+- Container and server: Docker in the same VM. I set `ip_forward` to 0 with the container running, then back to 1. Turning it off cuts off every container on the server, so do this only on a lab machine.
 - Kubernetes: two kind nodes in the same VM · Kubernetes v1.38.0 · Calico v3.33.1 (IP-in-IP)
 - To see who adds the routes, I rebuilt the cluster and traced the kernel function `fib_table_insert` with bpftrace. A `calico` process added the `/32`s, the other node's `/26`, and the `blackhole`. I captured the tunnel's outer header on the worker's `eth0` in that same cluster.
 - I assigned the MACs on screen so their endings are easy to read. The script above leaves them random. The `length` and `id` values are trimmed from the captures.
@@ -548,9 +604,15 @@ kind delete cluster --name jd-k
 </svg>
 </Figure>
 
-A saw the same screen both times, but the packets stopped in different places. With `ip_forward` off, R1 didn't pass the request on. With the route deleted, R2 had nowhere to send the reply. One round trip takes six routing decisions, and each follows the longest matching prefix in the table at that hop.
+**Each machine on the way passes the packet on by the most specific route in its own table. The reply finds its way from scratch too.** That makes six routing decisions in one round trip. With `ip_forward` off, the request stopped at step 2. With the route deleted, the reply stopped at step 5. A's screen said `100% packet loss` both times.
 
-To narrow it down, capture at the destination and see whether the request arrived. If it did, run `ip route get <sender address>` on the destination and on each router the reply crosses. If it didn't, check the route to the destination and `ip_forward` on the routers the request crosses. With `rp_filter` on, they also need a route back to the sender.
+To find where a packet stopped, narrow it down in this order.
+
+1. **Capture at the destination.** Find out first whether the request arrived. If you can't get into the destination, check whether the request left through the server's outward network card.
+2. **If it didn't, check the way there.** On each router along the path, run `ip route get <destination>` and look at `ip_forward`. For a packet from a container, the first router is the server itself.
+3. **If it did, check the way back.** Run `ip route get <sender address>` on the destination and on each router. With `rp_filter` on, a missing route back makes the router drop the request itself.
+
+If the routes and `ip_forward` are all fine and it still fails, a firewall rule or NAT, which rewrites addresses, may be in the way. This post doesn't cover either.
 
 ## References
 
