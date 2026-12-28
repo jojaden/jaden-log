@@ -1,6 +1,6 @@
 ---
 title: "달라진 AI 사용법 — 플랜 모드부터 코드 읽기까지"
-description: "Claude Code를 만든 Boris Cherny가 1년 전까지 하던 것들을 이제는 안 한다고 말했다. 읽다 보니 대부분 나도 그렇게 썼던 방식이었다."
+description: "Claude Code를 만든 Boris Cherny가 1년 전에 하던 것들을 오래전에 그만뒀거나 바꿨다고 말했다. 읽다 보니 대부분 내가 최근까지 쓰던 방식이었다."
 pubDate: 2026-12-22T10:00:00+09:00
 category: "AI"
 subcategory: "AI 단상"
@@ -8,7 +8,7 @@ tags: ["AI", "Claude Code", "에이전트", "에세이"]
 ---
 
 <Lead>
-Claude Code를 만든 Boris Cherny가 1년 전까지 하던 것들을 이제는 안 한다고 말했다. 읽다 보니 대부분 나도 그렇게 썼던 방식이었다. 그래서 지금은 에이전트를 어떻게 써야 하는지, 그리고 그 답도 금방 낡는다면 무엇을 붙잡아야 하는지 생각해 봤다.
+Claude Code를 만든 Boris Cherny가 1년 전에 하던 것들을 오래전에 그만뒀거나 바꿨다고 말했다. 읽다 보니 대부분 내가 최근까지 쓰던 방식이었다. 그래서 지금은 에이전트를 어떻게 써야 하는지, 그리고 그 답도 금방 낡는다면 무엇을 붙잡아야 하는지 생각해 봤다.
 </Lead>
 
 Boris는 Anthropic에서 Claude Code를 만들었고 지금도 이끌고 있다. 그 전에는 Instagram에 있었고, O'Reilly에서 나온 『Programming TypeScript』를 쓴 사람이기도 하다.[^bio] 전공은 컴퓨터공학이 아니라 경제학이었는데, 창업하려고 학교를 그만뒀다고 한다. 2026년 12월, 그는 Anthropic의 Claude 플랫폼 엔지니어링을 이끄는 Katelyn Lesse와 함께한 인터뷰에서 AI를 쓰는 방식이 어떻게 달라졌는지 이야기했다.
@@ -102,6 +102,14 @@ Boris는 팀에서 IDE를 가장 늦게까지 붙잡은 쪽이었다. Claude가 
 
 내가 여기서 뽑은 방향은 세 가지다. 지시는 작업 하나보다 지켜야 할 상태로 말하고, 내 주의는 여러 세션에 흩지 말고 판단이 필요한 곳에 모은다. 그리고 결과가 맞는지 확인할 장치를 먼저 만든다. Katelyn의 말로는, 시스템이 지켜야 할 불변 조건을 만족하고 의도대로 도는지 확인할 수 있으면 줄 단위 코드를 깊게 볼 일이 드물다. 거꾸로 말하면 불변 조건을 말하지 못하고 확인할 방법이 없으면 맡길 수가 없다.
 
+## 그는 내가 못 쓰는 모델을 먼저 쓴다
+
+그가 1년 전에 하던 것을 나는 최근까지 했다. 내가 게을러서 늦었나 싶었는데, 쓰는 모델부터 다를 수 있다. AI 회사는 새 모델을 밖에 내놓기 전에 안에서 먼저 쓴다. 나는 그 간격이 1~2년쯤 되는 줄 알고 있었다.
+
+찾아보니 공개된 자료에서 확인되는 간격은 그보다 짧다. 내부 사용을 다룬 [2026년 4월 보고서](https://static1.squarespace.com/static/64edf8e7f2b10d716b5ba0e1/t/69f23d454b559e4d86a52d90/1777483077069/Risk+Reporting+for+Developers%27+Internal+AI+Model+Use.pdf)는 가장 뛰어난 모델이 공개되기 전에 보통 몇 주에서 몇 달 동안 안에서 쓰인다고 적었다. GPT-4는 여섯 달쯤이었고, Anthropic의 Claude Mythos Preview는 2월 24일부터 안에서 쓰다가 4월 7일에 발표했다. 그래도 성능 차이는 작지 않은 모양이다. 11월에는 Anthropic과 OpenAI가 공개한 것보다 훨씬 강한 모델을 안에 두고 있다는 [보도](https://thenextweb.com/news/anthropic-openai-staff-fear-unreleased-models-unsafe-axios)가 나왔다.
+
+Boris가 어떤 모델을 쓰면서 플랜 모드를 껐는지는 모른다. 다만 더 나은 모델을 먼저 쓰는 사람이라면, 보조 장치가 필요 없어지는 때도 나보다 먼저 왔을 것 같다. 그래서 그의 말을 지금 당장 따라 할 방법보다는 내 쪽에도 곧 올 변화로 읽었다. 플랜 모드를 끌지는 내가 쓰는 모델에 같은 일을 계획 없이 맡겨 보고 정하면 된다.
+
 ## 이 방식도 두세 달이면 낡는다
 
 위 표를 그대로 따라 하라는 글은 아니다. 이 표도 두세 달 뒤에는 쓸모없는 형식일 수 있다.
@@ -171,5 +179,7 @@ Katelyn은 실제로 일하는 층보다 한 층 아래를 이해하는 것이 �
 
 - [Boris Cherny 소개](https://borischerny.com/about/)
 - [Rich Sutton, The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html)
+- [Risk Reporting for Developers' Internal AI Model Use (2026년 4월)](https://static1.squarespace.com/static/64edf8e7f2b10d716b5ba0e1/t/69f23d454b559e4d86a52d90/1777483077069/Risk+Reporting+for+Developers%27+Internal+AI+Model+Use.pdf)
+- [TNW, 미공개 모델을 둘러싼 Anthropic·OpenAI 내부 우려 보도 (2026년 11월 24일)](https://thenextweb.com/news/anthropic-openai-staff-fear-unreleased-models-unsafe-axios)
 
 [^bio]: 경력은 [본인 소개 페이지](https://borischerny.com/about/)를 따랐고, 학력은 인터뷰에서 본인이 말한 내용이다.
