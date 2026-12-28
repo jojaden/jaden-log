@@ -569,7 +569,9 @@ sleep 0.7
 mkdir -p www
 head -c 200 /dev/zero > www/small
 head -c 1000000 /dev/zero > www/big
-ip netns exec jd-p1 python3 -m http.server 80 -d www > /dev/null 2>&1 &
+# python3 -m http.server looks up its own name in DNS at startup, so without DNS it can take about 30 seconds
+(cd www && exec ip netns exec jd-p1 python3 -c 'import http.server as h, socketserver as s
+s.ThreadingTCPServer(("", 80), h.SimpleHTTPRequestHandler).serve_forever()') > /dev/null 2>&1 &
 sleep 0.5
 ```
 
@@ -660,7 +662,7 @@ ip netns del jd-s2
 
 - VXLAN and MTU: Ubuntu 24.04 VM · kernel 6.8.0-147 · arm64 · iproute2 6.1.0 · tcpdump 4.99.4
 - `flannel.1`: Rocky Linux 8.10 · kernel 4.18.0-553 · x86_64 · flannel v0.22.1. It is a single node, so its neighbor table and FDB have no lines for other nodes. I confirmed in flannel's source that flannel fills them in.
-- I couldn't repeat the MTU tests on 4.18. The `df` option, which controls outer DF, arrived in kernel 5.0. In the v4.18 source, a device like `flannel.1` always sends with DF off. The 4.18 on my server is patched by the distribution, so I couldn't confirm this by measuring.
+- I repeated the MTU tests on the 4.18 kernel of the same server. All seven cases, with different MTU, DF and ICMP settings, gave the same results as the VM. The `df` option, which controls outer DF, arrived in kernel 5.0, but it works on this 4.18, which is patched by the distribution. The original v4.18 does not have it.
 - `up.sh` passes `df unset` even for the default. A device created with no `df` at all also sent outer packets without DF, and the router split the same 702 packets.
 - I turned off TSO, GSO, and GRO, which handle several packets as one large chunk. With them on, a capture may show chunks larger than the MTU.
 - `vx0` was used through routes only, not attached to a bridge. The kernel handles a bridged VXLAN device differently, so results may differ.

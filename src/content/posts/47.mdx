@@ -569,7 +569,9 @@ sleep 0.7
 mkdir -p www
 head -c 200 /dev/zero > www/small
 head -c 1000000 /dev/zero > www/big
-ip netns exec jd-p1 python3 -m http.server 80 -d www > /dev/null 2>&1 &
+# python3 -m http.server는 시작할 때 자기 이름을 DNS로 물어, DNS에 닿지 않는 공간에서는 30초쯤 늦게 뜬다
+(cd www && exec ip netns exec jd-p1 python3 -c 'import http.server as h, socketserver as s
+s.ThreadingTCPServer(("", 80), h.SimpleHTTPRequestHandler).serve_forever()') > /dev/null 2>&1 &
 sleep 0.5
 ```
 
@@ -660,7 +662,7 @@ ip netns del jd-s2
 
 - VXLAN과 MTU: Ubuntu 24.04 VM · 커널 6.8.0-147 · arm64 · iproute2 6.1.0 · tcpdump 4.99.4
 - `flannel.1`: Rocky Linux 8.10 · 커널 4.18.0-553 · x86_64 · flannel v0.22.1. 노드가 한 대라 이웃 표와 FDB에 다른 노드의 줄은 없다. 그 줄을 flannel이 채운다는 것은 flannel 소스에서 확인했다.
-- MTU 실험을 4.18에서 다시 재지는 못했다. 바깥 DF를 고르는 `df` 옵션은 커널 5.0에 들어왔다. 커널 v4.18 소스에서는 `flannel.1` 같은 장치가 늘 DF를 끈 채로 보낸다. 서버의 4.18은 배포판이 고친 커널이라 이것도 재서 확인하지는 못했다.
+- MTU 실험은 같은 서버의 4.18에서도 다시 쟀다. MTU, DF, ICMP를 바꾼 일곱 경우의 결과가 VM과 모두 같았다. 바깥 DF를 고르는 `df` 옵션은 커널 5.0에 들어왔지만, 배포판이 고친 이 4.18에서는 동작했다. v4.18 원본에는 이 옵션이 없다.
 - `up.sh`는 기본값일 때도 `df unset`을 적어 넘긴다. `df`를 아예 빼고 만든 장치도 바깥 패킷에 DF가 없었고, 라우터가 자른 수도 702개로 같았다.
 - 패킷 여러 개를 큰 덩어리 하나로 묶어 다루는 기능(TSO, GSO, GRO)은 껐다. 켜 두면 캡처에 MTU보다 큰 덩어리가 찍힐 수 있다.
 - `vx0`를 브리지에 꽂지 않고 경로로만 썼다. 브리지에 꽂은 VXLAN 장치는 커널이 다른 길로 처리하니 결과가 다를 수 있다.
