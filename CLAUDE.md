@@ -39,13 +39,15 @@ Done when every post in the commit shows `★ 지정한 표지` in the list, or 
 
 The writing rules and checks live in local skills, not in this repo: `blog-post` (the entry point: new post, retrofit, or single fix; rules, shared scripts, checks), `blog-figures` (figures: what to draw, how to draw, figure checks), and `blog-quiz` (quizzes). `.claude/skills/<name>` links to a separate private skills repo, and `.agents/skills/` links on to those. `.claude/skills/README.md` (that repo's README) lists each skill's scope and its scripts, and keeps the improvement log. Commit skill changes in the skills repo (follow the symlink), never in this repo.
 
-When a problem or a user request comes up while writing, sort it before moving on. Fix the post, then improve the skill so it doesn't happen again:
+A skill holds only what helps an agent reach the goal: the goal itself, the shape of the result the user wants, and the few boundaries that must hold. How to get there is the agent's call (2026-12-28, user: spelling out every small thing lowers the agent's ability).
 
-- **Rule**: a judgment call the writer has to make, such as what to draw or how to phrase it. Write it once, in the one skill file that owns the topic. Include the date and the user's words.
-- **Check/tool**: something a script can detect or produce, such as overlaps, ratios, missing quiz anchors, or contact sheets. Extend an existing script or add one, and call it from the skill's check step. Prove the check catches the original failure (rebuild the broken case) and doesn't flag existing posts.
+When a problem or a user request comes up while writing, fix the post first. Then change a skill only when one of these fits:
+
+- **Rule**: the user set or changed a goal, a result shape, or a boundary. Write it as one short line in the one skill file that owns the topic. A mistake that an existing principle already covers adds nothing to the skill.
+- **Check/tool**: a script can detect or produce it, such as overlaps, ratios, missing quiz anchors, or contact sheets. Extend an existing script or add one, and call it from the skill's check step. Prove the check catches the original failure (rebuild the broken case) and doesn't flag existing posts.
 - **Automation**: something that must happen every time without being asked, such as a hook or a bundled command. Ask the user before adding it, and list candidates in the README until then.
 
-When a new rule would change posts that are already published, ask the user which posts to retrofit and in what order before touching them (2026-11-25: /36 first, then /35 → /34 → /30 → /31, one commit per post). Prefer a check over a rule when a script can catch the problem. Add each item to the top of the README improvement log (date · problem · type · where it went), then commit in the skills repo.
+When a new rule would change posts that are already published, ask the user which posts to retrofit and in what order before touching them (2026-11-25: /36 first, then /35 → /34 → /30 → /31, one commit per post). Prefer a check over a rule when a script can catch the problem. Add each skill change to the top of the README improvement log (date · problem · type · where it went), then commit in the skills repo. Cases and dates belong in that log, not in the skill files.
 
 ## Deploy
 
