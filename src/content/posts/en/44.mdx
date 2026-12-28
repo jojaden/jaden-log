@@ -102,7 +102,9 @@ Some Kubernetes setups connect Pods with a bridge as well. Flannel does by defau
 </svg>
 </Figure>
 
-If we do Docker's part ourselves, we can see where the bridge sends each frame, a chunk of data labeled with MAC addresses. The network namespaces `jd-a`, `jd-b`, and `jd-c` stand for three containers, and `br0` is our `docker0`. Each namespace gets its own veth, and the far ends meet at `br0`. Interfaces plugged into a bridge are called ports.
+A bridge does three things. **It records where a sender is, looks up where the receiver is, and if it doesn't know, sends to everyone else.** We can watch each one by doing Docker's part by hand.
+
+Instead of containers I made three network namespaces, the same kind of isolated network space a container gets. Think of `jd-a`, `jd-b`, and `jd-c` as containers A, B, and C, and `br0` as `docker0`. The far end of each veth plugs into `br0`, in a spot called a port.
 
 Setting `master` on an interface is all it takes to plug it in. I did this for `pa`, `pb`, and `pc`. To keep the MAC addresses readable, A's ends in `0a`, B's in `0b`, and C's in `0c`.
 
@@ -116,7 +118,7 @@ ip -n jd-br link set pa master br0 up
 
 The second command reads the FDB. `docker0` had a row for each container, but the new `br0` has no learned (`dynamic`) rows yet. Now let's ping B from A and watch what reaches C, which has no part in it.
 
-## C got one ARP request from the first ping
+## When the receiver is unknown, ask everyone
 
 <Figure caption="Only the ARP request, sent to everyone, leaves through two ports. The other three leave through one">
 <svg width="640" height="512" style="height:512px" role="img" aria-label="The four frames of the first ping. Only the ARP request leaves through both pb and pc. The other three leave through a single port" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -138,11 +140,11 @@ With captures running on both A and C, I sent one ping from A to B. `cap.sh` is 
 <Shot src="/img/44/first.webp" w={1720} h={623} phone={{ src: '/img/44/first-phone.webp', w: 1170, h: 1362 }} name="first" alt="A captured four lines: ARP request, ARP reply, echo request, echo reply. C captured one line, the ARP request sent to ff:ff:ff:ff:ff:ff" />
 </Lab>
 
-The first frame goes to `ff:ff:ff:ff:ff:ff`, the broadcast address. A doesn't know the MAC for 192.0.2.2 yet, so it asks everyone (the [veth post](/en/41) covers ARP and the neighbor table). A bridge sends a broadcast out of every port except the one it came in on, which is how it reached C.
+Container A has B's IP but not its MAC. So it first asks everyone who has 192.0.2.2, and that question is the ARP request (covered in the [veth post](/en/41)). It goes to `ff:ff:ff:ff:ff:ff`, the broadcast address. A bridge sends a broadcast out of every port except the one it came in on, which is how it reached C.
 
 The other three frames are addressed to either A or B, and none of them went to C. So the bridge already knew which ports A and B were on. Who told it?
 
-## The bridge learns ports from source MACs
+## The bridge learns where senders are
 
 <Figure caption="The source MAC is recorded with the ingress port. The destination MAC is looked up in that same table">
 <svg width="640" height="410" style="height:410px" role="img" aria-label="The bridge records the source MAC with the ingress port pa in the FDB, looks up the destination MAC, and sends the frame out through pb" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -175,7 +177,9 @@ The other three frames are addressed to either A or B, and none of them went to 
 </svg>
 </Figure>
 
-A and B did. The ARP request gave away A's port, and the reply gave away B's. A frame carries the sender's MAC as well as the destination's. Each time a frame arrives, the bridge **records the source MAC along with the port it came in on**. Then it looks up the destination MAC to pick the port to send it out of. It never looks at the IP address.
+A and B did. The ARP request gave away A's port, and the reply gave away B's. A frame carries the sender's MAC as well as the destination's. Each time a frame arrives, the bridge **records the source MAC along with the port it came in on**. Then it looks up the destination MAC to pick the port to send it out of. It doesn't look at the IP address here.
+
+That's why Docker doesn't have to fill in the FDB when it starts a container. The first time a container sends anything, `docker0` records where it is.
 
 <Lab title="Only A and B, which sent frames, are listed">
 <Shot src="/img/44/learned.webp" w={1720} h={198} phone={{ src: '/img/44/learned-phone.webp', w: 1170, h: 282 }} name="learned" alt="Two FDB rows: 02:00:00:00:00:0a dev pa and 02:00:00:00:00:0b dev pb" />
@@ -187,7 +191,7 @@ If the same MAC later arrives on a different port, the bridge updates the row wi
 
 <Quiz id="learn" variants={[{"q":"In step 1 of Figure 3, the ARP request left through pb and pc but not pa. Why?","a":"The request came in on pa","no":["A had no row in the FDB","A was not answering ARP"],"why":"A broadcast leaves through every port except the one it arrived on. Whether A has a row in the table does not matter here.","at":"sends a broadcast out of every port except"},{"q":"After the first ping, the FDB had no row for C. What would add one?","a":"C sends a ping to A","no":["C receives an ARP request for A","C keeps its capture running"],"why":"A row appears when a frame with the MAC of C as its source arrives. Receiving or listening tells the bridge nothing about where C is.","at":"receiving leaves no trace in the table"}]} />
 
-## Seven minutes later, C saw the ping
+## The bridge forgets quiet containers
 
 ### Only the FDB rows had expired
 
@@ -216,17 +220,17 @@ If the same MAC later arrives on a different port, the bridge updates the row wi
 </svg>
 </Figure>
 
-Rows in the table don't last forever. I stopped pinging, waited seven minutes, and read both tables. Then I sent the ping again with a capture running on C.
+Containers come and go, so the bridge can't trust a recorded port forever. Each row has a lifetime. I stopped pinging, waited seven minutes, and read both tables. Then I sent the ping again with a capture running on C.
 
 <Lab title="Neighbor entry kept, FDB empty, echo request at C">
 <Shot src="/img/44/aged.webp" w={1720} h={620} phone={{ src: '/img/44/aged-phone.webp', w: 1170, h: 1122 }} name="aged" alt="After sleep 420, the neighbor table in jd-a still has 02:00:00:00:00:0b for 192.0.2.2 as STALE, the FDB is empty, and C captured one ICMP echo request from A to B" />
 </Lab>
 
-FDB rows have a lifetime. If no frame arrives from a MAC for 300 seconds, the kernel removes its row. In this run both rows were gone 314 seconds after the first ping (the limits section covers why it ran past 300).
+If no frame arrives from a MAC for 300 seconds, the kernel removes its row. In this run both rows were gone 314 seconds after the first ping (the limits section covers why it ran past 300).
 
-Only frames **from** that MAC extend its lifetime. To check, I cut the lifetime to 10 seconds, pinned B's MAC on A, and stopped B from answering pings. Then I pinged every half second. Frames kept flowing to B the whole time, yet from the 21st ping, just past 10 seconds, they showed up at C.
+Only frames **from** that MAC extend its lifetime. I kept B from answering. Frames kept flowing to B the whole time, yet its row expired (conditions at the end). A container that only receives gets forgotten, however busy it is.
 
-### An unknown destination goes out of every other port
+### If it doesn't know, it sends to everyone else
 
 <Figure caption="Same frame, but without a row in the FDB it also leaves through pc">
 <svg width="640" height="446" style="height:446px" role="img" aria-label="With a row for B the frame leaves through pb only. Without one it leaves through both pb and pc" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -267,13 +271,13 @@ Only frames **from** that MAC extend its lifetime. To check, I cut the lifetime 
 </svg>
 </Figure>
 
-The FDB had no learned rows before the first ping either. That time A asked with ARP, and B's reply told the bridge its port before the ping went out. This time A still had B's MAC, so it skipped ARP and sent the frame straight to `…:0b`. The bridge had no port on file for that MAC. Instead of dropping the frame, it sent it out of every port except the one it came in on, which is called flooding.
+On the first ping, A asked with ARP, and B's reply told the bridge its port before the ping went out. This time A still had B's MAC, so it skipped ARP and sent the frame straight to `…:0b`. The bridge had no port on file for that MAC. Instead of dropping the frame, it sent it out of every port except the one it came in on, which is called flooding.
 
-B received it and answered, so the ping succeeded. Flooding isn't a fault. It can happen on `docker0` when a container has been quiet for a while. C saw only the request. That request had already put A back in the table, so B's reply went only to `pa`. The reply restored B's row too.
+B received it and answered, so the ping succeeded. Flooding isn't a fault. But containers on one bridge can see each other's frames this way. If they shouldn't, put them on separate Docker networks, each with its own bridge. C saw only the request. That request had already put A back in the table, so B's reply went only to `pa`. The reply restored B's row too.
 
 <Quiz id="age" variants={[{"q":"In Figure 5, the ping at 422 s went out without ARP, yet C saw it. Why?","a":"The bridge forgot the port of B","no":["A forgot the MAC of B","B moved to a different port"],"why":"A still had the MAC of B, so it had no need for ARP. What disappeared was the row for B in the FDB of the bridge.","at":"The bridge had no port on file for that MAC"},{"q":"The MAC of B is pinned on A, and the FDB has just recorded a row for B. From then on, A sends B a UDP packet every second, and B sends no frames at all. With a lifetime of 300 seconds, what happened to the row for B after 10 minutes?","a":"It expired and is gone","no":["It stayed because it was in use"],"why":"Only frames sent by B extend the lifetime. Frames going to B use the row without renewing it.","at":"Frames kept flowing to B the whole time"},{"q":"A knows the MAC of B, but the FDB has no learned rows. A pings B. The request also reaches C, but the reply from B does not. Why?","a":"The bridge learned the port of A from the request","no":["B asked for the MAC of A before it sent the reply","C filtered out a reply that was not meant for it"],"why":"The request came from A, so the row for A was there first. The reply then left through pa alone and never reached C.","at":"That request had already put A back in the table"}]} />
 
-## Give the bridge an IP and it becomes a gateway
+## On the way out, the bridge is the gateway
 
 <Figure caption="A frame addressed to br0's own MAC goes up to the IP layer instead of out of a port">
 <svg width="640" height="422" style="height:422px" role="img" aria-label="A frame for B leaves through a bridge port. A frame addressed to the MAC of br0 goes up to the IP layer of jd-br and leaves through w0" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -311,7 +315,9 @@ B received it and answered, so the ping succeeded. Flooding isn't a fault. It ca
 </svg>
 </Figure>
 
-`docker0` had an IP, so let's give `br0` one too. I connected `jd-d` (198.51.100.7), on another subnet, to `jd-br` with a veth whose far end, `w0`, isn't plugged into `br0`. Then I gave `br0` the address 192.0.2.254 and made it A's default gateway (`gw.sh` in the output below, with its commands in the script at the end). Before that, 192.0.2.254 didn't answer, and without a default route 198.51.100.7 was `Network is unreachable`.
+The bridge ignores IPs, so why does `docker0` have one? `docker0` is a switch for containers, and also the server's own network card on that switch. That's why it has an IP and a MAC. Containers send outbound packets to it, handing them to the server.
+
+Let's try it on `br0`. I connected `jd-d` (198.51.100.7), on another subnet, to `jd-br` with a veth whose far end, `w0`, isn't plugged into `br0`. Then I gave `br0` the address 192.0.2.254 and made it A's default gateway (`gw.sh` in the output below, with its commands in the script at the end). Before that, 192.0.2.254 didn't answer, and without a default route 198.51.100.7 was `Network is unreachable`.
 
 <Lab title="The ping to the other subnet goes to br0's MAC and returns with ttl 63">
 <Shot src="/img/44/gateway.webp" w={1720} h={706} phone={{ src: '/img/44/gateway-phone.webp', w: 1170, h: 1542 }} name="gateway" alt="The reply from 192.0.2.2 has ttl 64 and the one from 198.51.100.7 has ttl 63. The echo requests go to 02:00:00:00:00:0b and 02:00:00:00:00:f0. The FDB lists f0 dev br0 permanent" />
@@ -319,7 +325,7 @@ B received it and answered, so the ping succeeded. Flooding isn't a fault. It ca
 
 The echo request for B goes to MAC `0b`. The one for the other subnet goes to `br0` at `f0`, while its destination IP is still 198.51.100.7.
 
-The bridge still looks only at the MAC. Its own `f0` is in the FDB as `permanent`, so this frame isn't sent out of a port and goes up to the IP layer of `jd-br`. That row predates the IP. With an IP, `br0` also answers ARP, so A learns which MAC to use.
+The bridge still looks only at the MAC. When the destination is `br0` itself, this frame isn't sent out of a port and goes up to the IP layer of `jd-br`, which plays the server.
 
 The IP layer checks the route table, lowers the TTL by 1, and sends the packet out through `w0`. The reply loses 1 on its way back too, hence 63. This kind of forwarding requires `net.ipv4.ip_forward` to be 1.
 
@@ -377,7 +383,7 @@ Calico on the lab server uses no bridge.
 <Shot src="/img/44/calico.webp" w={1720} h={410} phone={{ src: '/img/44/calico-phone.webp', w: 1170, h: 642 }} name="calico" alt="21 cali devices, 0 of them with a master, and one route each for Pod IPs 10.42.0.3 and 10.42.0.8 to their cali devices" />
 </Lab>
 
-Not one `cali` device has a `master`. Each Pod IP has its own route, and the node picks the device from the route table. When a Pod asks for its gateway, 169.254.1.1, the `cali` device answers with proxy ARP, as the [veth post](/en/41) traced. On a node like this, start with `ip route` rather than the FDB to find a Pod's device.
+Not one `cali` device has a `master`. Each Pod IP has its own route, and the node picks the device from the route table. On a node like this, start with `ip route` rather than the FDB to find a Pod's device.
 
 <Quiz id="cni" variants={[{"q":"On the lower node in Figure 8, you want to know which device a packet to 10.42.0.8 leaves through. Where do you look?","a":"The Pod IP line in ip route","no":["The Pod MAC line in bridge fdb","The master name in ip link"],"why":"The cali devices on this node are not plugged into a bridge, so the FDB plays no part. The route for each Pod IP decides the device.","at":"the node picks the device from the route table"},{"q":"A container on the default Docker network sends a packet to a server on the internet. Whose MAC is the destination of the frame leaving the container?","a":"The docker0 bridge","no":["The target server","The other container"],"why":"For another subnet, the frame goes to the MAC of the default gateway, docker0. The server appears only as the destination IP.","at":"default route points to"}]} />
 
@@ -412,13 +418,13 @@ Not one `cali` device has a `master`. Each Pod IP has its own route, and the nod
 </svg>
 </Figure>
 
-First, check that both containers are on the same Docker network. A container on a new network plugs into a new bridge, and a Docker rule dropped all 3 pings I sent there. After `docker network connect` put both on one network, ping worked.
+First, check that both containers are on the same Docker network. A container on a new network plugs into a new bridge, and a firewall rule added by Docker dropped all 3 pings I sent from `docker0` to it. After `docker network connect` put both on one network, ping worked.
 
 If they already share a network, check these. Replace `docker0` with your bridge.
 
 1. Read the number from `docker exec <container> cat /sys/class/net/eth0/iflink`, and find the veth with that number in `ip link` on the server.
 2. If that veth isn't in `ip -br link show master docker0`, it has come off the bridge.
-3. If `bridge fdb show br docker0` lists the destination MAC with another veth, frames go there.
+3. If `bridge fdb show br docker0` lists the destination MAC with another veth, frames go there. Two containers with the same MAC cause this.
 
 A missing row for the destination MAC isn't a fault. The frame leaves through all the other ports, like the ping after seven minutes. If everything looks right and it still fails, check the firewall rules.
 
@@ -519,6 +525,7 @@ The FDB lifetime is `ageing_time`, and `ip -d link show br0` prints the default 
 - Calico node and kernel 4.18 comparison: Rocky Linux 8.10 · kernel 4.18.0-553 · x86_64 · RKE2 v1.28.2 · CNI Canal (Calico and flannel)
 - I ran the same lab on the kernel 4.18 server. It has no tcpdump, so I compared C's received packet count. It rose by one on the first ping, stayed put on a ping right after, and rose by one again once the FDB was empty.
 - The lifetime is 300 seconds, but the rows disappeared 314 seconds after the first ping. For one thing, B rechecked A's MAC with ARP five seconds after that ping, which restarted both lifetimes. For another, an expired row stays until a cleanup the kernel has scheduled (`br_fdb_cleanup`) runs. I ran it once more and timed the cleanup with bpftrace. A cleanup scheduled 4 seconds before the first ping, to run 300 seconds later, ran about 10 seconds late, and both rows disappeared then. That was 307 seconds after the first ping. According to the kernel source, with this VM's `CONFIG_HZ=1000` a 300-second timer is rounded up to the next slot, and slots are about 32 seconds apart.
+- I tested the expiry of a receive-only container with a 10-second lifetime. With B's MAC pinned on A and B not answering, I pinged every half second, and C saw them from the 21st ping.
 - I checked the bridge plugin and flannel only in their docs. Canal on the lab server includes flannel, but Calico is the part that connects Pods.
 - iptables rules can apply to bridged frames (`br_netfilter`). The namespaces here had no rules, and turning that setting on or off changed neither the captures nor the FDB.
 
@@ -539,7 +546,7 @@ The FDB lifetime is `ageing_time`, and `ip -d link show br0` prints the default 
 </svg>
 </Figure>
 
-Containers on the same Docker network meet at a bridge, and the bridge uses its FDB to send frames only toward the right container. Both pings in the lab started with no learned rows in the FDB. On the first one, A asked with ARP, and B's reply told the bridge its port. Seven minutes later A still knew B's MAC and skipped ARP. The bridge no longer knew B's port when the echo request arrived, so it sent the request to C as well.
+Containers on the same Docker network meet at a bridge. It records where a sender is, looks up the receiver, and sends to everyone else if it doesn't know. Only traffic for the outside goes to the bridge's own MAC and up to the server. 
 
 If frames between bridged containers turn up somewhere they shouldn't, run `bridge fdb show br <bridge>`. Check that the destination MAC has a row, and which port it names. A learned row appears or moves only when that MAC sends a frame.
 
