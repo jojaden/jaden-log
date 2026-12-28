@@ -1,6 +1,6 @@
 ---
-title: "Calico and Felix — why can't I reach a Running Pod?"
-description: "New Pod e is Running and 1/1. It has an IP, and the node even has a route to that IP. Requests from another Pod still get no reply."
+title: "Kubernetes Calico and Felix — When only the new Pod can't connect"
+description: "Existing Pods are fine, but the one you just started can't connect. In Calico, a program called Felix writes each node's routes and firewall rules. What it does, and what to check when a Pod is blocked."
 pubDate: 2026-12-24T22:00:00+09:00
 category: "Infra"
 subcategory: "Kubernetes"
@@ -8,18 +8,14 @@ tags: ["Kubernetes", "Calico", "Felix", "CNI", "iptables"]
 ---
 
 <Lead>
-New Pod `e` is Running and `1/1`. It has an IP, and the node even has a route to that IP. Requests from another Pod still get no reply. What is missing?
+Sometimes existing Pods work fine and only the Pod you just started can't connect, though it is `Running` and has an IP. Or you create a NetworkPolicy and it blocks nothing. On a cluster that uses Calico, both can mean that Felix, a program on each node, isn't doing its job. Once you know what Felix writes on a node, you can check line by line what is missing.
 </Lead>
 
-<Lab title="c on the same node replies, new Pod e does not">
-<Shot src="/img/49/s1.webp" w={1720} h={517} phone={{ src: '/img/49/s1-phone.webp', w: 1170, h: 732 }} name="s1" alt="Pod e is 1/1 Running and jd-k-worker2 has a /32 route to it through a cali device. The request from a to e gets no reply, and the one from a to c gets HTTP 200" />
-</Lab>
-
-`ask` runs `curl` from the first Pod to the second. `a` runs on `jd-k-worker`, and `c` and `e` run on `jd-k-worker2`. I'll call them node 1 and node 2. On node 2 I had already frozen one Calico program, called Felix.
+In the [Pod networking post](/en/48), a Pod's packets split up at the node's route table. This one is about who writes those routes and the firewall rules, and who keeps them right. Calico is a CNI plugin that builds the Pod network, and it also enforces NetworkPolicy, which allows or blocks traffic between Pods.
 
 <Quiz id="pre" pre variants={[{"q":"You delete the one route on a node that leads to Pod b and do nothing else. If Calico is healthy on that node, what happens to the route?","a":"It returns on its own within two minutes","no":["It returns the moment you delete it","It returns only after you recreate the Pod"],"why":"Felix does not notice the deletion itself. It rereads all routes on a schedule and fills the gap then, with no need to recreate the Pod.","at":"came back on its own"}]} />
 
-## Who writes what on a node
+## Calico turns each node into a router
 
 <Figure cover caption="The CNI plugin writes once per Pod, and Felix keeps writing for as long as it runs">
 <svg width="640" height="436" style="height:436px" role="img" aria-label="Felix on the node watches Pod, IPPool, and NetworkPolicy on the Kubernetes API server and syncs routes and rules in the kernel. Typha can sit in between. The CNI plugin creates the device when a Pod is created, and BIRD reads kernel routes and tells other nodes" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -47,6 +43,16 @@ New Pod `e` is Running and `1/1`. It has an IP, and the node even has a route to
 </svg>
 </Figure>
 
+When a Pod starts or a policy changes, it's recorded in the Kubernetes API. Felix watches for that and copies it into the kernel of its own node. **The kernel carries the packets, and Felix keeps the kernel's routes and rules in line with what Kubernetes says.** So when Felix stops, existing traffic goes on, and only new writes wait.
+
+I froze Felix on node 2 and started a new Pod, `e`. `ask` runs `curl` from the first Pod to the second. `a` is on node 1 (`jd-k-worker`), and `c` and `e` are on node 2 (`jd-k-worker2`).
+
+<Lab title="c on the same node replies, new Pod e does not">
+<Shot src="/img/49/s1.webp" w={1720} h={517} phone={{ src: '/img/49/s1-phone.webp', w: 1170, h: 732 }} name="s1" alt="Pod e is 1/1 Running and jd-k-worker2 has a /32 route to it through a cali device. The request from a to e gets no reply, and the one from a to c gets HTTP 200" />
+</Lab>
+
+`e` is `1/1`, and the node even has a route to it. To find what's missing, you first need to know what the node should have.
+
 Calico runs one `calico-node` Pod on each node, with several programs inside.
 
 <Lab title="felix and bird run separately in one container">
@@ -61,11 +67,11 @@ Calico runs one `calico-node` Pod on each node, with several programs inside.
 | BIRD | Tells other nodes about routes over BGP, a protocol routers use to share them. confd writes its config |
 | Typha | On large clusters, fans datastore updates out to Felix |
 
-The `calico.yaml` I used runs without Typha. `rules` in the screenshot prints matched packets, next stop, and outgoing device for each rule covered below.
+`rules` prints matched packets, next stop, and outgoing device for each rule.
 
-None of these programs carries packets. The kernel does. A Pod's device [isn't plugged into a bridge](/en/41), so the node [looks at its route table](/en/45) and forwards the packet. Each node works as a router, and Felix writes its configuration.
+None of these programs carries packets. A Pod's device [isn't plugged into a bridge](/en/41), so the node [looks at its route table](/en/45) and forwards the packet. Each node works as a router, and Felix writes its configuration.
 
-Felix also wrote the `tunl0` routes to other nodes. `tunl0` puts a Pod's packet inside a packet between nodes, a method called IPIP. Felix writes these routes by default since v3.33. Before that, BIRD did.
+Felix also wrote the `tunl0` routes to other nodes here. `tunl0` puts a Pod's packet inside a packet between nodes.
 
 ## A Pod needs a device, a route, and a rule
 
@@ -93,7 +99,7 @@ To deliver a packet to Pod `b`, the kernel on node 1 needs three things: the `ca
 
 Both programs write the `/32`. The CNI plugin adds it while creating the Pod, and later Felix (v3.32 and up) replaces it with one that has `metric 1024`, a route's priority value. On those versions, a `/32` with no `metric`, like the one for `e` in the first screenshot, is one Felix hasn't touched yet.
 
-Only Felix writes the rule. `cali-to-wl-dispatch` is an iptables chain that sorts packets entering Pods by device (`wl` stands for workload). It has one line per device, which hands packets to a `cali-tw-` chain with that Pod's policies. With several devices, similar names may be grouped into subchains such as `cali-to-wl-dispatch-a`. The last line drops packets headed for any device not listed.
+Only Felix writes the rule. `cali-to-wl-dispatch` is an iptables chain that sorts packets entering Pods by device (`wl` stands for workload). It has one line per device, which hands packets to a `cali-tw-` chain with that Pod's policies. The last line drops packets headed for any device not listed.
 
 <Quiz id="pieces" variants={[{"q":"The CNI plugin works, but Felix has not started yet on that node. What will a Pod created now be missing?","a":"The rule for packets entering the Pod","no":["The cali device of the Pod on the node","The /32 route to the IP of the Pod"],"why":"The CNI plugin adds the device and the route while creating the Pod. The rule appears only once Felix runs.","at":"Only Felix writes the rule"},{"q":"A node running Calico v3.33 has /32 routes for two Pods. One has metric 1024 and the other has no metric. Who wrote the one without a metric?","a":"The CNI plugin","no":["Felix","The kubelet on the node"],"why":"Since v3.32, Felix writes the same route again with metric 1024. Without it, the route is still the one the CNI plugin added.","at":"touched yet"},{"q":"What takes a packet headed for a Pod and hands it to the device of that Pod?","a":"The kernel on the node","no":["Felix on the node","The BIRD daemon on the node"],"why":"Felix only writes the routes and rules the kernel looks at. That is why packets keep using written routes even while Felix is away.","at":"None of these programs carries packets"}]} />
 
@@ -212,7 +218,7 @@ Next I deleted both the rule and the `/32` of `b`, then started a Pod on that no
 <Shot src="/img/49/s5.webp" w={1720} h={241} phone={{ src: '/img/49/s5-phone.webp', w: 1170, h: 342 }} name="s5" alt="After the rule and the route are deleted together, the rule is back within a second and the route is back at the next route check" />
 </Lab>
 
-Before changing a rule table, Felix rereads the whole table. That's how the missing rule of `b` came back. With nothing to change, it rereads every 3 minutes (`iptablesRefreshInterval`), and after a write it checks again at the 5, 10, and 20 second marks, doubling each time. On two quiet nodes, a deleted rule took 89 and 119 seconds to return, but only 4 on both when deleted again right after.
+Before changing a rule table, Felix rereads the whole table. That's how the missing rule of `b` came back. Even with nothing to change, it rereads at least every 3 minutes (`iptablesRefreshInterval`). On two quiet nodes, a deleted rule was back in 89 and 119 seconds.
 
 ### Felix goes by the device and the tag
 
@@ -268,7 +274,7 @@ The `/32` routes of Pods don't carry 80 (they show `proto boot` in the earlier s
 <text x="0%" y="124" fill="#A1A1A6" font-size="13">new Pod</text>
   <g class="fx-in" style="--d:0.20s"><text x="24%" y="116" fill="#A1A1A6" font-size="13">CNI</text>  <line x1="33%" y1="112" x2="43%" y2="112" stroke="#F5F5F7" stroke-width="1.4"/><line x1="57%" y1="112" x2="64%" y2="112" stroke="#F5F5F7" stroke-width="1.4"/><svg x="64%" y="112" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#F5F5F7"/></svg>  <line x1="43%" y1="112" x2="57%" y2="112" stroke="#F5F5F7" stroke-width="1.4" stroke-dasharray="4 3"/></g>
 <text x="66%" y="117" fill="#F5F5F7" font-size="13">device, /32 added</text>
-  <g class="fx-in" style="--d:0.50s"><text x="24%" y="157" fill="#FFB340" font-size="13">Rule</text>  <line x1="33%" y1="152" x2="39%" y2="152" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="158" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:0.50s"><text x="24%" y="157" fill="#FFB340" font-size="13">Rule</text>  <line x1="33%" y1="152" x2="36%" y2="152" stroke="#FFB340" stroke-width="1.4"/><text x="38.5%" y="158" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
 <text x="66%" y="157" fill="#FF8A80" font-size="13" font-weight="700">no rule</text>
 <text x="66%" y="177" fill="#FF8A80" font-size="13" font-weight="700">e unreachable</text>
   <line x1="0%" y1="190" x2="42%" y2="190" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
@@ -277,14 +283,14 @@ The `/32` routes of Pods don't carry 80 (they show `proto boot` in the earlier s
 <text x="0%" y="234" fill="#A1A1A6" font-size="13">old Pod</text>
   <g class="fx-in" style="--d:0.70s"><text x="24%" y="226" fill="#A1A1A6" font-size="13">CNI</text>  <line x1="33%" y1="222" x2="43%" y2="222" stroke="#F5F5F7" stroke-width="1.4"/><line x1="57%" y1="222" x2="64%" y2="222" stroke="#F5F5F7" stroke-width="1.4"/><svg x="64%" y="222" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#F5F5F7"/></svg>  <line x1="43%" y1="222" x2="57%" y2="222" stroke="#F5F5F7" stroke-width="1.4" stroke-dasharray="4 3"/></g>
 <text x="66%" y="227" fill="#F5F5F7" font-size="13">device, /32 gone</text>
-  <g class="fx-in" style="--d:1.00s"><text x="24%" y="267" fill="#FFB340" font-size="13">Rule</text>  <line x1="33%" y1="262" x2="39%" y2="262" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="268" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:1.00s"><text x="24%" y="267" fill="#FFB340" font-size="13">Rule</text>  <line x1="33%" y1="262" x2="36%" y2="262" stroke="#FFB340" stroke-width="1.4"/><text x="38.5%" y="268" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
 <text x="66%" y="267" fill="#F5F5F7" font-size="13">rule stays</text>
 <text x="66%" y="287" fill="#A1A1A6" font-size="13">points nowhere</text>
   <line x1="0%" y1="300" x2="42%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
   <line x1="58%" y1="300" x2="100%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
 <text x="0%" y="324" fill="#F5F5F7" font-size="13.5" font-weight="700">Policy</text>
 <text x="0%" y="344" fill="#A1A1A6" font-size="13">block c</text>
-  <g class="fx-in" style="--d:1.50s"><text x="24%" y="339" fill="#FFB340" font-size="13">Rule</text>  <line x1="33%" y1="334" x2="39%" y2="334" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="340" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:1.50s"><text x="24%" y="339" fill="#FFB340" font-size="13">Rule</text>  <line x1="33%" y1="334" x2="36%" y2="334" stroke="#FFB340" stroke-width="1.4"/><text x="38.5%" y="340" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
 <text x="66%" y="339" fill="#F5F5F7" font-size="13">rules unchanged</text>
 <text x="66%" y="359" fill="#A1A1A6" font-size="13">c still reachable</text>
 </svg>
@@ -471,9 +477,11 @@ If the rule command prints nothing, check `nft list ruleset` first. Since v3.32,
 
 If only the `/32` is missing, look again in 100 seconds. If it's back, something deleted it. If not, Felix is frozen or reading a wrong value. That value, the WorkloadEndpoint, is built from the Pod object when the datastore is the Kubernetes API, so check `podIP` first. If that's right and you run Typha, see if failing nodes share one.
 
-If only the rule is missing, Felix is behind or frozen, even if `calico-node` says `1/1`. The 40 seconds above were for a fully frozen process. If Felix answers health checks but can't do its work, `1/1` lasts longer. With stale data, it stays `1/1`.
+If only the rule is missing, Felix is behind or frozen, even if `calico-node` says `1/1`.
 
-If only requests from other nodes fail, check the sending node for the `/26` route of the receiving node. If everything is there, look at the policies in the `cali-tw-` chain, then at the program in the Pod.
+If only requests from other nodes fail, check that the sending node has a route to the receiving node’s `/26`. If everything is there, look at the policies in the `cali-tw-` chain, then at the program in the Pod.
+
+If only a new policy has no effect, suspect Felix too. While Felix was frozen, the rule for `c` stayed in place and only the policy blocking it had no effect. Start a new Pod on that node and see whether its rule appears. That shows at once whether Felix is working.
 
 ## Commands used in the lab
 
@@ -614,6 +622,7 @@ For the first screenshot I froze Felix with `docker exec jd-k-worker2 kill -STOP
 ## Lab environment and limits
 
 - Ubuntu 24.04 VM · kernel 6.8.0-147 · arm64 · Docker 29.1.3 · kind development build (v0.34.0-alpha) · Kubernetes v1.38.0 · containerd 2.4.3 · Calico v3.33.1 (flannel v0.24.4 in Canal)
+- Since Calico v3.33, Felix writes the IPIP routes to other nodes by default. Up to v3.32, BIRD did.
 - `calico.yaml` with its defaults: the Kubernetes API as the datastore, IPIP encapsulation, and no Typha. kube-proxy runs in iptables mode. Felix has `nftablesMode` set to `Auto` (`Disabled` up to v3.31), so it followed kube-proxy and chose iptables (the nf_tables backend). With nftables or eBPF, the rules live elsewhere and the timing may differ.
 - 90 seconds, 3 minutes, and `metric 1024` (`ipv4NormalRoutePriority`, new in v3.32) are the Felix defaults in v3.33. The Canal manifest shortens the rule interval to 60 seconds.
 - I froze Felix with `SIGSTOP`. I didn't measure a Felix that crashes on its own, or one that runs but fails to write rules.
@@ -621,7 +630,7 @@ For the first screenshot I froze Felix with `docker exec jd-k-worker2 kill -STOP
 
 ## Summary
 
-Felix watches the datastore and keeps routes and rules in the kernel in sync with it. The kernel carries the packets, so existing Pods stay reachable when Felix freezes. Only new writes have to wait: new Pods, new policies, and restoring deleted routes. A deleted `/32` is back within a little over 90 seconds. If it isn't, or if it's removed after you add it, check whether Felix is alive and what `podIP` says in the Pod object.
+**The kernel carries the packets, and Felix keeps the kernel's routes and rules in line with what Kubernetes says.** Existing Pods stay reachable when Felix freezes. Only new writes have to wait: new Pods, new policies, and restoring deleted routes. A deleted `/32` is back within a little over 90 seconds. If it isn't, or if it's removed after you add it, check whether Felix is alive and what `podIP` says in the Pod object.
 
 ## References
 

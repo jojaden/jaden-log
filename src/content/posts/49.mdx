@@ -1,6 +1,6 @@
 ---
-title: "Calico와 Felix — Running 파드에 왜 연결이 안 될까?"
-description: "새 파드 e는 Running이고 1/1이다. IP도 받았고, 노드에는 그 IP로 가는 경로까지 있다. 그런데 다른 파드에서 보낸 요청에는 응답이 없다."
+title: "쿠버네티스 Calico와 Felix — 새로 띄운 파드만 통신이 안 될 때"
+description: "원래 있던 파드는 멀쩡한데 새로 띄운 파드만 통신이 안 될 때가 있다. Calico에서는 노드마다 도는 Felix가 경로와 방화벽 규칙을 적는다. Felix가 하는 일과 막혔을 때 볼 차례를 정리한다."
 pubDate: 2026-12-24T22:00:00+09:00
 category: "Infra"
 subcategory: "Kubernetes"
@@ -8,18 +8,14 @@ tags: ["Kubernetes", "Calico", "Felix", "CNI", "iptables"]
 ---
 
 <Lead>
-새 파드 `e`는 Running이고 `1/1`이다. IP도 받았고, 노드에는 그 IP로 가는 경로까지 있다. 그런데 다른 파드에서 보낸 요청에는 응답이 없다. 무엇이 빠졌을까?
+원래 있던 파드는 멀쩡한데 새로 띄운 파드만 통신이 안 될 때가 있다. 파드는 `Running`이고 IP도 받았다. NetworkPolicy를 새로 만들었는데 막히지 않을 때도 있다. Calico를 쓰는 클러스터라면 둘 다 노드에서 도는 Felix가 할 일을 못 하고 있어서일 수 있다. Felix가 노드에 무엇을 적는지 알면, 무엇이 빠졌는지 한 줄씩 확인할 수 있다.
 </Lead>
 
-<Lab title="같은 노드의 c는 응답하고, 새로 띄운 e는 응답이 없다">
-<Shot src="/img/49/s1.webp" w={1720} h={517} phone={{ src: '/img/49/s1-phone.webp', w: 1170, h: 732 }} name="s1" alt="파드 e는 1/1 Running이고 jd-k-worker2에 e의 /32 경로가 cali 장치로 나 있다. a에서 e로 보낸 요청은 no reply, a에서 c로 보낸 요청은 HTTP 200" />
-</Lab>
-
-`ask`는 앞 파드에서 뒤 파드로 `curl`을 보내는 함수다. `a`는 `jd-k-worker`에, `c`와 `e`는 `jd-k-worker2`에 있다. 두 노드를 노드 1, 노드 2라고 부른다. 노드 2에서는 Calico의 프로그램 하나를 미리 멈춰 두었다. Felix라는 프로그램이다.
+[파드 통신 편](/48)에서는 파드의 패킷이 노드의 경로표를 따라 갈라졌다. 이번에는 그 경로와 방화벽 규칙을 누가 적고 맞추는지 본다. Calico는 파드 네트워크를 까는 CNI 플러그인이면서, 파드끼리의 통신을 허용하고 막는 NetworkPolicy도 맡는다.
 
 <Quiz id="pre" pre variants={[{"q":"노드에서 파드 b로 가는 경로 한 줄을 손으로 지우고 아무것도 하지 않았다. Calico가 정상으로 도는 노드라면 이 줄은 어떻게 될까?","a":"늦어도 2분 안에 저절로 돌아온다","no":["지운 그 순간에 바로 돌아온다","파드를 지우고 다시 띄워야 돌아온다"],"why":"Felix는 지워진 순간을 알아채지 않고 정해진 때마다 경로를 모두 다시 읽는다. 파드를 다시 띄우지 않아도 그때 채워진다.","at":"손대지 않아도 돌아왔다"}]} />
 
-## 노드에서 누가 무엇을 적나
+## Calico는 노드를 라우터로 만든다
 
 <Figure cover caption="CNI 플러그인은 파드를 만들 때 한 번, Felix는 떠 있는 내내 커널에 적는다">
 <svg width="640" height="436" style="height:436px" role="img" aria-label="쿠버네티스 API 서버의 Pod, IPPool, NetworkPolicy를 노드의 Felix가 지켜보다가 커널의 경로와 규칙을 맞춘다. 사이에 Typha를 둘 수 있다. CNI 플러그인은 파드를 만들 때 장치를 만들고, BIRD는 커널의 경로를 읽어 다른 노드에 알린다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -47,6 +43,16 @@ tags: ["Kubernetes", "Calico", "Felix", "CNI", "iptables"]
 </svg>
 </Figure>
 
+파드가 뜨거나 정책이 바뀌면 쿠버네티스 API에 적힌다. Felix는 그것을 지켜보다가 자기 노드의 커널에 옮겨 적는다. **패킷은 커널이 나르고, Felix는 커널의 경로와 규칙을 쿠버네티스에 적힌 대로 맞춘다.** 그래서 Felix가 멈춰도 있던 통신은 그대로이고, 새로 적어야 하는 것만 밀린다.
+
+노드 2의 Felix를 멈춰 두고 새 파드 `e`를 띄웠다. `ask`는 앞 파드에서 뒤 파드로 `curl`을 보내는 함수다. `a`는 노드 1(`jd-k-worker`)에, `c`와 `e`는 노드 2(`jd-k-worker2`)에 있다.
+
+<Lab title="같은 노드의 c는 응답하고, 새로 띄운 e는 응답이 없다">
+<Shot src="/img/49/s1.webp" w={1720} h={517} phone={{ src: '/img/49/s1-phone.webp', w: 1170, h: 732 }} name="s1" alt="파드 e는 1/1 Running이고 jd-k-worker2에 e의 /32 경로가 cali 장치로 나 있다. a에서 e로 보낸 요청은 no reply, a에서 c로 보낸 요청은 HTTP 200" />
+</Lab>
+
+`e`는 `1/1`이고 노드에는 `e`로 가는 경로까지 있다. 무엇이 빠졌는지 찾으려면 노드에 무엇이 있어야 하는지부터 알아야 한다.
+
 Calico는 노드마다 `calico-node` 파드를 하나씩 띄운다. 그 안에서 여러 프로그램이 따로 돈다.
 
 <Lab title="felix와 bird는 한 컨테이너에서 따로 돈다">
@@ -61,11 +67,9 @@ Calico는 노드마다 `calico-node` 파드를 하나씩 띄운다. 그 안에�
 | BIRD | 노드의 경로를 BGP(라우터끼리 경로를 알려 주는 규약)로 알린다. 설정은 confd가 만든다 |
 | Typha | 노드가 많을 때 데이터스토어의 변경을 받아 Felix들에 나눠 준다 |
 
-이 실습에서 쓴 `calico.yaml`은 Typha 없이 돈다. 화면 맨 아래 `rules`는 뒤에서 볼 규칙 표이고, 한 줄에 걸린 패킷 수, 다음에 갈 곳, 나가는 장치를 적는다.
+화면 맨 아래 `rules`는 뒤에서 볼 규칙 표이고, 한 줄에 걸린 패킷 수, 다음에 갈 곳, 나가는 장치를 적는다.
 
-패킷을 나르는 것은 이 프로그램들이 아니라 커널이다. 파드의 장치는 [브리지에 꽂혀 있지 않아서](/41), 노드가 [경로표를 보고](/45) 패킷을 파드로 넘긴다. 노드 하나하나가 라우터로 일하는 구성이다. Felix는 그 라우터의 설정을 적는다.
-
-다른 노드로 가는 `tunl0` 줄도 이 클러스터에서는 Felix가 적었다. `tunl0`은 파드의 패킷을 노드끼리 주고받는 패킷 안에 넣어 보내는 장치이고, 이 방식을 IPIP라고 한다. IPIP를 쓰는 파드 대역에서는 Calico v3.33부터 Felix가 기본으로 적고, v3.32까지는 BIRD가 기본이었다.
+패킷을 나르는 것은 이 프로그램들이 아니라 커널이다. 파드의 장치는 [브리지에 꽂혀 있지 않아서](/41), 노드가 [경로표를 보고](/45) 패킷을 파드로 넘긴다. 노드 하나하나가 라우터로 일하는 구성이다. Felix는 그 라우터의 설정을 적는다. 다른 노드로 가는 `tunl0` 줄도 이 클러스터에서는 Felix가 적었다. `tunl0`은 파드의 패킷을 노드끼리 주고받는 패킷 안에 넣어 보내는 장치다.
 
 ## 파드 하나에 장치, 경로, 규칙이 있어야 한다
 
@@ -91,9 +95,9 @@ Calico는 노드마다 `calico-node` 파드를 하나씩 띄운다. 그 안에�
 
 파드 `b`로 패킷이 들어가려면 노드 1의 커널에 세 가지가 있어야 한다. 파드로 이어진 `cali` 장치, `b`의 IP를 그 장치로 보내는 `/32` 경로, 그리고 그 장치로 나가도 되는지 검사하는 규칙이다.
 
-`/32`는 둘 다 적는다. CNI 플러그인이 파드를 만들면서 넣고, 나중에 Felix가 `metric 1024`(경로의 우선순위 값)를 붙인 줄로 바꿔 놓는다(v3.32부터). 그래서 이 버전에서 `metric`이 없는 `/32`는 Felix가 아직 손대지 않은 줄이다. 맨 위 화면에서 `e`의 줄이 그랬다.
+`/32`는 CNI 플러그인과 Felix가 둘 다 적는다. CNI 플러그인이 파드를 만들면서 넣고, 나중에 Felix가 `metric 1024`(경로의 우선순위 값)를 붙인 줄로 바꿔 놓는다(v3.32부터). 그래서 이 버전에서 `metric`이 없는 `/32`는 Felix가 아직 손대지 않은 줄이다. 첫 화면에서 `e`의 줄이 그랬다.
 
-규칙은 Felix만 적는다. `cali-to-wl-dispatch`는 파드로 들어가는 패킷을 장치별로 나누는 iptables 체인이다(`wl`은 workload). 장치마다 한 줄씩 있고, 그 줄은 파드의 정책이 적힌 `cali-tw-` 체인으로 패킷을 넘긴다. 장치가 여럿이면 이름이 비슷한 것끼리 `cali-to-wl-dispatch-a` 같은 하위 체인으로 묶이기도 한다. 맨 끝 줄은 여기 적히지 않은 장치로 가는 패킷을 버린다.
+규칙은 Felix만 적는다. `cali-to-wl-dispatch`는 파드로 들어가는 패킷을 장치별로 나누는 iptables 체인이다(`wl`은 workload). 장치마다 한 줄씩 있고, 그 줄은 파드의 정책이 적힌 `cali-tw-` 체인으로 패킷을 넘긴다. 맨 끝 줄은 여기 적히지 않은 장치로 가는 패킷을 버린다.
 
 <Quiz id="pieces" variants={[{"q":"CNI 플러그인은 잘 도는데 그 노드의 Felix가 아직 뜨지 않았다. 이때 만든 새 파드에 생기지 않는 것은 무엇일까?","a":"파드로 들어가는 패킷의 규칙","no":["노드에 보이는 파드의 cali 장치","파드 IP로 가는 /32 경로"],"why":"장치와 경로는 CNI 플러그인이 파드를 만들면서 넣는다. 규칙은 Felix가 떠야 생긴다.","at":"규칙은 Felix만 적는다"},{"q":"Calico v3.33 노드의 경로표에 파드 두 개의 /32가 있다. 하나에는 metric 1024가 붙어 있고 다른 하나에는 없다. 붙지 않은 줄은 누가 적었을까?","a":"CNI 플러그인","no":["Felix","노드의 kubelet"],"why":"v3.32부터 Felix는 같은 줄을 metric 1024로 다시 적는다. 붙어 있지 않으면 CNI 플러그인이 넣은 뒤 Felix가 아직 손대지 않은 것이다.","at":"Felix가 아직 손대지 않은 줄이다"},{"q":"파드로 가는 패킷을 받아 파드의 장치로 넘기는 일은 무엇이 할까?","a":"노드의 커널","no":["노드의 Felix","노드의 BIRD"],"why":"Felix는 커널이 볼 경로와 규칙을 적을 뿐이다. 그래서 Felix가 없는 동안에도 적힌 길로는 패킷이 간다.","at":"이 프로그램들이 아니라 커널이다"}]} />
 
@@ -212,7 +216,7 @@ Calico는 노드마다 `calico-node` 파드를 하나씩 띄운다. 그 안에�
 <Shot src="/img/49/s5.webp" w={1720} h={241} phone={{ src: '/img/49/s5-phone.webp', w: 1170, h: 342 }} name="s5" alt="규칙과 경로를 함께 지운 뒤 규칙은 1초 안에, 경로는 다음 경로 확인 때 돌아온 출력" />
 </Lab>
 
-Felix는 규칙 표를 고칠 일이 생기면 먼저 표를 통째로 다시 읽는다. 새 파드의 규칙을 넣으러 갔다가 `b`의 규칙이 빠진 것까지 채운 것이다. 고칠 일이 없으면 3분마다(`iptablesRefreshInterval`) 읽고, 표를 쓴 지 5초, 10초, 20초 뒤처럼 두 배씩 늘려 가며 다시 확인한다. 조용한 노드 두 대에서 규칙만 지웠을 때는 89초와 119초가 걸렸고, 돌아온 직후 다시 지웠을 때는 둘 다 4초였다.
+Felix는 규칙 표를 고칠 일이 생기면 먼저 표를 통째로 다시 읽는다. 새 파드의 규칙을 넣으러 갔다가 `b`의 규칙이 빠진 것까지 채운 것이다. 고칠 일이 없어도 늦어도 3분마다(`iptablesRefreshInterval`) 다시 읽는다. 조용한 노드 두 대에서 규칙만 지웠을 때는 89초와 119초 만에 돌아왔다.
 
 ### 모르는 경로는 장치와 표시를 보고 지운다
 
@@ -268,7 +272,7 @@ Felix는 없는 줄을 채울 때 있으면 안 되는 줄도 지운다. 노드�
 <text x="0%" y="124" fill="#A1A1A6" font-size="13">새 파드</text>
   <g class="fx-in" style="--d:0.20s"><text x="24%" y="116" fill="#A1A1A6" font-size="13">CNI</text>  <line x1="33%" y1="112" x2="43%" y2="112" stroke="#F5F5F7" stroke-width="1.4"/><line x1="57%" y1="112" x2="64%" y2="112" stroke="#F5F5F7" stroke-width="1.4"/><svg x="64%" y="112" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#F5F5F7"/></svg>  <line x1="43%" y1="112" x2="57%" y2="112" stroke="#F5F5F7" stroke-width="1.4" stroke-dasharray="4 3"/></g>
 <text x="66%" y="117" fill="#F5F5F7" font-size="13">장치와 /32 생김</text>
-  <g class="fx-in" style="--d:0.50s"><text x="24%" y="157" fill="#FFB340" font-size="13">규칙</text>  <line x1="33%" y1="152" x2="39%" y2="152" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="158" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:0.50s"><text x="24%" y="157" fill="#FFB340" font-size="13">규칙</text>  <line x1="33%" y1="152" x2="36%" y2="152" stroke="#FFB340" stroke-width="1.4"/><text x="38.5%" y="158" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
 <text x="66%" y="157" fill="#FF8A80" font-size="13" font-weight="700">규칙 없음</text>
 <text x="66%" y="177" fill="#FF8A80" font-size="13" font-weight="700">e로 못 간다</text>
   <line x1="0%" y1="190" x2="42%" y2="190" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
@@ -277,20 +281,20 @@ Felix는 없는 줄을 채울 때 있으면 안 되는 줄도 지운다. 노드�
 <text x="0%" y="234" fill="#A1A1A6" font-size="13">있던 파드</text>
   <g class="fx-in" style="--d:0.70s"><text x="24%" y="226" fill="#A1A1A6" font-size="13">CNI</text>  <line x1="33%" y1="222" x2="43%" y2="222" stroke="#F5F5F7" stroke-width="1.4"/><line x1="57%" y1="222" x2="64%" y2="222" stroke="#F5F5F7" stroke-width="1.4"/><svg x="64%" y="222" width="1" height="1" overflow="visible" data-a="1"><path d="M-6 -4.5L1 0L-6 4.5z" fill="#F5F5F7"/></svg>  <line x1="43%" y1="222" x2="57%" y2="222" stroke="#F5F5F7" stroke-width="1.4" stroke-dasharray="4 3"/></g>
 <text x="66%" y="227" fill="#F5F5F7" font-size="13">장치와 /32 없어짐</text>
-  <g class="fx-in" style="--d:1.00s"><text x="24%" y="267" fill="#FFB340" font-size="13">규칙</text>  <line x1="33%" y1="262" x2="39%" y2="262" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="268" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:1.00s"><text x="24%" y="267" fill="#FFB340" font-size="13">규칙</text>  <line x1="33%" y1="262" x2="36%" y2="262" stroke="#FFB340" stroke-width="1.4"/><text x="38.5%" y="268" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
 <text x="66%" y="267" fill="#F5F5F7" font-size="13">규칙은 남음</text>
 <text x="66%" y="287" fill="#A1A1A6" font-size="13">갈 곳 없는 규칙</text>
   <line x1="0%" y1="300" x2="42%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
   <line x1="58%" y1="300" x2="100%" y2="300" stroke="rgba(255,255,255,.14)" stroke-width="1.4"/>
 <text x="0%" y="324" fill="#F5F5F7" font-size="13.5" font-weight="700">정책</text>
 <text x="0%" y="344" fill="#A1A1A6" font-size="13">c를 막아라</text>
-  <g class="fx-in" style="--d:1.50s"><text x="24%" y="339" fill="#FFB340" font-size="13">규칙</text>  <line x1="33%" y1="334" x2="39%" y2="334" stroke="#FFB340" stroke-width="1.4"/><text x="41%" y="340" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
+  <g class="fx-in" style="--d:1.50s"><text x="24%" y="339" fill="#FFB340" font-size="13">규칙</text>  <line x1="33%" y1="334" x2="36%" y2="334" stroke="#FFB340" stroke-width="1.4"/><text x="38.5%" y="340" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="16" font-weight="700">✕</text></g>
 <text x="66%" y="339" fill="#F5F5F7" font-size="13">규칙 그대로</text>
 <text x="66%" y="359" fill="#A1A1A6" font-size="13">c로 계속 통한다</text>
 </svg>
 </Figure>
 
-이제 맨 위의 `e`로 돌아간다. 노드 2의 Felix만 얼려 두고(`SIGSTOP`, 프로세스를 끝내지 않고 멈추는 신호) 새 파드 `e`를 띄우고, 있던 파드 `d`를 지우고, `c`로 들어오는 연결을 막는 정책을 만들었다.
+이제 처음에 본 `e`로 돌아간다. 노드 2의 Felix만 얼려 두고(`SIGSTOP`, 프로세스를 끝내지 않고 멈추는 신호) 새 파드 `e`를 띄우고, 있던 파드 `d`를 지우고, `c`로 들어오는 연결을 막는 정책을 만들었다.
 
 <Lab title="e의 장치는 표에 없어 마지막 DROP 줄에 걸렸다">
 <Shot src="/img/49/s7.webp" w={1720} h={1018} phone={{ src: '/img/49/s7-phone.webp', w: 1170, h: 1422 }} name="s7" alt="Felix를 멈춘 동안 a에서 c는 200, 새 파드 e는 1/1 Running이고 /32가 있지만 no reply이며 규칙 표에 e의 장치가 없고 DROP 카운터가 올랐다. d는 경로 0, 규칙 1. 정책을 만든 뒤에도 a에서 c는 200. Felix를 풀자 e는 200, c는 no reply, d의 규칙 0" />
@@ -471,9 +475,11 @@ Canal은 Calico와 flannel을 함께 쓰는 구성이다. 같은 노드 세 대�
 
 장치는 있는데 `/32`만 없으면 100초쯤 뒤에 한 번 더 본다. 돌아왔다면 무언가가 지운 것이고, 여전히 없다면 Felix가 멈췄거나 Felix가 보는 값이 틀린 것이다. Calico 문서와 로그에는 이 값이 WorkloadEndpoint라는 이름으로 나온다. 데이터스토어가 쿠버네티스 API이면 Pod 객체에서 만들어지므로 `podIP`부터 본다. `podIP`도 맞고 Typha를 쓰고 있으면, 문제가 난 노드가 모두 같은 Typha에 붙어 있는지 본다.
 
-규칙만 없으면 Felix가 늦거나 멈춘 쪽이다. 이때 `calico-node`가 `1/1`이라고 넘기지 않는다. 앞에서 40초 가까이 `1/1`이었던 것은 프로세스를 통째로 멈췄을 때다. 상태 검사에는 답하면서 일을 못 하면 더 오래, 낡은 데이터를 받고 있으면 계속 `1/1`이다.
+규칙만 없으면 Felix가 늦거나 멈춘 쪽이다. 이때 `calico-node`가 `1/1`이라고 넘기지 않는다.
 
-다른 노드에서 보낼 때만 안 되면 보내는 노드에서 받는 노드의 `/26` 줄을 본다. 다 있는데 안 되면 규칙이 가리키는 `cali-tw-` 체인의 정책과 파드 안의 프로그램을 본다.
+다른 노드에서 보낼 때만 안 되면 보내는 노드의 경로표에 받는 노드의 `/26` 줄이 있는지 본다. 다 있는데 안 되면 규칙이 가리키는 `cali-tw-` 체인의 정책과 파드 안의 프로그램을 본다.
+
+새 정책만 안 먹을 때도 Felix부터 의심한다. 앞에서 Felix를 멈춘 동안 `c`의 규칙 줄은 그대로 있었고, 막으라는 정책만 커널에 닿지 않았다. 같은 노드에 파드를 하나 새로 띄워 규칙 줄이 생기는지 보면, Felix가 일하고 있는지 바로 드러난다.
 
 ## 실습에서 쓴 명령
 
@@ -614,6 +620,7 @@ echo "# podIP back to $(ip_of "$2")"; routes "$1"; get
 ## 실습 환경과 한계
 
 - Ubuntu 24.04 VM · 커널 6.8.0-147 · arm64 · Docker 29.1.3 · kind 개발판(v0.34.0-alpha) · Kubernetes v1.38.0 · containerd 2.4.3 · Calico v3.33.1(Canal의 flannel은 v0.24.4)
+- 다른 노드로 가는 IPIP 경로는 Calico v3.33부터 Felix가 기본으로 적는다. v3.32까지는 BIRD가 기본이었다.
 - `calico.yaml`의 기본값 그대로다. 데이터스토어는 쿠버네티스 API, 캡슐화는 IPIP, Typha는 쓰지 않는다. kube-proxy는 iptables 모드이고, Felix의 `nftablesMode`는 `Auto`(v3.31까지는 `Disabled`)라 kube-proxy를 따라 iptables(nf_tables 백엔드)를 골랐다. nftables나 eBPF 방식에서는 규칙이 적히는 곳과 다시 읽는 주기가 다를 수 있다.
 - 90초, 3분, `metric 1024`(`ipv4NormalRoutePriority`, v3.32에서 생김)는 v3.33의 Felix 기본값이다. Canal의 매니페스트는 규칙 쪽을 60초로 줄여 놓았다.
 - Felix는 `SIGSTOP`으로 멈췄다. 스스로 죽는 경우나, 떠 있으면서 규칙을 쓰지 못하는 경우는 재지 않았다.
@@ -621,7 +628,7 @@ echo "# podIP back to $(ip_of "$2")"; routes "$1"; get
 
 ## 정리
 
-Felix는 데이터스토어를 보고 커널의 경로와 규칙을 맞춘다. 패킷은 커널이 나르기 때문에 Felix가 멈춰도 있던 파드로는 통한다. 대신 새 파드, 새 정책, 지워진 줄의 복구처럼 새로 써야 하는 것이 밀린다. 누가 `/32`를 지웠다면 90초 남짓 안에 돌아온다. 돌아오지 않거나 넣어도 지워진다면 Felix가 살아 있는지와 Pod 객체의 `podIP`를 본다.
+**패킷은 커널이 나르고, Felix는 커널의 경로와 규칙을 쿠버네티스에 적힌 대로 맞춘다.** Felix가 멈춰도 있던 파드로는 통한다. 대신 새 파드, 새 정책, 지워진 줄의 복구처럼 새로 써야 하는 것이 밀린다. 누가 `/32`를 지웠다면 90초 남짓 안에 돌아온다. 돌아오지 않거나 넣어도 지워진다면 Felix가 살아 있는지와 Pod 객체의 `podIP`를 본다.
 
 ## 참고 자료
 
