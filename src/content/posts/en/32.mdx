@@ -393,7 +393,7 @@ The first six lines all failed. The resolver tried the name with each of the thr
 
 </Lab>
 
-In the lab even the failed queries came back in under a millisecond, but in a real cluster each failed query is a round trip between the pod and CoreDNS. CoreDNS answers names ending in `cluster.local` with `NXDOMAIN` itself and keeps them in its 30-second cache, but the round trip still happens for every query. For a service that calls outside APIs often, that adds load on CoreDNS and latency to every lookup.
+In the lab even the failed queries came back in under a millisecond, but in a real cluster each failed query is a round trip between the pod and CoreDNS. CoreDNS answers names ending in `cluster.local` with `NXDOMAIN` itself. The default kubeadm setup kept those answers in a 30-second cache up to 1.31 and no longer does from 1.32. Either way, the round trip happens for every query. For a service that calls outside APIs often, that adds load on CoreDNS and latency to every lookup.
 
 <Quiz id="ndots" variants={[
   {
