@@ -1,6 +1,6 @@
 ---
-title: "Linux bridge and FDB — Why did C see a ping meant for B?"
-description: "I plugged three veths into a Linux bridge and sent a ping. The first time, C saw only an ARP request. Seven minutes later, C saw the ping itself."
+title: "Linux bridge and FDB — How do Docker containers reach each other?"
+description: "Start two Docker containers and they can talk with no network setup. Between them sits a Linux bridge, docker0. Here is how it finds the right container."
 pubDate: 2026-12-24T14:00:00+09:00
 category: "CS"
 subcategory: "네트워크"
@@ -8,14 +8,66 @@ tags: ["Linux", "bridge", "FDB", "ARP", "tcpdump"]
 ---
 
 <Lead>
-I pinged `jd-b` from `jd-a` with `tcpdump` running next door in `jd-c`. On the first ping, C captured a single ARP request and nothing else. Seven quiet minutes later I sent the same ping, and this time the echo request itself showed up at C. Why would C get a frame addressed to B?
+Start two containers with Docker and they can talk to each other with no network setup. Between them sits a Linux bridge called `docker0`. Unplug a container from it and the container is still `Up` with the same IP, but pings no longer arrive. Once you know how a bridge finds the right container, you also know where to look when that happens.
 </Lead>
 
-In the [veth post](/en/41), one veth pair joined two namespaces directly. This time there are three. Let's plug them into a Linux bridge and watch from C to see where the bridge sends each frame. Later on, the bridge gets an IP address and carries traffic to another subnet.
+In the [veth post](/en/41), a veth, a pair of virtual NICs linked end to end, joined two container-like network spaces. With three or four containers, they need a place to meet. This post is about the bridge that sits there.
 
-<Quiz id="pre" pre variants={[{"q":"Namespaces A, B, and C are plugged into one bridge. How does the bridge find out which port B is on?","a":"From the source MAC of frames B sends","no":["From the destination IP of frames A sends","From the command that gave B its IP"],"why":"The bridge pairs the source MAC of each arriving frame with its port. It ignores IP addresses, so giving B an address tells the bridge nothing about where B is.","at":"records the source MAC along with the port it came in on"}]} />
+<Quiz id="pre" pre variants={[{"q":"Containers A, B, and C are plugged into one bridge. What A sends to B should reach only B. How does the bridge find out where B is plugged in?","a":"From the source MAC of frames B sends","no":["From the destination IP of frames A sends","From the command that gave B its IP"],"why":"The bridge pairs the source MAC of each arriving frame with its port. It ignores IP addresses, so giving B an address tells the bridge nothing about where B is.","at":"records the source MAC along with the port it came in on"}]} />
 
-## Where does a third namespace plug in?
+## A bridge connects the containers on a server
+
+<Figure cover caption="The path to the container next door and the path out of the server both cross docker0">
+<svg width="640" height="428" style="height:428px" role="img" aria-label="Containers web and cli connect to the Linux bridge docker0 through veths. Traffic between them crosses docker0. Traffic to the outside crosses docker0, then the route table of the server, and leaves through its NIC eth0" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Both paths cross the bridge</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Blue goes next door, gray goes outside</text>
+<rect x="0%" y="56" width="100%" height="306" rx="12" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="3%" y="78" fill="#A1A1A6" font-size="13">One server</text>
+<rect x="4%" y="90" width="42%" height="66" rx="10" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="25%" y="116" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Container web</text>
+<text x="25%" y="140" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.17.0.2</text>
+<rect x="54%" y="90" width="42%" height="66" rx="10" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="75%" y="116" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Container cli</text>
+<text x="75%" y="140" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.17.0.3</text>
+<text x="50%" y="186" text-anchor="middle" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">veth</text>
+<rect x="3%" y="210" width="94%" height="52" rx="9" fill="rgba(100,210,255,.10)" stroke="rgba(100,210,255,.55)" stroke-width="1.8"/>
+<text x="6%" y="241" fill="#64D2FF" font-size="14.5" font-weight="700">Linux bridge</text>
+<text x="94%" y="241" text-anchor="end" fill="#64D2FF" font-size="14.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">docker0</text>
+<rect x="3%" y="314" width="94%" height="36" rx="8" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="6%" y="337" fill="#F5F5F7" font-size="13.5">Server NIC</text>
+<text x="94%" y="337" text-anchor="end" fill="#A1A1A6" font-size="13.5" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">eth0</text>
+<text x="50%" y="418" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="22%" y1="156" x2="22%" y2="203" stroke="#64D2FF" stroke-width="2.4"/><svg x="22%" y="202" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><line x1="72%" y1="210" x2="72%" y2="163" stroke="#64D2FF" stroke-width="2.4"/><svg x="72%" y="157" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg></g>
+  <g class="fx-in" style="--d:0.90s"><line x1="80%" y1="156" x2="80%" y2="203" stroke="#A1A1A6" stroke-width="1.8"/><svg x="80%" y="202" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><line x1="50%" y1="262" x2="50%" y2="307" stroke="#A1A1A6" stroke-width="1.8"/><svg x="50%" y="306" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><line x1="50%" y1="350" x2="50%" y2="395" stroke="#A1A1A6" stroke-width="1.8"/><svg x="50%" y="394" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#A1A1A6"/></svg><text x="54%" y="293" fill="#A1A1A6" font-size="13">route table</text></g>
+</svg>
+</Figure>
+
+A Linux bridge is a device inside the kernel that behaves like a switch. Each container has a veth pair, with one end as its `eth0` and the other plugged into the bridge. Docker creates `docker0` when it first starts, and containers go there unless you pick another network. Services started with Docker Compose meet on a bridge too, one created for each project.
+
+I started two containers, `jd-44-web` and `jd-44-cli`, and looked at `docker0` from the server.
+
+<Lab title="docker0 is a bridge with an IP address">
+<Shot src="/img/44/docker.webp" w={1720} h={646} phone={{ src: '/img/44/docker-phone.webp', w: 1170, h: 1152 }} name="docker" alt="docker0 has 172.17.0.1/16, the container's default route is via 172.17.0.1, the IPs and MACs of both containers, and the two MACs docker0 has learned with their veths" />
+</Lab>
+
+To leave the server, a container uses its default route, and that default route points to 172.17.0.1, the IP of `docker0`. The last output is the FDB (forwarding database), the table that says where to send each MAC, the address of a network card. Both containers are in it.
+
+To see what this connection does, I unplugged the veth of `jd-44-web` from `docker0` (`ip link set <veth> nomaster`).
+
+```console title="Unplugged from the bridge, the container is Up but unreachable"
+$ docker ps --filter name=jd-44-web --format '{{.Names}} {{.Status}}'
+jd-44-web Up 1 second
+$ docker exec jd-44-web ip addr show eth0 | grep 'inet '
+    inet 172.17.0.2/16 brd 172.17.255.255 scope global eth0
+$ docker exec jd-44-cli ping -c 2 -W 1 172.17.0.2 | grep loss
+2 packets transmitted, 0 packets received, 100% packet loss
+```
+
+`docker ps` shows nothing wrong. Once I plugged the veth back in, ping worked again. I broke that one on purpose. A case you're more likely to meet comes [near the end](#where-to-look-when-containers-cant-reach-each-other).
+
+Some Kubernetes setups connect Pods with a bridge as well. Flannel does by default, while Calico connects them without one. We'll compare the two later.
+
+## Build a bridge by hand
 
 <Figure caption="The far end of all three veths becomes a port on the bridge br0">
 <svg width="640" height="308" style="height:308px" role="img" aria-label="The far ends pa, pb, and pc of the veth pairs from jd-a, jd-b, and jd-c are plugged into bridge br0 inside jd-br" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -50,7 +102,7 @@ In the [veth post](/en/41), one veth pair joined two namespaces directly. This t
 </svg>
 </Figure>
 
-Into a bridge. A veth has only two ends, so one pair can't join three namespaces. Each namespace gets its own veth, and the far ends meet in one place: a Linux bridge. It's a device inside the kernel that behaves like a switch, and the interfaces plugged into it are called ports.
+If we do Docker's part ourselves, we can see where the bridge sends each frame, a chunk of data labeled with MAC addresses. The network namespaces `jd-a`, `jd-b`, and `jd-c` stand for three containers, and `br0` is our `docker0`. Each namespace gets its own veth, and the far ends meet at `br0`. Interfaces plugged into a bridge are called ports.
 
 Setting `master` on an interface is all it takes to plug it in. I did this for `pa`, `pb`, and `pc`. To keep the MAC addresses readable, A's ends in `0a`, B's in `0b`, and C's in `0c`.
 
@@ -62,11 +114,11 @@ ip -n jd-br link set pa master br0 up
 <Shot src="/img/44/ports.webp" w={1720} h={304} phone={{ src: '/img/44/ports-phone.webp', w: 1170, h: 792 }} name="ports" alt="Three lines for pa, pb, and pc attached to br0, and an empty FDB listing" />
 </Lab>
 
-The second command prints nothing. It reads the FDB (forwarding database), the table that pairs MAC addresses with ports. So far it has no learned (`dynamic`) rows.
+The second command reads the FDB. `docker0` had a row for each container, but the new `br0` has no learned (`dynamic`) rows yet. Now let's ping B from A and watch what reaches C, which has no part in it.
 
 ## C got one ARP request from the first ping
 
-<Figure cover caption="Only the ARP request, sent to everyone, leaves through two ports. The other three leave through one">
+<Figure caption="Only the ARP request, sent to everyone, leaves through two ports. The other three leave through one">
 <svg width="640" height="512" style="height:512px" role="img" aria-label="The four frames of the first ping. Only the ARP request leaves through both pb and pc. The other three leave through a single port" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
 <text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Only one of four frames reaches C</text>
 <text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The first ping from jd-a to jd-b</text>
@@ -133,7 +185,7 @@ There's no row for C. It received the ARP request but hasn't sent anything, and 
 
 If the same MAC later arrives on a different port, the bridge updates the row with the new port. Move a device to another port and the table catches up as soon as that device sends one frame.
 
-<Quiz id="learn" variants={[{"q":"In step 1 of Figure 2, the ARP request left through pb and pc but not pa. Why?","a":"The request came in on pa","no":["A had no row in the FDB","A was not answering ARP"],"why":"A broadcast leaves through every port except the one it arrived on. Whether A has a row in the table does not matter here.","at":"sends a broadcast out of every port except"},{"q":"After the first ping, the FDB had no row for C. What would add one?","a":"C sends a ping to A","no":["C receives an ARP request for A","C keeps its capture running"],"why":"A row appears when a frame with the MAC of C as its source arrives. Receiving or listening tells the bridge nothing about where C is.","at":"receiving leaves no trace in the table"}]} />
+<Quiz id="learn" variants={[{"q":"In step 1 of Figure 3, the ARP request left through pb and pc but not pa. Why?","a":"The request came in on pa","no":["A had no row in the FDB","A was not answering ARP"],"why":"A broadcast leaves through every port except the one it arrived on. Whether A has a row in the table does not matter here.","at":"sends a broadcast out of every port except"},{"q":"After the first ping, the FDB had no row for C. What would add one?","a":"C sends a ping to A","no":["C receives an ARP request for A","C keeps its capture running"],"why":"A row appears when a frame with the MAC of C as its source arrives. Receiving or listening tells the bridge nothing about where C is.","at":"receiving leaves no trace in the table"}]} />
 
 ## Seven minutes later, C saw the ping
 
@@ -164,7 +216,7 @@ If the same MAC later arrives on a different port, the bridge updates the row wi
 </svg>
 </Figure>
 
-I stopped pinging, waited seven minutes, and read both tables. Then I sent the ping again with a capture running on C.
+Rows in the table don't last forever. I stopped pinging, waited seven minutes, and read both tables. Then I sent the ping again with a capture running on C.
 
 <Lab title="Neighbor entry kept, FDB empty, echo request at C">
 <Shot src="/img/44/aged.webp" w={1720} h={620} phone={{ src: '/img/44/aged-phone.webp', w: 1170, h: 1122 }} name="aged" alt="After sleep 420, the neighbor table in jd-a still has 02:00:00:00:00:0b for 192.0.2.2 as STALE, the FDB is empty, and C captured one ICMP echo request from A to B" />
@@ -217,9 +269,9 @@ Only frames **from** that MAC extend its lifetime. To check, I cut the lifetime 
 
 The FDB had no learned rows before the first ping either. That time A asked with ARP, and B's reply told the bridge its port before the ping went out. This time A still had B's MAC, so it skipped ARP and sent the frame straight to `…:0b`. The bridge had no port on file for that MAC. Instead of dropping the frame, it sent it out of every port except the one it came in on, which is called flooding.
 
-B received it and answered, so the ping succeeded. C saw only the request. That request had already put A back in the table, so B's reply went only to `pa`. The reply restored B's row too.
+B received it and answered, so the ping succeeded. Flooding isn't a fault. It can happen on `docker0` when a container has been quiet for a while. C saw only the request. That request had already put A back in the table, so B's reply went only to `pa`. The reply restored B's row too.
 
-<Quiz id="age" variants={[{"q":"In Figure 4, the ping at 422 s went out without ARP, yet C saw it. Why?","a":"The bridge forgot the port of B","no":["A forgot the MAC of B","B moved to a different port"],"why":"A still had the MAC of B, so it had no need for ARP. What disappeared was the row for B in the FDB of the bridge.","at":"The bridge had no port on file for that MAC"},{"q":"The MAC of B is pinned on A, and the FDB has just recorded a row for B. From then on, A sends B a UDP packet every second, and B sends no frames at all. With a lifetime of 300 seconds, what happened to the row for B after 10 minutes?","a":"It expired and is gone","no":["It stayed because it was in use"],"why":"Only frames sent by B extend the lifetime. Frames going to B use the row without renewing it.","at":"Frames kept flowing to B the whole time"},{"q":"A knows the MAC of B, but the FDB has no learned rows. A pings B. The request also reaches C, but the reply from B does not. Why?","a":"The bridge learned the port of A from the request","no":["B asked for the MAC of A before it sent the reply","C filtered out a reply that was not meant for it"],"why":"The request came from A, so the row for A was there first. The reply then left through pa alone and never reached C.","at":"That request had already put A back in the table"}]} />
+<Quiz id="age" variants={[{"q":"In Figure 5, the ping at 422 s went out without ARP, yet C saw it. Why?","a":"The bridge forgot the port of B","no":["A forgot the MAC of B","B moved to a different port"],"why":"A still had the MAC of B, so it had no need for ARP. What disappeared was the row for B in the FDB of the bridge.","at":"The bridge had no port on file for that MAC"},{"q":"The MAC of B is pinned on A, and the FDB has just recorded a row for B. From then on, A sends B a UDP packet every second, and B sends no frames at all. With a lifetime of 300 seconds, what happened to the row for B after 10 minutes?","a":"It expired and is gone","no":["It stayed because it was in use"],"why":"Only frames sent by B extend the lifetime. Frames going to B use the row without renewing it.","at":"Frames kept flowing to B the whole time"},{"q":"A knows the MAC of B, but the FDB has no learned rows. A pings B. The request also reaches C, but the reply from B does not. Why?","a":"The bridge learned the port of A from the request","no":["B asked for the MAC of A before it sent the reply","C filtered out a reply that was not meant for it"],"why":"The request came from A, so the row for A was there first. The reply then left through pa alone and never reached C.","at":"That request had already put A back in the table"}]} />
 
 ## Give the bridge an IP and it becomes a gateway
 
@@ -259,7 +311,7 @@ B received it and answered, so the ping succeeded. C saw only the request. That 
 </svg>
 </Figure>
 
-Next I connected `jd-d` (198.51.100.7), on another subnet, to `jd-br` with a veth whose far end, `w0`, isn't plugged into `br0`. Then I gave `br0` the address 192.0.2.254 and made it A's default gateway (`gw.sh` in the output below, with its commands in the script at the end). Before that, 192.0.2.254 didn't answer, and without a default route 198.51.100.7 was `Network is unreachable`.
+`docker0` had an IP, so let's give `br0` one too. I connected `jd-d` (198.51.100.7), on another subnet, to `jd-br` with a veth whose far end, `w0`, isn't plugged into `br0`. Then I gave `br0` the address 192.0.2.254 and made it A's default gateway (`gw.sh` in the output below, with its commands in the script at the end). Before that, 192.0.2.254 didn't answer, and without a default route 198.51.100.7 was `Network is unreachable`.
 
 <Lab title="The ping to the other subnet goes to br0's MAC and returns with ttl 63">
 <Shot src="/img/44/gateway.webp" w={1720} h={706} phone={{ src: '/img/44/gateway-phone.webp', w: 1170, h: 1542 }} name="gateway" alt="The reply from 192.0.2.2 has ttl 64 and the one from 198.51.100.7 has ttl 63. The echo requests go to 02:00:00:00:00:0b and 02:00:00:00:00:f0. The FDB lists f0 dev br0 permanent" />
@@ -271,9 +323,9 @@ The bridge still looks only at the MAC. Its own `f0` is in the FDB as `permanent
 
 The IP layer checks the route table, lowers the TTL by 1, and sends the packet out through `w0`. The reply loses 1 on its way back too, hence 63. This kind of forwarding requires `net.ipv4.ip_forward` to be 1.
 
-<Quiz id="gw" variants={[{"q":"In Figure 6, the frame A sent toward 198.51.100.7 went up to the IP layer at br0. What caused that?","a":"Its destination MAC belongs to br0","no":["Its destination IP belongs to br0","Its destination MAC is not in the FDB"],"why":"The bridge checks the destination MAC and passes its own up. The destination IP was 198.51.100.7 on jd-d, and the MAC of br0 is in the FDB as permanent.","at":"this frame isn’t sent out of a port"},{"q":"A ping from A crosses two gateways to a server on another subnet, and the reply takes the same path back. If the server sends the reply with TTL 64, what ttl does A see?","a":"62","no":["63","60"],"why":"The reply loses 1 at each gateway, which leaves 62. What the outbound trip lowered was the TTL of the request, so it is not subtracted again.","at":"The reply loses 1 on its way back too"}]} />
+<Quiz id="gw" variants={[{"q":"In Figure 7, the frame A sent toward 198.51.100.7 went up to the IP layer at br0. What caused that?","a":"Its destination MAC belongs to br0","no":["Its destination IP belongs to br0","Its destination MAC is not in the FDB"],"why":"The bridge checks the destination MAC and passes its own up. The destination IP was 198.51.100.7 on jd-d, and the MAC of br0 is in the FDB as permanent.","at":"this frame isn’t sent out of a port"},{"q":"A ping from A crosses two gateways to a server on another subnet, and the reply takes the same path back. If the server sends the reply with TTL 64, what ttl does A see?","a":"62","no":["63","60"],"why":"The reply loses 1 at each gateway, which leaves 62. What the outbound trip lowered was the TTL of the request, so it is not subtracted again.","at":"The reply loses 1 on its way back too"}]} />
 
-## Are Pod veths plugged into a bridge too?
+## Does a bridge connect Kubernetes Pods too?
 
 <Figure caption="Docker picks the device from the FDB, Calico on the lab server from the route table">
 <svg width="640" height="544" style="height:544px" role="img" aria-label="Docker plugs container veths into docker0 and picks a port from the FDB. Calico uses no bridge and picks a cali device from one IP route per pod" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -317,13 +369,7 @@ The IP layer checks the route table, lowers the TTL by 1, and sends the packet o
 </svg>
 </Figure>
 
-It depends on the CNI, the plugin that connects Pods to the network. For comparison, start with Docker, outside Kubernetes. Two containers on its default network give the same structure we just built.
-
-<Lab title="docker0 is a bridge with an IP address">
-<Shot src="/img/44/docker.webp" w={1720} h={646} phone={{ src: '/img/44/docker-phone.webp', w: 1170, h: 1152 }} name="docker" alt="docker0 has 172.17.0.1/16, the container's default route is via 172.17.0.1, the IPs and MACs of both containers, and the two MACs docker0 has learned with their veths" />
-</Lab>
-
-The container's default route points to 172.17.0.1, the IP of `docker0`, and both container MACs are in the FDB. In Kubernetes, the CNI bridge plugin does the same job. The flannel CNI plugin hands Pods to that bridge plugin unless told otherwise.
+It depends on the CNI, the plugin that connects Pods to the network. The CNI bridge plugin plugs Pod veths into a bridge, the way Docker does. The flannel CNI plugin hands Pods to that bridge plugin unless told otherwise.
 
 Calico on the lab server uses no bridge.
 
@@ -333,7 +379,48 @@ Calico on the lab server uses no bridge.
 
 Not one `cali` device has a `master`. Each Pod IP has its own route, and the node picks the device from the route table. When a Pod asks for its gateway, 169.254.1.1, the `cali` device answers with proxy ARP, as the [veth post](/en/41) traced. On a node like this, start with `ip route` rather than the FDB to find a Pod's device.
 
-<Quiz id="cni" variants={[{"q":"On the lower node in Figure 7, you want to know which device a packet to 10.42.0.8 leaves through. Where do you look?","a":"The Pod IP line in ip route","no":["The Pod MAC line in bridge fdb","The master name in ip link"],"why":"The cali devices on this node are not plugged into a bridge, so the FDB plays no part. The route for each Pod IP decides the device.","at":"the node picks the device from the route table"},{"q":"A container on the default Docker network sends a packet to a server on the internet. Whose MAC is the destination of the frame leaving the container?","a":"The docker0 bridge","no":["The target server","The other container"],"why":"For another subnet, the frame goes to the MAC of the default gateway, docker0. The server appears only as the destination IP.","at":"default route points to"}]} />
+<Quiz id="cni" variants={[{"q":"On the lower node in Figure 8, you want to know which device a packet to 10.42.0.8 leaves through. Where do you look?","a":"The Pod IP line in ip route","no":["The Pod MAC line in bridge fdb","The master name in ip link"],"why":"The cali devices on this node are not plugged into a bridge, so the FDB plays no part. The route for each Pod IP decides the device.","at":"the node picks the device from the route table"},{"q":"A container on the default Docker network sends a packet to a server on the internet. Whose MAC is the destination of the frame leaving the container?","a":"The docker0 bridge","no":["The target server","The other container"],"why":"For another subnet, the frame goes to the MAC of the default gateway, docker0. The server appears only as the destination IP.","at":"default route points to"}]} />
+
+## Where to look when containers can't reach each other
+
+<Figure caption="A ping to another network is dropped. On the same network, it arrives">
+<svg width="640" height="442" style="height:442px" role="img" aria-label="With cli on docker0 and other on a different bridge, a Docker rule drops the packet. Once both are on the same network they meet at one bridge and ping works" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Another network, another bridge</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">A ping from cli to other</text>
+<rect x="0%" y="58" width="100%" height="182" rx="12" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.13)" stroke-width="1"/>
+<text x="3%" y="83" fill="#F5F5F7" font-size="14" font-weight="700">Different networks</text>
+<text x="97%" y="83" text-anchor="end" fill="#FF8A80" font-size="13.5" font-weight="700">Lost</text>
+<rect x="4%" y="98" width="40%" height="36" rx="8" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="24%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cli</text>
+<rect x="56%" y="98" width="40%" height="36" rx="8" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="76%" y="121" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">other</text>
+<rect x="3%" y="184" width="38%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="22.0%" y="209" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">docker0</text>
+<rect x="59%" y="184" width="38%" height="40" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/>
+<text x="78.0%" y="209" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">br-dd69…</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="24%" y1="134" x2="24%" y2="177" stroke="#F5F5F7" stroke-width="2.2"/><svg x="24%" y="176" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg>  <line x1="41%" y1="204" x2="47%" y2="204" stroke="#FF8A80" stroke-width="1.4"/><text x="50%" y="210" text-anchor="middle" fill="#FF8A80" font-size="17" font-weight="700">✕</text><text x="50%" y="174" text-anchor="middle" fill="#FF8A80" font-size="13" font-weight="700">Dropped</text></g>
+<rect x="0%" y="254" width="100%" height="182" rx="12" fill="rgba(255,255,255,.02)" stroke="rgba(255,255,255,.13)" stroke-width="1"/>
+<text x="3%" y="279" fill="#F5F5F7" font-size="14" font-weight="700">After joining one network</text>
+<text x="97%" y="279" text-anchor="end" fill="#64D2FF" font-size="13.5" font-weight="700">Arrives</text>
+<rect x="4%" y="294" width="40%" height="36" rx="8" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="24%" y="317" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">cli</text>
+<rect x="56%" y="294" width="40%" height="36" rx="8" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+<text x="76%" y="317" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">other</text>
+<rect x="3%" y="380" width="94%" height="40" rx="8" fill="rgba(100,210,255,.10)" stroke="rgba(100,210,255,.55)" stroke-width="1"/>
+<text x="50%" y="405" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">br-dd69…</text>
+  <g class="fx-in" style="--d:0.90s"><line x1="24%" y1="330" x2="24%" y2="373" stroke="#64D2FF" stroke-width="2.4"/><svg x="24%" y="372" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><line x1="76%" y1="380" x2="76%" y2="337" stroke="#64D2FF" stroke-width="2.4"/><svg x="76%" y="331" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#64D2FF"/></svg></g>
+</svg>
+</Figure>
+
+First, check that both containers are on the same Docker network. A container on a new network plugs into a new bridge, and a Docker rule dropped all 3 pings I sent there. After `docker network connect` put both on one network, ping worked.
+
+If they already share a network, check these. Replace `docker0` with your bridge.
+
+1. Read the number from `docker exec <container> cat /sys/class/net/eth0/iflink`, and find the veth with that number in `ip link` on the server.
+2. If that veth isn't in `ip -br link show master docker0`, it has come off the bridge.
+3. If `bridge fdb show br docker0` lists the destination MAC with another veth, frames go there.
+
+A missing row for the destination MAC isn't a fault. The frame leaves through all the other ports, like the ping after seven minutes. If everything looks right and it still fails, check the firewall rules.
 
 ## Commands used in the lab
 
@@ -415,7 +502,7 @@ done
 sleep 1
 ```
 
-These commands started and removed the containers in the Docker screenshot.
+These commands started and removed the containers in the Docker screenshot. I unplugged the veth with `sudo ip link set <veth> nomaster` and plugged it back in with `sudo ip link set <veth> master docker0`. `jd-44-other` ran on a network made with `docker network create jd-44-shop`.
 
 ```bash
 docker run -d --rm --name jd-44-web alpine:3.22 sleep 3600
@@ -452,7 +539,7 @@ The FDB lifetime is `ageing_time`, and `ip -d link show br0` prints the default 
 </svg>
 </Figure>
 
-Both pings started with no learned rows in the FDB. On the first one, A asked with ARP, and B's reply told the bridge its port. Seven minutes later A still knew B's MAC and skipped ARP. The bridge no longer knew B's port when the echo request arrived, so it sent the request to C as well.
+Containers on the same Docker network meet at a bridge, and the bridge uses its FDB to send frames only toward the right container. Both pings in the lab started with no learned rows in the FDB. On the first one, A asked with ARP, and B's reply told the bridge its port. Seven minutes later A still knew B's MAC and skipped ARP. The bridge no longer knew B's port when the echo request arrived, so it sent the request to C as well.
 
 If frames between bridged containers turn up somewhere they shouldn't, run `bridge fdb show br <bridge>`. Check that the destination MAC has a row, and which port it names. A learned row appears or moves only when that MAC sends a frame.
 
@@ -466,6 +553,7 @@ If frames between bridged containers turn up somewhere they shouldn't, run `brid
 - [br_input.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/net/bridge/br_input.c)
 - [br_fdb.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/net/bridge/br_fdb.c)
 - [timer.c, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/kernel/time/timer.c)
+- [Networking in Compose](https://docs.docker.com/compose/how-tos/networking/)
 - [Docker bridge network driver](https://docs.docker.com/engine/network/drivers/bridge/)
 - [CNI bridge plugin](https://www.cni.dev/plugins/current/main/bridge/)
 - [flannel CNI plugin](https://github.com/flannel-io/cni-plugin)
