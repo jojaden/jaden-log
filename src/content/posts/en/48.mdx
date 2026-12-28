@@ -538,7 +538,7 @@ done
 - A request from `a` to node 1's own IP never leaves the node, so it kept the Pod IP.
 - When I added a second IPPool that covers the outside server and left only Calico's rule on, the source stayed the Pod IP.
 - I checked `ip-masq-agent` only in its docs and source, and didn't run it.
-- The default for `rp_filter` varies by distribution. On this node, both `all` and `flannel.1` were 1. With the check off, the request from `d` did reach `a`, but the reply leaked out of `eth0` and the connection still failed.
+- The default for `rp_filter` varies by distribution. On this node, both `all` and `flannel.1` were 1. With the check off, the request from `d` did reach `a`, but the reply leaked out of `eth0` and the connection still failed. On a Canal node running Rocky Linux 8.10 (kernel 4.18), `all` was 1 and `flannel.1` was 0. The kernel uses the larger of the two, so the strict check applies there too (kernel docs).
 - With `--ip-masq` on, `flanneld` checks its SNAT rules every five seconds. The line that sends `POSTROUTING` to `FLANNEL-POSTRTG` was back within five seconds all three times I deleted it. When I deleted the inner `MASQUERADE` line, it only repeated an `iptables-restore` error and never restored it. Turn the setting off before you remove the rules. I tested whether old rules survive a restart only on v0.24.4. By the source, `flanneld` v0.25 and v0.26 remove them on exit, and that code is gone from v0.27.0.
 
 ## Wrapping up
