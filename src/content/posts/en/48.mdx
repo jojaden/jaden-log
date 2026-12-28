@@ -1,6 +1,6 @@
 ---
-title: "Kubernetes Pod networking — why does the outside see the node IP?"
-description: "I sent the same request from one Pod to three places. Pods on the same node and on another node saw the sender's Pod IP, but a server outside the cluster saw the node's IP."
+title: "Kubernetes SNAT — Why outside servers see the node IP, not the Pod IP"
+description: "Pods see each other's Pod IPs, but an outside database or API sees the node IP. How a Pod's packets split up on the node, when the address changes, and which node to check when traffic fails."
 pubDate: 2026-12-24T20:00:00+09:00
 category: "Infra"
 subcategory: "Kubernetes"
@@ -8,18 +8,14 @@ tags: ["Kubernetes", "CNI", "flannel", "Calico", "SNAT"]
 ---
 
 <Lead>
-I sent the same request from one Pod to three places. Pods on the same node and on another node saw the sender's Pod IP, but a server outside the cluster saw the node's IP. Who changed the address?
+To connect an app on Kubernetes to an outside database, you add the app's address to the database's allowlist. Add the Pod IP and you're refused. It has to be the node IP, even though Pods see each other's Pod IPs. Once you know how a Pod's packets split up on the node, you know what to put on that list, and where to look when traffic stops.
 </Lead>
 
-<Lab title="Same sender, but the outside saw 172.18.0.4">
-<Shot src="/img/48/seen.webp" w={1720} h={603} phone={{ src: '/img/48/seen-phone.webp', w: 1170, h: 972 }} name="seen" alt="Pods a and b are on jd-k-worker, c is on jd-k-worker2. b and c report that the request from a came from 10.42.1.3, and the outside server reports 172.18.0.4" />
-</Lab>
-
-`ask` sends a request with `curl` from a Pod and prints the source address the server saw. 172.18.0.4 is the IP of `jd-k-worker`, the node that runs Pod `a`. I'll call it node 1 and `jd-k-worker2` node 2. Node 1 made the change, and following the three requests shows when and why.
+Earlier posts covered the pieces: [veth](/en/41), the [route table](/en/45), the [CNI plugin that attaches Pod IPs](/en/46), and [VXLAN](/en/47). This one follows a single Pod's requests through all of them.
 
 <Quiz id="pre" pre variants={[{"q":"When a Pod calls a server outside the cluster, the node rewrites the source to the node IP. Remove every such rule and where does the call get stuck? The server shares a network with the nodes and knows nothing about the Pod range.","a":"The server’s reply can’t get back","no":["The request can’t leave the node","Nowhere, it keeps working"],"why":"A node forwards by destination whatever the source is, so the request arrives. The server has no route to the Pod IP, so its reply goes elsewhere.","at":"it had no idea that this address lives on node 1"}]} />
 
-## Three paths split at the route table
+## A Pod's requests take three paths
 
 <Figure cover caption="All three reach the route table on node 1 the same way, and only the outside server sees a different source">
 <svg width="640" height="500" style="height:500px" role="img" aria-label="Requests from Pod a reach the route table on node 1 and split three ways: a cali device to b, flannel.1 to c on node 2, and eth0 to the outside. b and c see 10.42.1.3, the outside sees 172.18.0.4" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -63,6 +59,18 @@ I sent the same request from one Pod to three places. Pods on the same node and 
 </svg>
 </Figure>
 
+**Packets leaving a Pod split up at the node's route table. On the way to another Pod they keep the Pod IP, and only when they leave the Pod range do they get the node IP.**
+
+To check, I sent the same request from Pod `a` to three places. `ask` sends it with `curl` and prints the source address the server saw.
+
+<Lab title="Same sender, but the outside saw 172.18.0.4">
+<Shot src="/img/48/seen.webp" w={1720} h={603} phone={{ src: '/img/48/seen-phone.webp', w: 1170, h: 972 }} name="seen" alt="Pods a and b are on jd-k-worker, c is on jd-k-worker2. b and c report that the request from a came from 10.42.1.3, and the outside server reports 172.18.0.4" />
+</Lab>
+
+172.18.0.4 is the IP of `jd-k-worker`, the node that runs Pod `a`. I'll call it node 1 and `jd-k-worker2` node 2.
+
+The network plugin here is Canal. Calico handles Pod devices and routes, and flannel handles the paths between nodes.
+
 Wherever it is headed, a packet from a Pod crosses its [veth](/en/41) into the node. From there, the [route table](/en/45) decides.
 
 <Lab title="b, c, and the outside match different entries">
@@ -71,7 +79,7 @@ Wherever it is headed, a packet from a Pod crosses its [veth](/en/41) into the n
 
 The packet for `b` matches a `/32` entry (one address) and goes to that Pod's `cali` device. The one for `c` goes to `flannel.1`, gets wrapped in [VXLAN](/en/47), and reaches node 2. The outside server is on the nodes' own network, so `172.18.0.0/16` sends its packet out of `eth0` unwrapped. An internet address would match `default`, also through `eth0`.
 
-The [CNI plugin](/en/46) added the `/32` entries when it set up the Pods. To check the paths, I captured traffic on every node and lined up each connection's first packet by time.
+To check the paths, I captured traffic on every node.
 
 <Lab title="Another node, same inner source">
 <Shot src="/img/48/trace.webp" w={1720} h={606} phone={{ src: '/img/48/trace-phone.webp', w: 1170, h: 1332 }} name="trace" alt="From a to b the packet crosses only two cali devices. From a to c it crosses cali, flannel.1, and eth0 on worker, then eth0, flannel.1, and cali on worker2, with the inner source still 10.42.1.3" />
@@ -82,6 +90,110 @@ The 172.18.0.4 on `eth0` is the outer source that VXLAN added. Node 2 strips tha
 Kubernetes requires that Pods reach each other without NAT, meaning no address is rewritten on the way, and leaves building those paths to the network plugin.
 
 <Quiz id="paths" variants={[{"q":"In Figure 1, a packet from a to c leaves eth0 on node 1 wrapped in VXLAN. What are the inner and outer source addresses?","a":"Pod IP inside, node IP outside","no":["Node IP inside, Pod IP outside","Node IP both inside and outside"],"why":"VXLAN leaves the original packet alone and adds node addresses around it. Once the receiving node unwraps it, the Pod IP is still there.","at":"Node 2 strips that wrapper"},{"q":"A Pod on node 1 sends a request to 10.42.9.7, a Pod on another node. Node 1 has a default route but no entry for 10.42.9.0/24. Which device does its route table send the packet out of?","a":"The eth0 device","no":["The flannel.1 device","A cali device"],"why":"With no matching entry, the default route applies. flannel.1 is used only when an entry names that node’s range.","at":"An internet address would match"}]} />
+
+## The source changes only outside the Pod range
+
+<Figure caption="Inside the green border the source stays. For other destinations off the node, it becomes the node IP">
+<svg width="640" height="460" style="height:460px" role="img" aria-label="If the destination is b or c inside the Pod range 10.42.0.0/16, the source 10.42.1.3 stays. If it is the IP of node 2, the outside, or the internet, the source becomes 172.18.0.4" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The source changes only outside the range</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Where a’s packets go, except node 1 itself</text>
+<rect x="0%" y="56" width="100%" height="104" rx="14" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="4%" y="80" fill="#A1A1A6" font-size="13.5">Anywhere else off node 1</text>
+<text x="96%" y="80" text-anchor="end" fill="#FFB340" font-size="13.5" font-weight="700">becomes node IP</text>
+<rect x="3%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="18.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Node 2</text><text x="18.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.3</text>
+<rect x="35%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="50.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+<rect x="67%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="82.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Internet</text><text x="82.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.1.1.1</text>
+  <g class="fx-in" style="--d:0.80s"><line x1="50%" y1="230" x2="50%" y2="169" stroke="#FFB340" stroke-width="2"/><svg x="50%" y="163" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#FFB340"/></svg><text x="53%" y="190" fill="#A1A1A6" font-size="13">source (Node 1)</text><text x="53%" y="210" fill="#FFB340" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
+<rect x="34%" y="232" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="251" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">a</text><text x="50.0%" y="269" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="50%" y1="280" x2="50%" y2="341" stroke="#30D158" stroke-width="2"/><svg x="50%" y="340" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="53%" y="306" fill="#A1A1A6" font-size="13">source</text><text x="53%" y="326" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
+<rect x="0%" y="350" width="100%" height="104" rx="14" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
+<text x="4%" y="374" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.0/16</text>
+<text x="96%" y="374" text-anchor="end" fill="#30D158" font-size="13.5" font-weight="700">stays as is</text>
+<rect x="8%" y="392" width="34%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="25.0%" y="411" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">b</text><text x="25.0%" y="429" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.2</text>
+<rect x="58%" y="392" width="34%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="75.0%" y="411" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="75.0%" y="429" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+</svg>
+</Figure>
+
+Start with the path to the outside server. The address and port had already changed when the packet left `eth0` on node 1.
+
+<Lab title="Pod IP on cali, node IP on eth0">
+<Shot src="/img/48/snat.webp" w={1720} h={284} phone={{ src: '/img/48/snat-phone.webp', w: 1170, h: 582 }} name="snat" alt="A packet from a to the outside. The source is 10.42.1.3 on the cali device of worker, and 172.18.0.4 on eth0 of worker and eth0 of the outside server" />
+</Lab>
+
+SNAT (source network address translation) swaps in the node IP on the way out and undoes it for the reply. When a Pod's packet leaves the node, only the destination matters. The IP of another node is outside the Pod range too, so a request from `a` to the IP of node 2 also carried 172.18.0.4.
+
+### The rule comes from CNI settings
+
+Kubernetes itself doesn't add this rule. iptables on node 1 had rules from flannel (`FLANNEL-POSTRTG`) and Calico (`cali-nat-outgoing`). I opened one connection at a time and checked which rule's counter (packets matched) rose.
+
+<Lab title="RETURN rose for c, MASQUERADE for the outside">
+<Shot src="/img/48/hits.webp" w={1720} h={347} phone={{ src: '/img/48/hits-phone.webp', w: 1170, h: 672 }} name="hits" alt="A request to c adds 1 to the FLANNEL-POSTRTG rule -s 10.42.1.0/24 -d 10.42.0.0/16 RETURN. A request to the outside adds 1 to -s 10.42.0.0/16 ! -d 224.0.0.0/4 MASQUERADE" />
+</Lab>
+
+`RETURN` exits this group of rules, and `MASQUERADE` rewrites the source to the IP of the outgoing device (224.0.0.0/4, which it skips, is multicast). Packets for the Pod range leave at `RETURN` unchanged. Packets for the outside hit flannel's `MASQUERADE` before Calico's rule.
+
+<Figure caption="With only ip-masq-agent and its defaults, the same server would see the Pod IP">
+<svg width="640" height="370" style="height:370px" role="img" aria-label="The flannel and Calico settings keep the Pod IP only on the way to c. The ip-masq-agent default keeps it on the way to the outside server at 172.18.0.5 too. On the way to the internet, all three use the node IP" data-shape="bar length = range left alone" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Each setting keeps a different range</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Source leaving the node, per docs and code</text>
+<rect x="0%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="16.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="16.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
+<rect x="34%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="50.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+<rect x="68%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="84.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Internet</text><text x="84.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.1.1.1</text>
+<text x="0%" y="140" fill="#F5F5F7" font-size="13.5" font-weight="700">flannel &#45;&#45;ip-masq</text>
+  <g class="fx-in" style="--d:0.30s"><rect x="0%" y="149" width="32%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="16.0%" y="170" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Pod IP kept</text></g>
+<rect x="34%" y="149" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="50.0%" y="170" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+<rect x="68%" y="149" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="84.0%" y="170" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+<text x="0%" y="228" fill="#F5F5F7" font-size="13.5" font-weight="700">Calico natOutgoing</text>
+  <g class="fx-in" style="--d:0.60s"><rect x="0%" y="237" width="32%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="16.0%" y="258" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Pod IP kept</text></g>
+<rect x="34%" y="237" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="50.0%" y="258" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+<rect x="68%" y="237" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="84.0%" y="258" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+<text x="0%" y="316" fill="#F5F5F7" font-size="13.5" font-weight="700">ip-masq-agent default</text>
+  <g class="fx-in" style="--d:0.90s"><rect x="0%" y="325" width="66%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="33.0%" y="346" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Pod IP kept</text></g>
+<rect x="68%" y="325" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
+<text x="84.0%" y="346" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
+</svg>
+</Figure>
+
+What gets left alone depends on the setting. flannel leaves its own `Network` range alone, and Calico leaves every IPPool (the ranges it hands out to Pods, not load balancer ones). `ip-masq-agent` is a separate program for this rule alone, and by default it skips the private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) and link-local (169.254.0.0/16). The outside server, 172.18.0.5, falls in 172.16.0.0/12.
+
+### Without the rule, the reply gets lost
+
+<Figure caption="Without the rule, the reply goes to the outside server's default gateway and never reaches node 1">
+<svg width="640" height="500" style="height:500px" role="img" aria-label="With the rule, the reply returns to node 1 at 172.18.0.4. Without it, the outside sends the reply for 10.42.1.3 to its default gateway, where it is lost" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Without the rewrite, the reply gets lost</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The request arrives in both cases</text>
+<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">With the SNAT rule</text>
+<rect x="0%" y="84" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="106" fill="#F5F5F7" font-size="14" font-weight="700">Node 1</text><text x="97%" y="106" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+<rect x="0%" y="182" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="204" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="97%" y="204" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+  <g class="fx-in" style="--d:0.20s"><line x1="8%" y1="120" x2="8%" y2="174" stroke="#F5F5F7" stroke-width="2"/><svg x="8%" y="173" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="11%" y="144" fill="#A1A1A6" font-size="13">Request source</text><text x="11%" y="164" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
+  <g class="fx-in" style="--d:0.70s"><line x1="56%" y1="180" x2="56%" y2="126" stroke="#30D158" stroke-width="2"/><svg x="56%" y="120" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#30D158"/></svg><text x="59%" y="144" fill="#A1A1A6" font-size="13">Reply destination</text><text x="59%" y="164" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
+<text x="0%" y="258" fill="#F5F5F7" font-size="13.5" font-weight="700">Without the SNAT rule</text>
+<rect x="0%" y="268" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="290" fill="#F5F5F7" font-size="14" font-weight="700">Node 1</text><text x="97%" y="290" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
+<rect x="0%" y="366" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="388" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="97%" y="388" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
+  <g class="fx-in" style="--d:1.20s"><line x1="8%" y1="304" x2="8%" y2="358" stroke="#F5F5F7" stroke-width="2"/><svg x="8%" y="357" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="11%" y="328" fill="#A1A1A6" font-size="13">Request source</text><text x="11%" y="348" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
+  <g class="fx-in" style="--d:1.70s"><line x1="56%" y1="402" x2="56%" y2="452" stroke="#FF8A80" stroke-width="2"/><svg x="56%" y="451" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg><text x="59%" y="424" fill="#A1A1A6" font-size="13">Reply destination</text><text x="59%" y="444" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
+<rect x="0%" y="460" width="100%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="3%" y="482" fill="#F5F5F7" font-size="14" font-weight="700">Outside’s default gateway</text>
+<text x="93%" y="484" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+</svg>
+</Figure>
+
+I turned off SNAT in both flannel and Calico, removed the rules left on the nodes, and sent the same request.
+
+<Lab title="The request arrived, and a route back made it work">
+<Shot src="/img/48/norule.webp" w={1720} h={925} phone={{ src: '/img/48/norule-phone.webp', w: 1170, h: 1842 }} name="norule" alt="Zero flannel and Calico SNAT rules on node 1. eth0 of the outside server shows source 10.42.1.3, but there is no reply. Its route sends 10.42.1.3 to 172.18.0.1. After adding a route for 10.42.1.0/24 via 172.18.0.4, the request is answered and shows 10.42.1.3" />
+</Lab>
+
+The request reached the server, and the server replied to 10.42.1.3. But it had no idea that this address lives on node 1, so the reply went to its default gateway, away from the cluster. One route to the Pod range on the server made the request work with no rewriting.
+
+So the rule is needed when the outside doesn't know the Pod range. If your routers do, you can turn it off, and server logs will show Pod IPs. As long as it stays on, the allowlist of an external database needs node IPs, provided there is no other NAT on the way.
+
+After I disabled `--ip-masq` and restarted `flanneld` (v0.24.4), the flannel program on each node, the rules it had already added stayed on the node, so remove those too.
+
+<Quiz id="snat" variants={[{"q":"You put Pod IPs in the allowlist of a database outside the cluster, and it refuses the connection. The nodes do SNAT, and there is no other NAT on the way. What belongs in the list if you leave SNAT on?","a":"IPs of nodes that can run the Pod","no":["The whole Pod range of the cluster","The gateway IP of the database network"],"why":"The database sees the source after it becomes the node IP. To list the Pod range, turn SNAT off and give the database network a route to that range.","at":"As long as it stays on"},{"q":"A Pod on node 1 sends a request to the IP of node 2. Which source does node 2 see? SNAT by flannel is on.","a":"The IP of node 1","no":["The IP of the Pod","The IP of node 2"],"why":"Node 2 is part of the cluster, but its IP is outside the Pod range. For packets leaving the node, the rule only checks whether the destination is inside that range.","at":"is outside the Pod range too"},{"q":"You turned off --ip-masq in flannel v0.24.4 on a Canal cluster, but the outside server still logs the node IP. What do you check on the node?","a":"Old flannel rules and Calico rules","no":["NAT rules for Kubernetes Services","Neighbor and FDB entries on flannel.1"],"why":"Old rules survive the setting, and once those are gone, the Calico rule takes over. Neighbor and FDB entries matter only on the way to a Pod on another node.","at":"the rules it had already added stayed on the node"}]} />
 
 ## flanneld writes the entries for other nodes
 
@@ -122,9 +234,7 @@ Kubernetes requires that Pods reach each other without NAT, meaning no address i
 </svg>
 </Figure>
 
-The network plugin here is Canal. Calico handles the Pod devices and the `/32` entries, and flannel handles the paths between nodes through `flanneld`, a program it runs on every node.
-
-When `flanneld` starts on node 2, it records its own node IP and the MAC of `flannel.1` as annotations (notes attached to the Node object). `flanneld` on the other nodes watches Node objects through the API server and picks them up.
+The paths to Pods on other nodes change whenever a node joins or leaves. So who keeps these entries up to date? When `flanneld` starts on node 2, it records its own node IP and the MAC of `flannel.1` as annotations (notes attached to the Node object). `flanneld` on the other nodes watches Node objects through the API server and picks them up.
 
 <Lab title="The Node values appear in three entries on node 1">
 <Shot src="/img/48/rows.webp" w={1720} h={603} phone={{ src: '/img/48/rows-phone.webp', w: 1170, h: 1332 }} name="rows" alt="jd-k-worker2 has podCIDR 10.42.2.0/24, VtepMAC ee:2f:c8:ec:95:0b, and public-ip 172.18.0.3. The route, neighbor, and FDB tables on node 1 each hold one entry with the same values" />
@@ -276,113 +386,9 @@ A packet from `d` to `a` was dropped at `flannel.1` on node 1. With no entry for
 </svg>
 </Figure>
 
-Once I unfroze it, `flanneld` wrote the missing entries within 0.1 seconds. During a restart, 150 requests from `a` to `c` all got replies. So nothing looks wrong right after `flanneld` stops. Trouble starts when you add or replace a node, and only with the Pods there. Its five-second SNAT check stops too: flannel's line I deleted from `POSTROUTING` came back only after I unfroze it.
+Once I unfroze it, `flanneld` wrote the missing entries within 0.1 seconds. During a restart, 150 requests from `a` to `c` all got replies. So nothing looks wrong right after `flanneld` stops. Trouble starts when you add or replace a node, and only with the Pods there.
 
-<Quiz id="frozen" variants={[{"q":"flanneld on node 1 is stuck, and no node has joined or left. What happens when a Pod on node 1 opens a new connection to a Pod on node 2?","a":"It works as before","no":["The request stops on node 1","Only the reply is lost"],"why":"The kernel carries the packets, and the entries it needs are already in place. flanneld matters when the set of nodes changes.","at":"only writes the entries"},{"q":"In Figure 5, node 3 joined while flanneld on node 1 was frozen. Why did the request from a never reach node 3?","a":"Node 1 has no entry for node 3","no":["Node 3 has no entry for node 1","flannel.1 on node 1 is down"],"why":"Node 3 was healthy and did have an entry for node 1. flannel.1 was up as well, because traffic to node 2 kept working.","at":"No entry matched the packet"}]} />
-
-## The source changes only outside the Pod range
-
-<Figure caption="Inside the green border the source stays. For other destinations off the node, it becomes the node IP">
-<svg width="640" height="460" style="height:460px" role="img" aria-label="If the destination is b or c inside the Pod range 10.42.0.0/16, the source 10.42.1.3 stays. If it is the IP of node 2, the outside, or the internet, the source becomes 172.18.0.4" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
-<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The source changes only outside the range</text>
-<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Where a’s packets go, except node 1 itself</text>
-<rect x="0%" y="56" width="100%" height="104" rx="14" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
-<text x="4%" y="80" fill="#A1A1A6" font-size="13.5">Anywhere else off node 1</text>
-<text x="96%" y="80" text-anchor="end" fill="#FFB340" font-size="13.5" font-weight="700">becomes node IP</text>
-<rect x="3%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="18.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Node 2</text><text x="18.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.3</text>
-<rect x="35%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="50.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
-<rect x="67%" y="98" width="30%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="82.0%" y="117" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Internet</text><text x="82.0%" y="135" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.1.1.1</text>
-  <g class="fx-in" style="--d:0.80s"><line x1="50%" y1="230" x2="50%" y2="169" stroke="#FFB340" stroke-width="2"/><svg x="50%" y="163" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#FFB340"/></svg><text x="53%" y="190" fill="#A1A1A6" font-size="13">source (Node 1)</text><text x="53%" y="210" fill="#FFB340" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
-<rect x="34%" y="232" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="251" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">a</text><text x="50.0%" y="269" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text>
-  <g class="fx-in" style="--d:0.30s"><line x1="50%" y1="280" x2="50%" y2="341" stroke="#30D158" stroke-width="2"/><svg x="50%" y="340" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#30D158"/></svg><text x="53%" y="306" fill="#A1A1A6" font-size="13">source</text><text x="53%" y="326" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
-<rect x="0%" y="350" width="100%" height="104" rx="14" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/>
-<text x="4%" y="374" fill="#30D158" font-size="13.5" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.0.0/16</text>
-<text x="96%" y="374" text-anchor="end" fill="#30D158" font-size="13.5" font-weight="700">stays as is</text>
-<rect x="8%" y="392" width="34%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="25.0%" y="411" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">b</text><text x="25.0%" y="429" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.2</text>
-<rect x="58%" y="392" width="34%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="75.0%" y="411" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="75.0%" y="429" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
-</svg>
-</Figure>
-
-On the third path, the address and port had already changed when the packet left `eth0` on node 1.
-
-<Lab title="Pod IP on cali, node IP on eth0">
-<Shot src="/img/48/snat.webp" w={1720} h={284} phone={{ src: '/img/48/snat-phone.webp', w: 1170, h: 582 }} name="snat" alt="A packet from a to the outside. The source is 10.42.1.3 on the cali device of worker, and 172.18.0.4 on eth0 of worker and eth0 of the outside server" />
-</Lab>
-
-SNAT (source network address translation) swaps in the node IP on the way out and undoes it for the reply. When a Pod's packet leaves the node, only the destination matters. The IP of another node is outside the Pod range too, so a request from `a` to the IP of node 2 also carried 172.18.0.4.
-
-### The rule comes from CNI settings
-
-Kubernetes itself doesn't add this rule. iptables on node 1 had rules from flannel (`FLANNEL-POSTRTG`) and Calico (`cali-nat-outgoing`). I opened one connection at a time and checked which rule's counter (packets matched) rose.
-
-<Lab title="RETURN rose for c, MASQUERADE for the outside">
-<Shot src="/img/48/hits.webp" w={1720} h={347} phone={{ src: '/img/48/hits-phone.webp', w: 1170, h: 672 }} name="hits" alt="A request to c adds 1 to the FLANNEL-POSTRTG rule -s 10.42.1.0/24 -d 10.42.0.0/16 RETURN. A request to the outside adds 1 to -s 10.42.0.0/16 ! -d 224.0.0.0/4 MASQUERADE" />
-</Lab>
-
-`RETURN` exits this group of rules, and `MASQUERADE` rewrites the source to the IP of the outgoing device (224.0.0.0/4, which it skips, is multicast). Packets for the Pod range leave at `RETURN` unchanged. Packets for the outside hit flannel's `MASQUERADE` before Calico's rule. With `--ip-masq` off and the flannel rules removed, the Calico counter rose instead, with the same result.
-
-<Figure caption="With only ip-masq-agent and its defaults, the same server would see the Pod IP">
-<svg width="640" height="370" style="height:370px" role="img" aria-label="The flannel and Calico settings keep the Pod IP only on the way to c. The ip-masq-agent default keeps it on the way to the outside server at 172.18.0.5 too. On the way to the internet, all three use the node IP" data-shape="bar length = range left alone" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
-<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Each setting keeps a different range</text>
-<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Source leaving the node, per docs and code</text>
-<rect x="0%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="16.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">c</text><text x="16.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.2.2</text>
-<rect x="34%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="50.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="50.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
-<rect x="68%" y="58" width="32%" height="46" rx="7" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="84.0%" y="77" text-anchor="middle" fill="#F5F5F7" font-size="14" font-weight="700">Internet</text><text x="84.0%" y="95" text-anchor="middle" fill="#F5F5F7" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">1.1.1.1</text>
-<text x="0%" y="140" fill="#F5F5F7" font-size="13.5" font-weight="700">flannel &#45;&#45;ip-masq</text>
-  <g class="fx-in" style="--d:0.30s"><rect x="0%" y="149" width="32%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="16.0%" y="170" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Pod IP kept</text></g>
-<rect x="34%" y="149" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
-<text x="50.0%" y="170" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
-<rect x="68%" y="149" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
-<text x="84.0%" y="170" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
-<text x="0%" y="228" fill="#F5F5F7" font-size="13.5" font-weight="700">Calico natOutgoing</text>
-  <g class="fx-in" style="--d:0.60s"><rect x="0%" y="237" width="32%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="16.0%" y="258" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Pod IP kept</text></g>
-<rect x="34%" y="237" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
-<text x="50.0%" y="258" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
-<rect x="68%" y="237" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
-<text x="84.0%" y="258" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
-<text x="0%" y="316" fill="#F5F5F7" font-size="13.5" font-weight="700">ip-masq-agent default</text>
-  <g class="fx-in" style="--d:0.90s"><rect x="0%" y="325" width="66%" height="32" rx="6" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="33.0%" y="346" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">Pod IP kept</text></g>
-<rect x="68%" y="325" width="32%" height="32" rx="6" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/>
-<text x="84.0%" y="346" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Node IP</text>
-</svg>
-</Figure>
-
-What gets left alone depends on the setting. flannel leaves its own `Network` range alone, and Calico leaves every IPPool (the ranges it hands out to Pods, not load balancer ones). `ip-masq-agent` is a separate program for this rule alone, and by default it skips the private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) and link-local (169.254.0.0/16). The outside server, 172.18.0.5, falls in 172.16.0.0/12.
-
-### Without the rule, the reply gets lost
-
-<Figure caption="Without the rule, the reply goes to the outside server's default gateway and never reaches node 1">
-<svg width="640" height="500" style="height:500px" role="img" aria-label="With the rule, the reply returns to node 1 at 172.18.0.4. Without it, the outside sends the reply for 10.42.1.3 to its default gateway, where it is lost" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
-<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Without the rewrite, the reply gets lost</text>
-<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The request arrives in both cases</text>
-<text x="0%" y="74" fill="#F5F5F7" font-size="13.5" font-weight="700">With the SNAT rule</text>
-<rect x="0%" y="84" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="106" fill="#F5F5F7" font-size="14" font-weight="700">Node 1</text><text x="97%" y="106" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
-<rect x="0%" y="182" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="204" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="97%" y="204" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
-  <g class="fx-in" style="--d:0.20s"><line x1="8%" y1="120" x2="8%" y2="174" stroke="#F5F5F7" stroke-width="2"/><svg x="8%" y="173" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="11%" y="144" fill="#A1A1A6" font-size="13">Request source</text><text x="11%" y="164" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
-  <g class="fx-in" style="--d:0.70s"><line x1="56%" y1="180" x2="56%" y2="126" stroke="#30D158" stroke-width="2"/><svg x="56%" y="120" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 7L4.5 7L0 0z" fill="#30D158"/></svg><text x="59%" y="144" fill="#A1A1A6" font-size="13">Reply destination</text><text x="59%" y="164" fill="#30D158" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text></g>
-<text x="0%" y="258" fill="#F5F5F7" font-size="13.5" font-weight="700">Without the SNAT rule</text>
-<rect x="0%" y="268" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="290" fill="#F5F5F7" font-size="14" font-weight="700">Node 1</text><text x="97%" y="290" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.4</text>
-<rect x="0%" y="366" width="100%" height="34" rx="8" fill="rgba(255,255,255,.09)" stroke="rgba(255,255,255,.30)" stroke-width="1"/><text x="3%" y="388" fill="#F5F5F7" font-size="14" font-weight="700">Outside</text><text x="97%" y="388" text-anchor="end" fill="#A1A1A6" font-size="13" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">172.18.0.5</text>
-  <g class="fx-in" style="--d:1.20s"><line x1="8%" y1="304" x2="8%" y2="358" stroke="#F5F5F7" stroke-width="2"/><svg x="8%" y="357" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#F5F5F7"/></svg><text x="11%" y="328" fill="#A1A1A6" font-size="13">Request source</text><text x="11%" y="348" fill="#F5F5F7" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
-  <g class="fx-in" style="--d:1.70s"><line x1="56%" y1="402" x2="56%" y2="452" stroke="#FF8A80" stroke-width="2"/><svg x="56%" y="451" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#FF8A80"/></svg><text x="59%" y="424" fill="#A1A1A6" font-size="13">Reply destination</text><text x="59%" y="444" fill="#FF8A80" font-size="13" font-weight="700" font-family="JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace">10.42.1.3</text></g>
-<rect x="0%" y="460" width="100%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="3%" y="482" fill="#F5F5F7" font-size="14" font-weight="700">Outside’s default gateway</text>
-<text x="93%" y="484" text-anchor="middle" data-on="1" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
-</svg>
-</Figure>
-
-I turned both settings off, removed the rules left on the nodes, and sent the same request.
-
-<Lab title="The request arrived, and a route back made it work">
-<Shot src="/img/48/norule.webp" w={1720} h={925} phone={{ src: '/img/48/norule-phone.webp', w: 1170, h: 1842 }} name="norule" alt="Zero flannel and Calico SNAT rules on node 1. eth0 of the outside server shows source 10.42.1.3, but there is no reply. Its route sends 10.42.1.3 to 172.18.0.1. After adding a route for 10.42.1.0/24 via 172.18.0.4, the request is answered and shows 10.42.1.3" />
-</Lab>
-
-The request reached the server, and the server replied to 10.42.1.3. But it had no idea that this address lives on node 1, so the reply went to its default gateway, away from the cluster. One route to the Pod range on the server made the request work with no rewriting.
-
-So the rule is needed when the outside doesn't know the Pod range. If your routers do, you can turn it off, and server logs will show Pod IPs. As long as it stays on, the allowlist of an external database needs node IPs, provided there is no other NAT on the way.
-
-After I disabled `--ip-masq` and restarted `flanneld` (v0.24.4), the rules it had already added stayed on the node, so remove those too.
-
-<Quiz id="snat" variants={[{"q":"You put Pod IPs in the allowlist of a database outside the cluster, and it refuses the connection. The nodes do SNAT, and there is no other NAT on the way. What belongs in the list if you leave SNAT on?","a":"IPs of nodes that can run the Pod","no":["The whole Pod range of the cluster","The gateway IP of the database network"],"why":"The database sees the source after it becomes the node IP. To list the Pod range, turn SNAT off and give the database network a route to that range.","at":"As long as it stays on"},{"q":"A Pod on node 1 sends a request to the IP of node 2. Which source does node 2 see? SNAT by flannel is on.","a":"The IP of node 1","no":["The IP of the Pod","The IP of node 2"],"why":"Node 2 is part of the cluster, but its IP is outside the Pod range. For packets leaving the node, the rule only checks whether the destination is inside that range.","at":"is outside the Pod range too"},{"q":"You turned off --ip-masq in flannel v0.24.4 on a Canal cluster, but the outside server still logs the node IP. What do you check on the node?","a":"Old flannel rules and Calico rules","no":["NAT rules for Kubernetes Services","Neighbor and FDB entries on flannel.1"],"why":"Old rules survive the setting, and once those are gone, the Calico rule takes over. Neighbor and FDB entries matter only on the way to a Pod on another node.","at":"the rules it had already added stayed on the node"}]} />
+<Quiz id="frozen" variants={[{"q":"flanneld on node 1 is stuck, and no node has joined or left. What happens when a Pod on node 1 opens a new connection to a Pod on node 2?","a":"It works as before","no":["The request stops on node 1","Only the reply is lost"],"why":"The kernel carries the packets, and the entries it needs are already in place. flanneld matters when the set of nodes changes.","at":"only writes the entries"},{"q":"In Figure 8, node 3 joined while flanneld on node 1 was frozen. Why did the request from a never reach node 3?","a":"Node 1 has no entry for node 3","no":["Node 3 has no entry for node 1","flannel.1 on node 1 is down"],"why":"Node 3 was healthy and did have an entry for node 1. flannel.1 was up as well, because traffic to node 2 kept working.","at":"No entry matched the packet"}]} />
 
 ## Find the fault by what still works
 
@@ -423,7 +429,7 @@ If only outbound requests fail, look in the same place. A Pod IP means the SNAT 
 | Cross-node fails | bare Pod IP | `flanneld`, Node object |
 | Cross-node fails | VXLAN, absent on receiver | UDP 8472 between nodes, node state |
 | Cross-node fails | ARP requests only | whether the receiver is down |
-| Cross-node fails | VXLAN, present on receiver | firewall, entries, `flanneld` on receiver |
+| Cross-node fails | VXLAN, present on receiver | firewall, the three tables, `flanneld` on receiver |
 | Outbound fails | bare Pod IP | SNAT settings |
 | Outbound fails | node IP | outside the cluster |
 
@@ -543,7 +549,7 @@ done
 
 ## Wrapping up
 
-Packets that leave a Pod split at the node's route table. `flanneld` writes the entries for other nodes from their Node objects and removes them when the objects go. The source becomes the node IP only on the way out of the Pod range, so that replies can find their way back. When a connection fails, capture on `eth0` of the sending node. A bare Pod IP there means either the entry for the other node or the SNAT rule is missing.
+**Packets leaving a Pod split up at the node's route table. On the way to another Pod they keep the Pod IP, and only when they leave the Pod range do they get the node IP.** The outside has no route back to the Pod range. That's why an outside database's allowlist needs the IPs of the nodes that can run the Pod. `flanneld` writes the entries for other nodes from their Node objects and removes them when the objects go. When a connection fails, capture on `eth0` of the sending node. A bare Pod IP there means either the entry for the other node or the SNAT rule is missing.
 
 ## References
 
