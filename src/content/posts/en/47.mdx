@@ -1,6 +1,6 @@
 ---
 title: "VXLAN and MTU on Linux — Ping works, so why do downloads stall?"
-description: "Ping worked between two Pods joined by VXLAN. A 1 MB download got HTTP 200, then stalled at 0 bytes. The router said the packet was too big, but not to the Pod."
+description: "Kubernetes often wraps Pod traffic between servers in VXLAN. Each packet grows by 50 bytes, and if the sizes don't match, small requests work while large downloads stall. Why it happens and where to measure."
 pubDate: 2026-12-24T18:00:00+09:00
 category: "CS"
 subcategory: "네트워크"
@@ -8,16 +8,16 @@ tags: ["Linux", "VXLAN", "MTU", "PMTUD", "tcpdump"]
 ---
 
 <Lead>
-I joined two Pods with VXLAN, and ping worked. So did a 200-byte download. A 1 MB file got `HTTP 200` and then stalled at 0 bytes. The router in the middle was reporting that the packets were too big. Why didn't that message reach the Pod?
+Two Pods on different servers can ping each other and exchange small requests, yet a large download stalls. Kubernetes often wraps the traffic between such Pods in VXLAN. Wrapping makes every packet bigger, so it may be dropped on the way. Once you know how much bigger, and who drops it, this symptom tells you to measure packet size first.
 </Lead>
 
-The router in the [routing post](/en/45) forwarded packets by destination IP. This time Pod 1, node 1, a router, node 2, and Pod 2 form a line, and all five are network namespaces. The nodes are 192.0.2.1 and 198.51.100.2. The Pods have addresses that start with 10.42.
+In the [routing post](/en/45), every router had a route to the destination. But the routers in an office or a cloud network don't know the Pod addresses that Kubernetes picked. This post is about connecting Pods without touching those routers. flannel uses VXLAN by default, and Calico and Cilium can use it too.
 
 <Quiz id="pre" pre variants={[{"q":"A node put a new IP header around a Pod packet and sent it. A router on the way dropped it for being too big. Who does the router tell?","a":"The node that wrapped the packet","no":["The Pod that wrote the inner packet","The node the packet was addressed to"],"why":"The message goes to the source of the dropped packet, and the outer source is the node that did the wrapping. The router does not send it to the Pod address inside.","at":"A router reports to the source of the packet it dropped"}]} />
 
-## The router doesn't know Pod addresses
+## VXLAN wraps a Pod packet in node addresses
 
-<Figure caption="10.42.2.2, unknown to the router, goes inside. A node address it knows goes outside">
+<Figure cover caption="10.42.2.2, unknown to the router, goes inside. A node address it knows goes outside">
 <svg width="640" height="472" style="height:472px" role="img" aria-label="Sent as is, the packet is addressed to 10.42.2.2 and the router drops it for lack of a route. Inside VXLAN the outer destination is 198.51.100.2, so the router forwards it, node 2 unwraps it, and it reaches Pod 2" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
 <text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The router reads only node addresses</text>
 <text x="0%" y="39" fill="#A1A1A6" font-size="13.5">The same packet from Pod 1 to Pod 2</text>
@@ -55,7 +55,7 @@ The router in the [routing post](/en/45) forwarded packets by destination IP. Th
 </svg>
 </Figure>
 
-The router's table has two lines, one per node subnet. A Pod packet sent as is gets dropped here. If you can't change the routers between your nodes, you have to use addresses they already know.
+I connected Pod 1, node 1, a router, node 2, and Pod 2 in a line, each one a network namespace. The nodes are 192.0.2.1 and 198.51.100.2, and the Pods have addresses that start with 10.42. The router's table has two lines, one per node subnet. A Pod packet sent as is gets dropped here. If you can't change the routers between your nodes, you have to use addresses they already know.
 
 VXLAN puts the Pod's packet, Ethernet frame and all, inside UDP and sends it from node to node. The device that wraps and unwraps is called a VTEP (VXLAN tunnel endpoint). Here it is `vx0`, one on each node.
 
@@ -64,6 +64,18 @@ VXLAN puts the Pod's packet, Ethernet frame and all, inside UDP and sends it fro
 </Lab>
 
 Each packet prints one line for the outside and one for the inside. 4789 is the UDP port assigned to VXLAN. The VNI in `vni 42` is a number that keeps virtual networks apart.
+
+When the sizes don't match, Pods connected this way behave like this. MTU is the largest packet a device can send at once. Here I left the Pod MTU at the usual 1500 and had a firewall block the message that says a packet is too big. `small` is 200 bytes, `big` is 1 MB, and `get.sh` prints the status code and the size received.
+
+```console title="The small file arrives, and the large one stalls at 0 bytes"
+$ bash get.sh small
+small: HTTP 200, 200 bytes
+$ bash get.sh big
+curl: (28) Operation timed out after 3008 milliseconds with 0 out of 1000000 bytes received
+big: HTTP 200, 0 bytes
+```
+
+**VXLAN wraps a Pod packet in node addresses and sends it. Wrapping adds 50 bytes, so the Pod MTU has to be that much smaller.** Let's first see how a node picks the address to wrap with, then turn to size.
 
 ## Three tables in a row pick the receiving node
 
@@ -225,7 +237,7 @@ I captured one ping on `eth0` of node 1 and compared the lengths of the outer an
 <Shot src="/img/47/bytes.webp" w={1720} h={430} phone={{ src: '/img/47/bytes-phone.webp', w: 1170, h: 732 }} name="bytes" alt="In the capture on eth0 of node 1, the outer UDP packet has length 134 and the inner ICMP packet has length 84" />
 </Lab>
 
-MTU is the largest IP packet a device can send at once. It doesn't cover the Ethernet header, so the 14 bytes of outer Ethernet are left out. The inner Ethernet header is payload inside UDP, so it counts. An IPv6 outer header is 20 bytes longer. The same ping wrapped in IPv6 came to 154 bytes, an increase of 70.
+MTU counts the IP packet. It doesn't cover the Ethernet header, so the 14 bytes of outer Ethernet are left out. The inner Ethernet header is payload inside UDP, so it counts. An IPv6 outer header is 20 bytes longer. The same ping wrapped in IPv6 came to 154 bytes, an increase of 70.
 
 <Figure caption="With 1500 between the nodes, a Pod can have up to 1450">
 <svg width="640" height="260" style="height:260px" role="img" aria-label="With a Pod MTU of 1450, adding 50 bytes just reaches the limit of 1500. With a Pod MTU of 1500 the packet becomes 1550 bytes, 50 over the limit" data-shape="bar length = number of bytes" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -272,7 +284,7 @@ So `vx0` and the Pods get an MTU 50 lower than the one between the nodes. In thi
 </svg>
 </Figure>
 
-I raised only the Pod MTU to 1500 and left `vx0` at 1450. Then, from Pod 2, I downloaded the 1 MB file that Pod 1 serves. `get.sh` prints the status code and the size received.
+I raised only the Pod MTU to 1500 and left `vx0` at 1450. Then, from Pod 2, I downloaded the 1 MB file that Pod 1 serves.
 
 <Lab title="Pod 1 got the message and noted 1450 on the route">
 <Shot src="/img/47/pmtud.webp" w={1720} h={537} phone={{ src: '/img/47/pmtud-phone.webp', w: 1170, h: 942 }} name="pmtud" alt="big gets HTTP 200 and 1000000 bytes. The capture in Pod 1 has 10 lines of need to frag mtu 1450 from 10.42.1.1, and the route cache in Pod 1 has mtu 1450" />
@@ -321,7 +333,7 @@ Pod 1 never hears why, so it resends the same size at longer and longer interval
 
 ## The message went to the node, not the Pod
 
-<Figure cover caption="The packet the router dropped came from node 1, so the message stops at node 1">
+<Figure caption="The packet the router dropped came from node 1, so the message stops at node 1">
 <svg width="640" height="440" style="height:440px" role="img" aria-label="Node 1 wraps the 1450 bytes from Pod 1 into 1500, and the router drops it because the next link has an MTU of 1400. The ICMP message carrying MTU 1400 goes only as far as node 1, so Pod 1 keeps sending 1450 bytes" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
 <text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The ICMP message stops at node 1</text>
 <text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Router to node 2 has MTU 1400, outer DF set</text>
@@ -347,7 +359,7 @@ Pod 1 never hears why, so it resends the same size at longer and longer interval
 </svg>
 </Figure>
 
-Now for the stall from the top of this post. The Pods and `vx0` are both at 1450, and no ICMP is blocked. Instead, I lowered the MTU between the router and node 2 to 1400 and gave `vx0` the option `df set`, which turns on DF in the outer IP header too.
+Set the MTU by the book and it can still stall, if a link on the way is narrower. The Pods and `vx0` are both at 1450, and no ICMP is blocked. Instead, I lowered the MTU between the router and node 2 to 1400 and gave `vx0` the option `df set`, which turns on DF in the outer IP header too.
 
 <Lab title="Node 1 has 1350 on its route. Pod 1 has nothing">
 <Shot src="/img/47/split.webp" w={1720} h={879} phone={{ src: '/img/47/split-phone.webp', w: 1170, h: 1542 }} name="split" alt="big times out at 0 bytes. On eth0 of node 1 there are 5 lines of need to frag mtu 1400 from the router, and 0 lines in Pod 1. The route cache on node 1 has mtu 1350, and the one in Pod 1 has no mtu" />
@@ -355,11 +367,9 @@ Now for the stall from the top of this post. The Pods and `vx0` are both at 1450
 
 A router reports to the source of the packet it dropped. The outer source is node 1. Node 1 noted 1400 on its route to node 2, and 1350, which is 50 less, on its route to Pod 2.
 
-Yet node 1 never told Pod 1. When Linux forwards someone else's packet, it uses the MTU of the device, not the one it learned. `vx0` says 1450, so node 1 keeps taking packets from Pod 1 and wrapping them.
+Yet node 1 never told Pod 1 about 1350. When Linux forwards someone else's packet, it uses the MTU of the device, not the one it learned. To node 1, a packet from Pod 1 is one to forward, and `vx0` says 1450. So it keeps accepting 1450 bytes, wraps them, and drops the result, now 1500 bytes.
 
-Having learned 1400, node 1 now drops the wrapped 1500-byte packets itself, so the router sends no more messages. Across two downloads, `eth0` showed 5 messages the first time and none the second. The learned value lasts about 10 minutes.
-
-With `net.ipv4.ip_forward_use_pmtu` set to 1, node 1 told Pod 1 about 1350, and the 1 MB arrived. The kernel docs say it is off by default because learned values are easy to forge.
+With `net.ipv4.ip_forward_use_pmtu` set to 1, node 1 told Pod 1 about 1350, and the 1 MB arrived. The default is 0.
 
 ### With outer DF off, the router splits the packet
 
@@ -385,7 +395,7 @@ With `net.ipv4.ip_forward_use_pmtu` set to 1, node 1 told Pod 1 about 1350, and 
 </svg>
 </Figure>
 
-Outer DF is off unless you pass `df` when creating `vx0`. That is the kernel default. The 1 MB then gets through the same 1400 link. The router split 702 packets in two, and node 2 put them back together. The second fragment gets its own 20-byte IP header, which is why 1396 and 124 add up to 1520.
+Outer DF is off unless you pass `df` when creating `vx0`. That is the kernel default. The 1 MB then gets through the same 1400 link. The router splits each large packet in two, and node 2 puts them back together.
 
 This only works if the fragments make it all the way. If something on the way drops fragments, the transfer stalls again.
 
@@ -465,7 +475,7 @@ If only TCP matters, you can lower the MSS instead. MSS is the most data one TCP
 </svg>
 </Figure>
 
-The Kubernetes node on my lab server has a VXLAN device too. On this node, the [CNI plugin `calico`](/en/46) sets up each Pod's veth and address, and flannel, a daemon on every node, handles the path between nodes. The device flannel created is `flannel.1`.
+The Kubernetes node on my lab server has a VXLAN device too. The server's cluster uses two plugins together. The [CNI plugin `calico`](/en/46) sets up each Pod's veth and address, and flannel, a daemon on every node, handles the path between nodes. The device flannel created is `flannel.1`.
 
 ```text title="ip -d link show on the node (relevant lines only)"
 2: eth0: <...> mtu 1500 ...
@@ -476,7 +486,7 @@ The Kubernetes node on my lab server has a VXLAN device too. On this node, the [
 
 A device whose name starts with `cali` is the node end of a Pod's veth pair. On `flannel.1`, the VNI is 1, and the port is 8472, not 4789. The 1450 is the MTU of `eth0` minus 50. flannel only looks at the device on its own node. If a link between the nodes is below 1500, set `MTU` in its config (v0.21.3 and later). That is the outer packet size, so 1400 gives `flannel.1` 1350. The MTU of the `cali` devices is set separately, by [`veth_mtu`](https://github.com/projectcalico/calico/blob/master/manifests/canal.yaml) in Calico. After a change, check with `ip link` that the two match.
 
-flannel doesn't set outer DF on this device, and the full output, before I trimmed it, had no `df set`. That makes it "off" in the earlier table. With a narrow link on the way, large transfers finish if the fragments get through and stall if they are dropped.
+flannel doesn't set outer DF on this device, and the rest of the output, not shown here, had no `df set`. That makes it "off" in the earlier table. With a narrow link on the way, large transfers finish if the fragments get through and stall if they are dropped.
 
 flannel also fills in the neighbor table and the FDB.
 
@@ -671,12 +681,11 @@ ip netns del jd-s2
 
 ## Wrap-up
 
-If ping and small requests work and only large transfers stall, suspect packet size. VXLAN adds 50 bytes to every packet, and when the outer packet exceeds the MTU of some link, it gets split or dropped. The message about the drop goes to the node that sent the outer packet. The Pod doesn't hear it, so set the Pod MTU correctly ahead of time.
+If ping and small requests work and only large transfers stall, suspect packet size. **VXLAN wraps a Pod packet in node addresses and sends it. Wrapping adds 50 bytes, so the Pod MTU has to be that much smaller.** When the outer packet exceeds the MTU of some link, it gets split or dropped. The message about the drop goes to the node that sent the outer packet. The Pod doesn't hear it, so set the Pod MTU correctly ahead of time.
 
 1. If the Pod MTU is larger than the MTU of the VXLAN device, fix that first. Then, from the Pod, ping with DF on and find the size where replies stop. The largest `-s` that got a reply, plus 28, is the Pod MTU that fits this path.
-2. If that value is below the current Pod MTU, there is a narrow link on the way. On the sending node, check outer DF with `ip -d link show <VXLAN device>`. With neither `df set` nor `df inherit`, it is off. If it is off and replies still stopped in step 1, fragments are being dropped.
-3. If you see either one, try one large transfer, then right away run `ip route get <peer node IP>`. A smaller `mtu` means the node got the message. If there is none, the message is blocked. Other TCP traffic between the nodes leaves this value too, which is why step 2 comes first.
-4. Set the Pods and the VXLAN device to the value from step 1. It equals the MTU of the narrowest link minus 50, or minus 70 if the outer header is IPv6. In the flannel config, `MTU` takes the value before subtracting, the MTU of the narrowest link.
+2. If that value is below the current Pod MTU, there is a narrow link on the way. On the sending node, `ip -d link show <VXLAN device>` shows outer DF. With `df set` or `df inherit`, packets are dropped whole at the narrow link. With neither, they are split and the fragments are dropped on the way.
+3. Set the Pods and the VXLAN device to the value from step 1. It equals the MTU of the narrowest link minus 50, or minus 70 if the outer header is IPv6. In the flannel config, `MTU` takes the value before subtracting, the MTU of the narrowest link.
 
 ## References
 
