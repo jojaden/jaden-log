@@ -1,6 +1,6 @@
 ---
-title: "Kubernetes CNI and IPAM — How an Empty Node Ran Out of Pod IPs"
-description: "A Pod got stuck in ContainerCreating on a node where no other Pod held a Pod IP. The event said there were no IP addresses left."
+title: "Kubernetes CNI and IPAM — Where to look when a Pod gets no IP"
+description: "A Pod can have a node and still sit in ContainerCreating. Follow when the CNI plugin that attaches the Pod IP is called and where it records addresses, and see which part of the node each event points to."
 pubDate: 2026-12-24T18:00:00+09:00
 category: "Infra"
 subcategory: "Kubernetes"
@@ -8,20 +8,16 @@ tags: ["Kubernetes", "CNI", "IPAM", "Calico", "containerd"]
 ---
 
 <Lead>
-A Pod got stuck in `ContainerCreating` on a node where no other Pod held a Pod IP. The event said there were no IP addresses left. The directory where the node records its addresses agreed: all five slots were taken. So who took them?
+Every Pod you start gets an IP. Kubernetes doesn't attach it directly. It leaves that to a CNI plugin installed on the node, and if the plugin fails, the Pod has a node but stays in `ContainerCreating`. Once you know the steps, one line in the Pod's events tells you where on the node to look.
 </Lead>
 
-<Lab title="No Pod has an IP, yet there are five address files">
-<Shot src="/img/46/stuck.webp" w={1720} h={669} phone={{ src: '/img/46/stuck-phone.webp', w: 1170, h: 1182 }} name="stuck" alt="jd-one has been in ContainerCreating for 5 seconds with no IP. The event says no IP addresses available in range set 10.42.0.9-10.42.0.14. The directory holds five files, 10.42.0.10 through .14" />
-</Lab>
+Calico, flannel, and Cilium, the names you choose from when you set up a cluster, are CNI plugins. Each time a Pod starts, they create a [veth](/en/41) pair for it and add its [routes](/en/45).
 
-Let's start with the program that writes those files.
-
-<Quiz id="pre" pre variants={[{"q":"Creating a Pod calls three plugins in order. The first records an address, and the third fails because its executable is missing. Cleanup calls them in reverse from the third and stops at any failure. What happens to the address?","a":"It stays recorded","no":["It is erased at once","The third erases it"],"why":"Cleanup stops at the third plugin, so the first is never called. Only the plugin that recorded the address can release it.","at":"too, so it fails on its first step"}]} />
+<Quiz id="pre" pre variants={[{"q":"Every Pod you start gets an IP. Where is that IP picked?","a":"On the node it is assigned to","no":["In the scheduler that assigns it","In the API server that takes the request"],"why":"The scheduler only picks the node. On that node, the runtime calls a CNI plugin, which picks the address and attaches it.","at":"put an interface or an address into that empty namespace"}]} />
 
 ## A Pod IP is picked on the assigned node
 
-<Figure caption="The scheduler only picks the node. host-local, at the bottom, picks the address">
+<Figure cover caption="The scheduler only picks the node. host-local, at the bottom, picks the address">
 <svg width="640" height="564" style="height:564px" role="img" aria-label="The scheduler picks a node. Inside it, kubelet calls containerd, containerd runs calico, and calico runs host-local, which writes to the free slot .12" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
 <text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">The IP is picked on the chosen node</text>
 <text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Calls go down, and the last one picks an address</text>
@@ -64,7 +60,7 @@ When you create a Pod, the scheduler picks a node for it. The Pod still has no I
 
 containerd doesn't put an interface or an address into that empty namespace itself. It hands the job to an executable called a **CNI (Container Network Interface) plugin**. On this node, that plugin is `calico`. To choose the address, `calico` calls yet another program, an IPAM (IP Address Management) plugin. Here that is `host-local`.
 
-The kubelet had CNI options of its own until Kubernetes 1.24 removed them.
+So when a Pod is stuck without an IP, look at the node it was assigned to. One sentence helps you work out how far it got: **creating a Pod runs `ADD` in order and records an address, and deleting it runs `DEL` in reverse and returns the address.**
 
 ## Creation and deletion run in opposite orders
 
@@ -292,7 +288,7 @@ The search for a free address starts right after the last address handed out, wh
 </svg>
 </Figure>
 
-In this cluster, a Kubernetes controller sets aside one Pod range per node and stores it in the node's `spec.podCIDR`. Only clusters with `--allocate-node-cidrs` on do this. `calico` replaces `usePodCidr` in the config with that value and passes it to `host-local`. The cluster in [the routing post](/en/45) used Calico IPAM. It assigns `/26` blocks to nodes and records the addresses in use in the Kubernetes API.
+In this cluster, a Kubernetes controller sets aside one Pod range per node and stores it in the node's `spec.podCIDR`. Only clusters with `--allocate-node-cidrs` on do this. `calico` replaces `usePodCidr` in the config with that value and passes it to `host-local`. The cluster in [the routing post](/en/45) used Calico IPAM. It assigns `/26` blocks to nodes and records the addresses in use in the Kubernetes API. The name under `ipam` in the config file tells you which one you have. With `host-local`, look at the address files in this post. With `calico-ipam`, look in the API.
 
 <Quiz id="ledger" variants={[{"q":"host-local handed out .2, .3, and .4 in order, then .2 came back through DEL. Both .5 and .6 are free. Which address does the next Pod get?","a":".5","no":[".2",".6"],"why":"The search starts right after .4, the last address handed out. .2 is free, but its turn comes only after .6.","at":"starts right after the last address handed out"},{"q":"In the last row of Figure 5, what would free .3?","a":"Calling DEL for jd-p2","no":["Creating jd-p2 again","Calling DEL for jd-p1"],"why":"On DEL, host-local removes the file that holds that container ID. The namespace can already be gone.","at":"even with the namespace already gone"}]} />
 
@@ -321,11 +317,19 @@ Now let's run short of addresses. I had shrunk the lab node's range to `/29`. Of
 
 The sixth Pod also got past the scheduler. The scheduler counts the Pod slots the node reports (110) and never checks how many addresses `host-local` has left. The Pod sits in `ContainerCreating` while the kubelet keeps retrying. When I deleted one running Pod, the sixth got its address within six seconds.
 
-Here five Pods really are using five addresses. The first screen had no such Pods.
+Here five Pods really are using five addresses. But you can get the same event with no Pod using any of them.
 
-## One Pod used up all five addresses
+## When cleanup fails, an empty node runs out too
 
-<Figure cover caption="ADD fails after the address is recorded, and DEL never climbs back up to calico">
+I started a single Pod, `jd-one`, on a node where no other Pod held a Pod IP.
+
+<Lab title="No Pod has an IP, yet there are five address files">
+<Shot src="/img/46/stuck.webp" w={1720} h={669} phone={{ src: '/img/46/stuck-phone.webp', w: 1170, h: 1182 }} name="stuck" alt="jd-one has been in ContainerCreating for 5 seconds with no IP. The event says no IP addresses available in range set 10.42.0.9-10.42.0.14. The directory holds five files, 10.42.0.10 through .14" />
+</Lab>
+
+All five address files are already there. `jd-one` wrote all five. Each failed attempt recorded one more address and never gave it back.
+
+<Figure caption="ADD fails after the address is recorded, and DEL never climbs back up to calico">
 <svg width="640" height="396" style="height:396px" role="img" aria-label="ADD writes an address in calico, passes portmap, and fails at the missing bandwidth. DEL starts at bandwidth, fails at once, and never reaches calico. Each retry fills another slot from .10 to .14" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
 <text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">DEL stops at step one, so the IP stays</text>
 <text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Only the bandwidth executable is missing</text>
@@ -350,13 +354,13 @@ Here five Pods really are using five addresses. The first screen had no such Pod
 </svg>
 </Figure>
 
-To produce the first screen, I moved just the `bandwidth` executable away and started a Pod. The list still named it.
+To produce this, I moved just the `bandwidth` executable away and started a Pod. The list still named it.
 
 <Lab title="ADD repeats, and DEL never reaches a plugin on the list">
 <Shot src="/img/46/leak.webp" w={1720} h={905} phone={{ src: '/img/46/leak-phone.webp', w: 1170, h: 1392 }} name="leak" alt="ADD for calico, host-local, and portmap repeats. Plugins on the list left 0 DEL records. The containerd log says delete failed because bandwidth was not found. All five address files belong to sandboxes that are gone" />
 </Lab>
 
-`calico` calls `host-local`, which records an address, and then `ADD` fails at `bandwidth`. containerd calls `DEL` to undo the work, but `DEL` starts at `bandwidth` too, so it fails on its first step and stops. `calico`, which would return the address, is never called. The 0 on the screen counts `DEL` records from `host-local` and the plugins on the list. The failed call shows up only in containerd's log. `gone` means the sandbox named in the file is not on containerd's list. Each attempt filled one more slot, and all five were full within five seconds.
+`calico` calls `host-local`, which records an address, and then `ADD` fails at `bandwidth`. containerd calls `DEL` to undo the work, but `DEL` starts at `bandwidth` too, so it fails on its first step and stops. `calico`, which would return the address, is never called. There are 0 `DEL` records on the screen because none of the plugins that keep records was ever called. Only containerd's log mentions the failure. `gone` means the sandbox named in the file is not on containerd's list. Each attempt filled one more slot, and all five were full within five seconds.
 
 The first five events say `failed to find plugin "bandwidth"`, and later ones say only that there are no addresses. Read only the last line and you miss the cause. Look at the **first failure** instead.
 
@@ -385,9 +389,9 @@ The first five events say `failed to find plugin "bandwidth"`, and later ones sa
 </svg>
 </Figure>
 
-Putting `bandwidth` back and restarting containerd didn't empty the slots. In a separate run, neither did deleting the stuck Pod. The failed sandboxes were already off containerd's list, so nothing called `DEL` again. `host-local` has a `GC` command for unused addresses, but containerd 2.4.3 never calls it. Since 2.0.0, containerd drops a sandbox whose network setup failed, even if cleanup fails.
+Putting `bandwidth` back and restarting containerd didn't empty the slots. In a separate run, neither did deleting the stuck Pod. The failed sandboxes were already off containerd's list, so nothing called `DEL` again. Since 2.0.0, containerd drops a sandbox whose network setup failed, even if cleanup fails.
 
-To recover, compare the ID in each address file with `crictl pods` and delete only the files with no match. A Pod that gets an address after the list is read could lose it, so keep new Pods off the node and run this only when none there is still retrying. Here every slot was full, so no Pod could get one until the script ran.
+To recover, compare the ID in each address file with `crictl pods` and delete only the files with no match. A Pod that gets an address after the list is read could lose it, so keep new Pods off the node with `kubectl cordon <node>`, and run this only when no Pod there is still retrying. Here no slot was left, so no Pod could have taken one in between, and I ran it without the cordon.
 
 ```bash title="reclaim.sh — run as root on the node, when no Pod can take an address"
 #!/bin/bash
@@ -403,7 +407,7 @@ for f in 10.*; do
 done
 ```
 
-Once it had removed all five files, the stuck `jd-one` was running within 15 seconds. On a node with two running Pods, the script printed `keep` for their addresses and `free` for three with no owner. Pointed at an empty containerd, `crictl` listed nothing and gave no error, and the script deleted nothing.
+Once it had removed all five files, the stuck `jd-one` was running within 15 seconds. On a node with two running Pods, the script printed `keep` for their addresses and `free` for three with no owner.
 
 Does a node that stops abruptly leak addresses too?
 
@@ -434,9 +438,9 @@ Does a node that stops abruptly leak addresses too?
 </svg>
 </Figure>
 
-Four times, I ran `docker kill` on a kind node with three running Pods and started it again. Each time, once all three were running in new sandboxes, no old address was left. After boot, containerd still had the old sandboxes on its list, so `DEL` ran for them. In the run in Figure 10, the first `DEL` failed because `calico` couldn't reach the API server. `DEL` ran again 12 to 16 seconds later and freed the addresses. In another run, the first `DEL` took about 30 seconds and succeeded.
+Four times, I ran `docker kill` on a kind node with three running Pods and started it again. Each time, once all three were running in new sandboxes, no old address was left. After boot, containerd still had the old sandboxes on its list, so `DEL` ran for them. In the run in Figure 10, the first `DEL` failed because `calico` couldn't reach the API server. `DEL` ran again 12 to 16 seconds later and freed the addresses.
 
-<Quiz id="leak" variants={[{"q":"A node with running Pods stops abruptly and comes back. containerd still lists the old sandboxes, and every plugin is in place. What happens to the old addresses?","a":"DEL runs after boot and frees them","no":["They stay as files with no owner","Their files vanish when it stops"],"why":"Sandboxes still on the list get cleaned up. That runs DEL, and runs it again after a failure. Addresses leak when containerd has forgotten the sandbox.","at":"still had the old sandboxes on its list"},{"q":"From the top, a Pod’s events show five lines of failed to find plugin, then one line of no IP addresses available. What do you fix first?","a":"The contents of /opt/cni/bin","no":["The size of the node’s podCIDR","The node’s Pod slot count"],"why":"Running out of addresses is the result of the repeated failures. With a larger range and no executable, the extra addresses would fill up too.","at":"Read only the last line and you miss the cause"},{"q":"You open the address file 10.42.0.12 and find a sandbox ID inside. What tells you whether the file is safe to delete?","a":"Whether crictl pods lists that ID","no":["Whether that address answers ping","Whether last_reserved_ip.0 holds that ID"],"why":"If a sandbox with that ID exists, the address is in use. last_reserved_ip.0 holds only the last address handed out.","at":"and delete only the files with no match"}]} />
+<Quiz id="leak" variants={[{"q":"Creating a Pod calls three plugins in order. The first records an address, and the third fails because its executable is missing. Cleanup calls them in reverse from the third and stops at any failure. What happens to the address?","a":"It stays recorded","no":["It is erased at once","The third erases it"],"why":"Cleanup stops at the third plugin, so the first is never called. Only the plugin that recorded the address can release it.","at":"too, so it fails on its first step"},{"q":"A node with running Pods stops abruptly and comes back. containerd still lists the old sandboxes, and every plugin is in place. What happens to the old addresses?","a":"DEL runs after boot and frees them","no":["They stay as files with no owner","Their files vanish when it stops"],"why":"Sandboxes still on the list get cleaned up. That runs DEL, and runs it again after a failure. Addresses leak when containerd has forgotten the sandbox.","at":"still had the old sandboxes on its list"},{"q":"From the top, a Pod’s events show five lines of failed to find plugin, then one line of no IP addresses available. What do you fix first?","a":"The contents of /opt/cni/bin","no":["The size of the node’s podCIDR","The node’s Pod slot count"],"why":"Running out of addresses is the result of the repeated failures. With a larger range and no executable, the extra addresses would fill up too.","at":"Read only the last line and you miss the cause"},{"q":"You open the address file 10.42.0.12 and find a sandbox ID inside. What tells you whether the file is safe to delete?","a":"Whether crictl pods lists that ID","no":["Whether that address answers ping","Whether last_reserved_ip.0 holds that ID"],"why":"If a sandbox with that ID exists, the address is in use. last_reserved_ip.0 holds only the last address handed out.","at":"and delete only the files with no match"}]} />
 
 ## Where does a Pod stop without a config file?
 
@@ -471,7 +475,7 @@ This time I removed the config file from `/etc/cni/net.d`. The `calico-kubeconfi
 <Shot src="/img/46/noconf.webp" w={1720} h={796} phone={{ src: '/img/46/noconf-phone.webp', w: 1170, h: 1782 }} name="noconf" alt="jd-k-worker is NotReady. jd-sel is Pending with an untolerated taint event. jd-pin is ContainerCreating with NetworkNotReady, cni plugin not initialized" />
 </Lab>
 
-Kubernetes puts a mark called a taint on a `NotReady` node to keep Pods away. That blocks `jd-sel`, which asks for this node. The event counts two nodes because the control plane has a taint of its own. The kubelet held `jd-pin` back. Apart from exceptions such as `hostNetwork` Pods, which use the node's own network, the kubelet doesn't ask the runtime to start a Pod until the runtime's network is ready. The status is `ContainerCreating` as before, but nothing tried to create a sandbox, and the event is `NetworkNotReady` rather than `FailedCreatePodSandBox`.
+Kubernetes puts a mark called a taint on a `NotReady` node to keep Pods away. That blocks `jd-sel`, which asks for this node. The kubelet held `jd-pin` back. Apart from exceptions such as `hostNetwork` Pods, which use the node's own network, the kubelet doesn't ask the runtime to start a Pod until the runtime's network is ready. The status is `ContainerCreating` as before, but nothing tried to create a sandbox, and the event is `NetworkNotReady` rather than `FailedCreatePodSandBox`.
 
 The `cni plugin not initialized` at the end of the event means no config was loaded.
 
@@ -658,13 +662,13 @@ kprobe:fib_table_insert
 
 ## Summary
 
-A Pod IP is chosen on the assigned node by a plugin that the runtime calls. An address recorded by `ADD` comes back only when `DEL` makes it all the way through. When a Pod is stuck without an IP, let the first failure in `kubectl describe pod` tell you where to look.
+A CNI plugin attaches the Pod IP on the assigned node. **Creating a Pod runs `ADD` in order and records an address, and deleting it runs `DEL` in reverse and returns the address.** If `DEL` can't finish, the address stays recorded. When a Pod is stuck without an IP, let the first failure in `kubectl describe pod` tell you where to look.
 
 | First message | Stopped at | What to check |
 | --- | --- | --- |
 | `untolerated taint` | Scheduler | Node `Ready` |
 | `not initialized` | kubelet | `/etc/cni/net.d` |
-| `failed to find` | Plugin list | `/opt/cni/bin`, leaked files |
+| `failed to find` | Running a plugin | `/opt/cni/bin`, leaked files |
 | `no IP addresses` | host-local | `podCIDR`, address files |
 
 ## References
