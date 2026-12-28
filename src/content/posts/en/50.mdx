@@ -1,6 +1,6 @@
 ---
-title: "Linux iptables and Netfilter — Why a DROP on INPUT Misses"
-description: "I added a rule to INPUT on router R that drops pings. Pings to R itself stopped, but pings passing through R to B kept working."
+title: "Linux iptables and Netfilter — Why a blocked port stays open for containers"
+description: "The firewall blocks port 8080, yet a Docker container that publishes it is still reachable from outside. Where iptables rules run, and where to look when one seems to do nothing."
 pubDate: 2026-12-24T23:00:00+09:00
 category: "CS"
 subcategory: "네트워크"
@@ -8,46 +8,48 @@ tags: ["Linux", "Netfilter", "iptables", "nftables", "conntrack"]
 ---
 
 <Lead>
-I added a rule to `INPUT` on router R that drops pings. Pings to R itself stopped, but pings passing through R to B kept working. The rule doesn't mention a destination. Why did it stop only one of them?
+You block port 8080 in the server's firewall, but a Docker container that publishes it is still reachable from outside. The `DROP` rule is right there in `iptables`. The same thing happens when you try to block traffic to Pods on a Kubernetes node. A rule only works where the packet passes. Once you know those places, you know where to put a rule and what to check when it does nothing.
 </Lead>
 
-<Lab title="The ping to B got a reply, and the rule matched only one packet">
-<Shot src="/img/50/s1.webp" w={1720} h={430} phone={{ src: '/img/50/s1-phone.webp', w: 1170, h: 732 }} name="s1" alt="After a rule that drops echo-request is added to INPUT on R, a ping from A to 198.51.100.7 gets 1 received and a ping to 192.0.2.254 gets 0 received. The rule matched 1 packet" />
-</Lab>
-
-A and B are on different networks, and R is a Linux router that [forwards packets between them](/en/45). A is `192.0.2.1`, B is `198.51.100.7`, and `192.0.2.254` belongs to R. `ask` sends one ping and prints how many replies came back. On the last line, the first 1 is the number of packets the rule matched (its counter), and the second is the protocol number of ICMP.
-
-<Quiz id="pre" pre variants={[{"q":"R has a rule on INPUT that drops ping requests to any destination. Why wasn’t the ping through R to B dropped?","a":"It never passed the spot with the rule","no":["It met the rule, but the destination differed","R treated it as a known connection"],"why":"Only packets addressed to R pass INPUT. The packet to B goes to FORWARD and never meets this rule.","at":"never came to the place where the rule sits"}]} />
+<Quiz id="pre" pre variants={[{"q":"A rule on INPUT blocks port 8080 on the server. Why is a Docker container that publishes 8080 still reachable from outside?","a":"Its packets never pass that rule","no":["Docker removes that rule","An earlier rule accepts them"],"why":"Only packets for the server itself pass INPUT. Packets for the container go to FORWARD and never meet this rule.","at":"never came to the place where the rule sits"}]} />
 
 ## A rule runs only on hooks the packet passes
 
-<Figure cover caption="The packet from A to B takes the right-hand path and never meets the rule on INPUT">
-<svg width="640" height="496" style="height:496px" role="img" aria-label="A packet entering R goes through PREROUTING and then the routing decision. If the destination is an address of R it goes to INPUT, otherwise to FORWARD. The packet from A to B leaves through FORWARD and POSTROUTING, so it never meets the DROP rule on INPUT" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
-<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Packets to B never visit INPUT</text>
-<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">A ping from A to B inside R’s kernel</text>
-<text x="50%" y="72" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">A → B packet</text>
-<line x1="50%" y1="78" x2="50%" y2="90" stroke="#64D2FF" stroke-width="2.4"/><svg x="50%" y="89" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
-<rect x="28%" y="98" width="44%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="50.0%" y="120.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">PREROUTING</text>
-<line x1="50%" y1="132" x2="50%" y2="148" stroke="#64D2FF" stroke-width="2.4"/><svg x="50%" y="147" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg>
-<rect x="12%" y="156" width="76%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="50.0%" y="177.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">Routing decision</text><text x="50.0%" y="197.0" text-anchor="middle" fill="#F5F5F7" font-size="13">Is the destination R itself?</text>
-<line x1="22%" y1="208" x2="22%" y2="238" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="237" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
-<text x="25%" y="231" fill="#A1A1A6" font-size="13">yes</text>
-  <g class="fx-in" style="--d:0.30s"><line x1="78%" y1="208" x2="78%" y2="238" stroke="#64D2FF" stroke-width="2.4"/><svg x="78%" y="237" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="75%" y="231" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">no</text></g>
-<rect x="2%" y="246" width="40%" height="52" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="22.0%" y="267.0" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">INPUT</text><text x="22.0%" y="287.0" text-anchor="middle" fill="#FF8A80" font-size="13">DROP rule</text>
-  <g class="fx-in" style="--d:0.50s"><rect x="58%" y="246" width="40%" height="52" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="78.0%" y="277.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">FORWARD</text></g>
-<line x1="22%" y1="298" x2="22%" y2="312" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="311" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
-<rect x="2%" y="320" width="40%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="22.0%" y="342.0" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-weight="700">process on R</text>
-<line x1="22%" y1="354" x2="22%" y2="368" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="367" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
-<rect x="2%" y="376" width="40%" height="34" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="22.0%" y="398.0" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-weight="700">OUTPUT</text>
-<line x1="22%" y1="410" x2="22%" y2="426" stroke="#86868B" stroke-width="1.4"/><svg x="22%" y="425" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
-  <g class="fx-in" style="--d:0.70s"><line x1="78%" y1="298" x2="78%" y2="426" stroke="#64D2FF" stroke-width="2.4"/><svg x="78%" y="425" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg></g>
-  <g class="fx-in" style="--d:0.90s"><rect x="2%" y="434" width="96%" height="34" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="50.0%" y="456.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">POSTROUTING</text><line x1="78%" y1="468" x2="78%" y2="484" stroke="#64D2FF" stroke-width="2.4"/><svg x="78%" y="483" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="75%" y="487" text-anchor="end" fill="#64D2FF" font-size="13.5" font-weight="700">to B</text></g>
+<Figure cover caption="Both packets enter the same server, but the one for the container never meets the rule on INPUT">
+<svg width="640" height="360" style="height:360px" role="img" aria-label="A packet from outside splits at the routing decision. If the destination is this server it goes to INPUT, hits the DROP rule, and port 9090 times out. If the destination is a container it goes to FORWARD, never meets the rule, and port 8080 answers HTTP 200" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
+<text x="0%" y="17" fill="#F5F5F7" font-size="15.5" font-weight="700">Packets to a container never visit INPUT</text>
+<text x="0%" y="39" fill="#A1A1A6" font-size="13.5">Connecting to a port on the server</text>
+<text x="50%" y="72" text-anchor="middle" fill="#F5F5F7" font-size="13.5" font-weight="700">packet from outside</text>
+<line x1="50%" y1="78" x2="50%" y2="94" stroke="#86868B" stroke-width="1.4"/><svg x="50%" y="93" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<rect x="8%" y="102" width="84%" height="52" rx="8" fill="rgba(255,159,10,.14)" stroke="#FFB340" stroke-width="1"/><text x="50.0%" y="123.0" text-anchor="middle" fill="#FFB340" font-size="13.5" font-weight="700">routing decision</text><text x="50.0%" y="143.0" text-anchor="middle" fill="#F5F5F7" font-size="13">Is the destination this server?</text>
+<line x1="23%" y1="154" x2="23%" y2="190" stroke="#86868B" stroke-width="1.4"/><svg x="23%" y="189" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#86868B"/></svg>
+<text x="26%" y="180" fill="#A1A1A6" font-size="13">yes</text>
+  <g class="fx-in" style="--d:0.30s"><line x1="77%" y1="154" x2="77%" y2="190" stroke="#64D2FF" stroke-width="2.4"/><svg x="77%" y="189" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg><text x="74%" y="180" text-anchor="end" fill="#64D2FF" font-size="13" font-weight="700">no</text></g>
+<rect x="2%" y="198" width="42%" height="52" rx="8" fill="rgba(255,69,58,.14)" stroke="#FF8A80" stroke-width="1"/><text x="23.0%" y="219.0" text-anchor="middle" fill="#FF8A80" font-size="13.5" font-weight="700">INPUT</text><text x="23.0%" y="239.0" text-anchor="middle" fill="#FF8A80" font-size="13">DROP rule</text>
+  <g class="fx-in" style="--d:0.50s"><rect x="56%" y="198" width="42%" height="52" rx="8" fill="rgba(100,210,255,.16)" stroke="#64D2FF" stroke-width="1"/><text x="77.0%" y="219.0" text-anchor="middle" fill="#64D2FF" font-size="13.5" font-weight="700">FORWARD</text><text x="77.0%" y="239.0" text-anchor="middle" fill="#A1A1A6" font-size="13">no DROP here</text></g>
+<text x="23%" y="278" text-anchor="middle" fill="#FF8A80" font-size="20" font-weight="700">✕</text>
+  <g class="fx-in" style="--d:0.70s"><line x1="77%" y1="250" x2="77%" y2="292" stroke="#64D2FF" stroke-width="2.4"/><svg x="77%" y="291" width="1" height="1" overflow="visible" data-a="1"><path d="M-4.5 0L4.5 0L0 7z" fill="#64D2FF"/></svg></g>
+<rect x="2%" y="300" width="42%" height="52" rx="8" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.16)" stroke-width="1"/><text x="23.0%" y="321.0" text-anchor="middle" fill="#A1A1A6" font-size="13.5" font-weight="700">server program</text><text x="23.0%" y="341.0" text-anchor="middle" fill="#A1A1A6" font-size="13">9090 timed out</text>
+  <g class="fx-in" style="--d:0.90s"><rect x="56%" y="300" width="42%" height="52" rx="8" fill="rgba(48,209,88,.14)" stroke="#30D158" stroke-width="1"/><text x="77.0%" y="321.0" text-anchor="middle" fill="#30D158" font-size="13.5" font-weight="700">container</text><text x="77.0%" y="341.0" text-anchor="middle" fill="#A1A1A6" font-size="13">8080 HTTP 200</text></g>
 </svg>
 </Figure>
 
-Along the path a packet takes, the Linux kernel has places where other code can be attached. These places are called hooks, and Netfilter is the part of the kernel that manages them. An IPv4 packet can meet five of them. Rules added with `iptables` are attached to these hooks and run when a packet passes by.
+Along a packet's path, the Linux kernel has places where other code can be attached. They are called hooks, and Netfilter is the part of the kernel that manages them. Rules added with `iptables` sit on these hooks and run when a packet passes by. **Packets for this server pass `INPUT`, and packets it hands on to a container or Pod pass `FORWARD`.**
 
-To see which hooks a packet really passes, I put rules that only count on all five, sent one ping, and recorded how much each counter grew, with requests and replies kept apart.
+I ran a program on port 9090 and a container on 8080 (`-p 8080:80`), then blocked both ports on `INPUT`.
+
+```console title="From outside, only 9090 is blocked"
+# iptables -I INPUT -p tcp -m multiport --dports 8080,9090 -j DROP
+9090: timed out
+8080: HTTP 200
+# iptables -I DOCKER-USER -p tcp \
+    --dport 80 -j DROP
+8080: timed out
+```
+
+To block connections to a container, put the rule on `FORWARD`. Docker provides a chain (a group of rules) for yours, `DOCKER-USER`, and `FORWARD` calls it first. The port here is 80, not 8080, because [the destination becomes the container's address and port](/en/51) before the packet reaches `FORWARD`. With 8080 in the rule, the container was still reachable.
+
+An IPv4 packet can meet five hooks in all. To count which ones it passes, I set up a [router](/en/45), R, between hosts A and B. A is `192.0.2.1`, B is `198.51.100.7`, and `192.0.2.254` belongs to R. I put rules that only count on all five hooks and sent one ping, counting requests and replies separately. `hits` is a function that runs the command after it and prints those counts.
 
 <Lab title="INPUT and OUTPUT stay at 0 for a ping passing through">
 <Shot src="/img/50/s2.webp" w={1720} h={1145} phone={{ src: '/img/50/s2-phone.webp', w: 1170, h: 1602 }} name="s2" alt="From A to B, PREROUTING, FORWARD, and POSTROUTING count 1 request and 1 reply each. From A to R, the request counts on PREROUTING and INPUT and the reply on OUTPUT and POSTROUTING. From R to B, the request counts on OUTPUT and POSTROUTING and the reply on PREROUTING and INPUT" />
@@ -82,7 +84,7 @@ To see which hooks a packet really passes, I put rules that only count on all fi
 </svg>
 </Figure>
 
-There are three paths. A packet passes through R, arrives for R, or is sent by R. Only packets addressed to R go through `INPUT`. The ping to B wasn't accepted by the rule. It never came to the place where the rule sits. To stop packets that pass through, the rule has to go on `FORWARD`.
+There are three paths. A packet passes through R, arrives for R, or is sent by R. Only packets addressed to R go through `INPUT`. The rule didn't accept the container's packet either. The packet never came to the place where the rule sits. To stop packets that pass through, the rule has to go on `FORWARD`.
 
 <Quiz id="hooks" variants={[{"q":"In Figure 2, A pings R. Which hooks on R does the reply pass, in order?","a":"OUTPUT, then POSTROUTING","no":["PREROUTING, then INPUT","FORWARD, then POSTROUTING"],"why":"The reply is a new packet that R creates and sends. The incoming request is the one that passes PREROUTING and INPUT.","at":"arrives for R, or is sent by R"},{"q":"You want to block only the ping requests that pass through R to B. Which chain on R should hold the rule?","a":"FORWARD","no":["INPUT","OUTPUT"],"why":"A request to B is not addressed to R, so it skips INPUT. OUTPUT only sees packets R creates itself.","at":"To stop packets that pass through"}]} />
 
@@ -419,7 +421,7 @@ On a node, `iptables-save` can run to hundreds of lines. First look at which cha
 
 The figure shows `FORWARD` on a node running Canal, which combines Calico and flannel. `cali-FORWARD` from Felix is at the top, so it is read first. The last two rules have no chain name, but their comments start with `cali:`. `KUBE-IPTABLES-HINT` is an empty chain that tells other programs which `iptables` the node uses.
 
-In `raw` on `PREROUTING`, `cali-PREROUTING` from Felix is at the top too. If you append a `TRACE` rule with `-A`, packets that this chain drops or accepts first leave no trace. For a ping with a wrong source address from a Pod, `-A` gave 0 lines, while `-I`, which puts the rule first, showed the `DROP`. On a node, use `-I` and send right away. Felix moved its own rule back to the top within seconds.
+In `raw` on `PREROUTING`, `cali-PREROUTING` from Felix is at the top too. If you append a `TRACE` rule with `-A`, packets that this chain drops first leave no trace. So on a node, put it first with `-I` and send right away. Felix moved its own rule back to the top within seconds.
 
 ### Packets from a Pod split between two hooks too
 
@@ -456,7 +458,7 @@ Pods `a` and `b` are on the same node. I sent 20 pings from `a` to `b`, then 20 
 
 To the node, the IP of Pod `b` isn't one of its own addresses. Packets between Pods therefore pass `FORWARD` and never meet rules on the node's `INPUT`. A Pod with `hostNetwork: true` uses the node's IP, so packets to it go through `INPUT`.
 
-`cali-from-wl-dispatch` (`wl` stands for workload) is the chain that checks packets sent by Pods. Both `FORWARD` and `INPUT` lead to it, so the same rules apply whether a Pod sends to another Pod or to the node. Pings to `b` counted 40 because its replies crossed `FORWARD` too. `cali-to-wl-dispatch` stopped at 1 because `ESTABLISHED` rules in earlier chains took the other 39 (19 requests, 20 replies).
+`cali-from-wl-dispatch` (`wl` stands for workload) is the chain that checks packets sent by Pods. Both `FORWARD` and `INPUT` lead to it, so the same rules apply whether a Pod sends to another Pod or to the node. Pings to `b` counted 40 because its replies crossed `FORWARD` too. `cali-to-wl-dispatch` stopped at 1 because `ESTABLISHED` rules in earlier chains took the rest.
 
 <Quiz id="node" variants={[{"q":"You try to block packets from a Pod to the internet with a rule on the node’s OUTPUT. The Pod does not use hostNetwork. What happens?","a":"Not blocked, since they pass FORWARD","no":["Blocked, since they leave the node","Not blocked, since they pass INPUT"],"why":"To the node, these packets come from elsewhere and go elsewhere. OUTPUT sees only what processes on the node itself send.","at":"one of its own addresses. Packets between"},{"q":"On one node, a rule on INPUT blocks packets with destination port 8080. Which of these is caught on INPUT of this node?","a":"A connection to port 8080 of a hostNetwork Pod on this node","no":["A connection to port 8080 on the IP of a regular Pod on this node","A connection from a hostNetwork Pod on this node to 8080 on another node"],"why":"A hostNetwork Pod uses the node’s IP, so packets to it are addressed to the node itself. Packets to a regular Pod pass FORWARD, and packets a hostNetwork Pod sends out pass OUTPUT.","at":"so packets to it go through"}]} />
 
@@ -675,7 +677,14 @@ The node screen also needs `docker`, `kind`, and `kubectl`. When you're finished
 
 ## Summary
 
-A rule runs only on hooks the packet passes, and the routing decision picks those hooks. If the destination after `PREROUTING` is one of the node's own addresses, the packet goes to `INPUT`. Otherwise it goes to `FORWARD`. That's why you can't block packets to a Pod on the node's `INPUT`. When a rule seems to do nothing, check whether its counter grew. If it didn't, use the last line of a trace to see which way the packet went. If packets are dropped and no rule shows up, ask the other `iptables` too.
+A rule runs only on hooks the packet passes. **Packets for this server pass `INPUT`, and packets it hands on to a container or Pod pass `FORWARD`.** The destination after `PREROUTING` decides which.
+
+When a rule seems to do nothing, check in this order.
+
+1. Work out which hook the packet passes, and make sure the rule is on it.
+2. Send a packet and see whether the rule's counter grows.
+3. If it doesn't, turn on tracing and read the last line to see where the packet went.
+4. If packets are dropped and no rule shows up, ask the other `iptables` too.
 
 ## References
 
