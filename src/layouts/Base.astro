@@ -101,7 +101,7 @@ const ld = type === 'article'
     {ld && !noindex && <script type="application/ld+json" set:html={JSON.stringify(ld)} />}
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="alternate" type="application/rss+xml" title={SITE.title} href={localize('/rss.xml', lang)} />
-    <link rel="sitemap" href="/sitemap-index.xml" />
+    <link rel="sitemap" href="/sitemap.xml" />
     {/* 본문 글꼴 JdSans — Pretendard 에서 사이트에 쓰인 글자만 남긴 한 벌(scripts/font-subset.mjs 가 빌드 때 만든다).
         자리표시 주소 /__jd-sans.woff2 는 빌드가 해시 붙은 파일 주소로 바꾸고, 개발 서버는 원본 글꼴로 답한다.
         @font-face 를 HTML 에 두는 까닭은 font-subset.mjs 머리말. 로고·숫자 Unbounded 는 global.css 의 @font-face */}
