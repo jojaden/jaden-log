@@ -47,7 +47,7 @@ tags: ["Linux", "Netfilter", "iptables", "nftables", "conntrack"]
 8080: 시간 초과
 ```
 
-컨테이너로 가는 연결은 `FORWARD`에서 막아야 합니다. Docker는 사용자가 규칙을 넣을 체인(규칙 묶음)으로 `DOCKER-USER`를 만들어 두고 `FORWARD`에서 가장 먼저 불러요. 여기에는 포트를 컨테이너 쪽 번호인 80으로 적었습니다. 패킷이 `FORWARD`에 오기 전에 [목적지가 컨테이너의 주소와 포트로 바뀌기](/51) 때문입니다. 8080으로 적었을 때는 그대로 접속됐어요. 다만 이 규칙은 80번으로 듣는 다른 컨테이너도 함께 막습니다. 8080으로 연 것만 막으려면 `--dport 80` 대신 [바뀌기 전의 포트를 보는](https://docs.docker.com/engine/network/firewall-iptables/) `-m conntrack --ctorigdst <호스트 IP> --ctorigdstport 8080 --ctdir ORIGINAL`을 적어요. 호스트 주소가 여럿이면 주소마다 한 줄씩 넣습니다. 컨테이너 둘을 8080과 8090으로 열고 재니 8080만 막혔습니다.
+컨테이너로 가는 연결은 `FORWARD`에서 막아야 합니다. Docker는 사용자가 규칙을 넣을 체인(규칙 묶음)으로 `DOCKER-USER`를 만들어 두고 `FORWARD`에서 가장 먼저 불러요. 여기에는 포트를 컨테이너 쪽 번호인 80으로 적었습니다. 패킷이 `FORWARD`에 오기 전에 목적지가 컨테이너의 주소와 포트로 바뀌기 때문입니다. 8080으로 적었을 때는 그대로 접속됐어요. 다만 이 규칙은 80번으로 듣는 다른 컨테이너도 함께 막습니다. 8080으로 연 것만 막으려면 `--dport 80` 대신 [바뀌기 전의 포트를 보는](https://docs.docker.com/engine/network/firewall-iptables/) `-m conntrack --ctorigdst <호스트 IP> --ctorigdstport 8080 --ctdir ORIGINAL`을 적어요. 호스트 주소가 여럿이면 주소마다 한 줄씩 넣습니다. 컨테이너 둘을 8080과 8090으로 열고 재니 8080만 막혔습니다.
 
 IPv4 패킷이 거치는 훅은 모두 다섯 개입니다. 어느 것을 지나는지 세려고, 네트워크 둘을 [잇는 라우터](/45) R과 양쪽의 A, B를 만들었습니다. A는 `192.0.2.1`, B는 `198.51.100.7`이고 `192.0.2.254`는 R의 주소예요.
 
