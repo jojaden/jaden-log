@@ -11,7 +11,7 @@ tags: ["AI", "Claude Code", "agents", "essay"]
 Boris Cherny, who created Claude Code, says he long ago dropped or changed things he did a year ago. Most of them were how I worked until recently. So I tried to work out how to use agents now, and what to hold on to if that answer also goes stale soon.
 </Lead>
 
-Boris created Claude Code at Anthropic and still leads it. Before that he was at Instagram, and he wrote O'Reilly's *Programming TypeScript*.[^bio] He studied economics rather than computer science and dropped out to start companies. In December 2026 he gave an interview with Katelyn Lesse, who leads Claude Platform engineering at Anthropic, about how the way they use AI has changed.
+Boris created Claude Code at Anthropic and still leads it. Before that he was at Instagram, and he wrote O'Reilly's *Programming TypeScript*.[^bio] He studied economics rather than computer science and dropped out to start companies. In December 2026 he gave an interview on [Lex Fridman Podcast #507](https://lexfridman.com/boris-cherny-katelyn-lesse-transcript/) with Katelyn Lesse, who leads Claude Platform engineering at Anthropic, about how the way they use AI has changed.
 
 ## Asking: when we built the plan together
 
@@ -53,7 +53,7 @@ I didn't want to wait while the model worked, so I opened another terminal tab. 
 >
 > Boris Cherny
 
-This one stung the most. I counted juggling tabs as productivity, but looking back I was spending a good deal of time just recalling each context. What he does now is go up a level. He talks to one project, several Claudes split the work underneath, and things come up only when his judgment is needed.
+This one stung the most. I counted juggling tabs as productivity, but looking back I was spending a good deal of time just recalling each context. What he does now is go up a level. He talks to one project, several Claudes split the work underneath, and things come up only when his judgment is needed. He was describing projects in Claude Code. A project, he says, is for an app, not for a single feature.
 
 Stacking work before bed went away as well. Six months ago he would have launched as many Claudes as he could to run overnight. Now agents keep running all day, so there isn't much to save for the night .
 
@@ -75,7 +75,7 @@ Boris was among the last on his team to give up the IDE. Claude wrote about 90%,
 >
 > Boris Cherny
 
-Taken alone, that sounds risky. The reason he can do it is that separate systems check code for bugs, security, and privacy before production, and they learn from past incidents. They made a system the default once it outperformed a human engineer . Without that machinery, not reading is just not looking. I still read. I think I should move from reading to polish each line toward reading to find what could break.
+Taken alone, that sounds risky. The reason he can do it is that separate systems check code for bugs, security, and privacy before production, and they learn from past incidents. They made a system the default once it outperformed a human engineer. Without that machinery, not reading is just not looking. He also said there are parts you still have to read. Which ones depends on the domain, and his example was the code Katelyn's platform team works on. I still read. I think I should move from reading to polish each line toward reading to find what could break.
 
 He also let go of building the elegant design first. Claude Code once ran RAG over a vector database to search code files, and it turned out that running <C k="path">grep</C> on text files was enough.
 
@@ -100,7 +100,7 @@ Here is what he stopped doing next to what he does instead.
 | Reading line by line | Checking systems and invariants |
 | Elegant design first | The simple thing first |
 
-I take three directions from this. State what must stay true rather than one task. Keep my attention for the places that need judgment instead of spreading it over sessions. And build the means to check the result first. Katelyn says that when a system satisfies the invariants you need and you can verify it works as intended, it is rare to need to look deeply at individual lines . The other way round, if I can't state the invariants and have no way to check them, I can't hand the work over.
+I take three directions from this. State what must stay true rather than one task. Keep my attention for the places that need judgment instead of spreading it over sessions. And build the means to check the result first. Katelyn says that when a system satisfies the invariants you need and you can verify it works as intended, it is rare to need to look deeply at individual lines. The other way round, if I can't state the invariants and have no way to check them, I can't hand the work over. An invariant is a condition that has to hold in every case. To borrow an example Katelyn gives elsewhere in the interview, every database write goes through a single place, and that place checks that the encryption was done right.
 
 ## He gets to use models I can't use yet
 
@@ -171,13 +171,14 @@ Katelyn also says there has always been value in understanding at least one laye
 </svg>
 </Figure>
 
-In [On the doubt that grew the more I used AI](/en/17), I wrote that solving problems takes more fundamentals, not fewer. That was my answer to why anyone should study when AI does the work. After this interview the answer got more specific: <mark>you have to study to be able to ask good questions.</mark> Only someone who knows that a volume can be left behind even when CAS has protected the database can ask, "Then who cleans up the volume?" ([lease and fencing](/en/42)).
+In [On the doubt that grew the more I used AI](/en/17), I wrote that solving problems takes more fundamentals, not fewer. That was my answer to why anyone should study when AI does the work. After this interview the answer got more specific: <mark>you have to study to be able to ask good questions.</mark> CAS writes to the database only if the value you read hasn't changed. Even with the database protected that way, a server that doesn't know its job has moved to another server can leave behind a volume it created outside the database. Only someone who knows that can ask, "Then who cleans up the volume?" ([lease and fencing](/en/42)).
 
 So I plan to relearn usage whenever it changes and spend the time that accumulates one layer down. If the table in this post is wrong in a few months, I hope I can tell what new question to ask.
 
 ## References
 
 - [About Boris Cherny](https://borischerny.com/about/)
+- [Lex Fridman Podcast #507 transcript: Boris Cherny and Katelyn Lesse (December 2026)](https://lexfridman.com/boris-cherny-katelyn-lesse-transcript/)
 - [Rich Sutton, The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html)
 - [Risk Reporting for Developers' Internal AI Model Use (April 2026)](https://static1.squarespace.com/static/64edf8e7f2b10d716b5ba0e1/t/69f23d454b559e4d86a52d90/1777483077069/Risk+Reporting+for+Developers%27+Internal+AI+Model+Use.pdf)
 - [TNW on Anthropic and OpenAI staff concerns about unreleased models (November 24, 2026)](https://thenextweb.com/news/anthropic-openai-staff-fear-unreleased-models-unsafe-axios)
