@@ -179,7 +179,7 @@ The other three frames are addressed to either A or B, and none of them went to 
 
 A and B did. The ARP request gave away A's port, and the reply gave away B's. A frame carries the sender's MAC as well as the destination's. Each time a frame arrives, the bridge **records the source MAC along with the port it came in on**. Then it looks up the destination MAC to pick the port to send it out of. It doesn't look at the IP address here.
 
-That's why Docker doesn't have to fill in the FDB when it starts a container. The first time a container sends anything, `docker0` records where it is.
+That's why Docker doesn't have to fill in the FDB when it starts a container. The first time a container sends anything, `docker0` records where it is. That is also why the `docker0` screen above already had two rows before any ping. I captured on `docker0` while only starting containers, and each one first sent an ARP frame announcing its own IP and MAC.
 
 <Lab title="Only A and B, which sent frames, are listed">
 <Shot src="/img/44/learned.webp" w={1720} h={198} phone={{ src: '/img/44/learned-phone.webp', w: 1170, h: 282 }} name="learned" alt="Two FDB rows: 02:00:00:00:00:0a dev pa and 02:00:00:00:00:0b dev pb" />
@@ -273,7 +273,7 @@ Only frames **from** that MAC extend its lifetime. I kept B from answering. Fram
 
 On the first ping, A asked with ARP, and B's reply told the bridge its port before the ping went out. This time A still had B's MAC, so it skipped ARP and sent the frame straight to `…:0b`. The bridge had no port on file for that MAC. Instead of dropping the frame, it sent it out of every port except the one it came in on, which is called flooding.
 
-B received it and answered, so the ping succeeded. Flooding isn't a fault. But containers on one bridge can see each other's frames this way. If they shouldn't, put them on separate Docker networks, each with its own bridge. C saw only the request. That request had already put A back in the table, so B's reply went only to `pa`. The reply restored B's row too.
+B received it and answered, so the ping succeeded. Flooding isn't a fault. But containers on one bridge can see each other's frames this way. If they shouldn't, put them on separate Docker networks, each with its own bridge. C saw only the request. That request had already put A back in the table, so B's reply went only to `pa`. The reply restored B's row too. In a separate run, I emptied the FDB, sent one ping, and read the table again, and both `0a` and `0b` were there.
 
 <Quiz id="age" variants={[{"q":"In Figure 5, the ping at 422 s went out without ARP, yet C saw it. Why?","a":"The bridge forgot the port of B","no":["A forgot the MAC of B","B moved to a different port"],"why":"A still had the MAC of B, so it had no need for ARP. What disappeared was the row for B in the FDB of the bridge.","at":"The bridge had no port on file for that MAC"},{"q":"The MAC of B is pinned on A, and the FDB has just recorded a row for B. From then on, A sends B a UDP packet every second, and B sends no frames at all. With a lifetime of 300 seconds, what happened to the row for B after 10 minutes?","a":"It expired and is gone","no":["It stayed because it was in use"],"why":"Only frames sent by B extend the lifetime. Frames going to B use the row without renewing it.","at":"Frames kept flowing to B the whole time"},{"q":"A knows the MAC of B, but the FDB has no learned rows. A pings B. The request also reaches C, but the reply from B does not. Why?","a":"The bridge learned the port of A from the request","no":["B asked for the MAC of A before it sent the reply","C filtered out a reply that was not meant for it"],"why":"The request came from A, so the row for A was there first. The reply then left through pa alone and never reached C.","at":"That request had already put A back in the table"}]} />
 
@@ -418,15 +418,15 @@ Not one `cali` device has a `master`. Each Pod IP has its own route, and the nod
 </svg>
 </Figure>
 
-First, check that both containers are on the same Docker network. A container on a new network plugs into a new bridge, and a firewall rule added by Docker dropped all 3 pings I sent from `docker0` to it. After `docker network connect` put both on one network, ping worked.
+First, check that both containers are on the same Docker network. A container on a new network plugs into a new bridge, and a firewall rule added by Docker dropped all 3 pings I sent from `docker0` to it. I read `sudo iptables -t raw -vnL PREROUTING` before and after the pings, and the packet count on the `DROP` line for the new container's IP went from 0 to 3. After `docker network connect` put both on one network, ping worked.
 
 If they already share a network, check these. Replace `docker0` with your bridge.
 
 1. Read the number from `docker exec <container> cat /sys/class/net/eth0/iflink`, and find the veth with that number in `ip link` on the server.
 2. If that veth isn't in `ip -br link show master docker0`, it has come off the bridge.
-3. If `bridge fdb show br docker0` lists the destination MAC with another veth, frames go there. Two containers with the same MAC cause this.
+3. Read the destination container's MAC with `docker exec <container> cat /sys/class/net/eth0/address`. If `bridge fdb show br docker0` lists it with a veth that isn't that container's, frames go there. Two containers with the same MAC cause this.
 
-A missing row for the destination MAC isn't a fault. The frame leaves through all the other ports, like the ping after seven minutes. If everything looks right and it still fails, check the firewall rules.
+A missing row for the destination MAC isn't a fault. The frame leaves through all the other ports, like the ping after seven minutes. If everything looks right and it still fails, check the firewall rules. Read `sudo iptables -t raw -vnL` and `sudo iptables -vnL` before and after a ping, and look for a `DROP` line whose packet count went up.
 
 ## Commands used in the lab
 
