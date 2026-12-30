@@ -477,7 +477,7 @@ If the rule command prints nothing, check `nft list ruleset` first. Since v3.32,
 
 If only the `/32` is missing, look again in 100 seconds. If it's back, something deleted it. If not, Felix is frozen or reading a wrong value. That value, the WorkloadEndpoint, is built from the Pod object when the datastore is the Kubernetes API, so check `podIP` first. If that's right and you run Typha, see if failing nodes share one.
 
-If only the rule is missing, Felix is behind or frozen, even if `calico-node` says `1/1`.
+If only the rule is missing, Felix is behind or frozen, even if `calico-node` says `1/1`. See when the Felix lines stop in `kubectl -n kube-system logs <calico-node pod> -c calico-node`, then delete that Pod to restart it. On Calico v3.33.1 the new Pod took 16 seconds to become ready, and every request to a Pod on another node was answered in the meantime.
 
 If only requests from other nodes fail, check that the sending node has a route to the receiving node’s `/26`. If everything is there, look at the policies in the `cali-tw-` chain, then at the program in the Pod.
 
