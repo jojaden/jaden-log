@@ -8,10 +8,10 @@ tags: ["Linux", "Netfilter", "iptables", "nftables", "conntrack"]
 ---
 
 <Lead>
-서버 방화벽에서 8080 포트를 막았다. 그런데 그 포트를 연 Docker 컨테이너에는 밖에서 그대로 접속된다. `iptables`를 쳐 보면 `DROP` 규칙은 분명히 있다. 쿠버네티스 노드에서 파드로 가는 통신을 막으려 할 때도 같은 일이 생긴다. 규칙은 패킷이 지나는 자리에 있어야 듣기 때문이다. 그 자리를 알면 규칙을 어디에 넣을지, 안 들을 때 무엇을 볼지 알 수 있다.
+서버 방화벽에서 8080 포트를 막았습니다. 그런데 그 포트를 연 Docker 컨테이너에는 밖에서 그대로 접속돼요. `iptables`를 쳐 보면 `DROP` 규칙은 분명히 있어요. 쿠버네티스 노드에서 파드로 가는 통신을 막으려 할 때도 같은 일이 생깁니다. 규칙은 패킷이 지나는 자리에 있어야 듣기 때문입니다. 그 자리를 알면 규칙을 어디에 넣을지, 안 들을 때 무엇을 볼지 알 수 있습니다.
 </Lead>
 
-<Quiz id="pre" pre variants={[{"q":"서버의 INPUT에 8080 포트를 막는 규칙을 넣었다. Docker 컨테이너가 연 8080에는 왜 밖에서 그대로 접속될까?","a":"규칙이 있는 자리를 지나지 않아서","no":["Docker가 그 규칙을 지워서","허용하는 규칙이 더 앞에 있어서"],"why":"INPUT은 이 서버에게 온 패킷만 지난다. 컨테이너로 가는 패킷은 FORWARD로 가서 이 규칙을 만나지 않는다.","at":"규칙이 있는 자리에 들르지 않았다"}]} />
+<Quiz id="pre" pre variants={[{"q":"서버의 INPUT에 8080 포트를 막는 규칙을 넣었습니다. Docker 컨테이너가 연 8080에는 왜 밖에서 그대로 접속될까요?","a":"규칙이 있는 자리를 지나지 않아서","no":["Docker가 그 규칙을 지워서","허용하는 규칙이 더 앞에 있어서"],"why":"INPUT은 이 서버에게 온 패킷만 지납니다. 컨테이너로 가는 패킷은 FORWARD로 가서 이 규칙을 만나지 않습니다.","at":"규칙이 있는 자리에 들르지"}]} />
 
 ## 규칙은 패킷이 지나는 훅에서만 불린다
 
@@ -34,9 +34,9 @@ tags: ["Linux", "Netfilter", "iptables", "nftables", "conntrack"]
 </svg>
 </Figure>
 
-리눅스 커널에는 패킷이 지나는 길목에 다른 코드를 끼워 넣는 자리가 있다. 이 자리를 훅이라고 하고, 훅을 관리하는 커널의 기능이 Netfilter다. `iptables`로 넣은 규칙은 훅에 걸려 있다가 패킷이 그 자리를 지날 때 불린다. **이 서버에게 온 패킷은 `INPUT`을 지나고, 컨테이너나 파드로 넘겨 주는 패킷은 `FORWARD`를 지난다.**
+리눅스 커널에는 패킷이 지나는 길목에 다른 코드를 끼워 넣는 자리가 있습니다. 이 자리를 훅이라고 하고, 훅을 관리하는 커널의 기능이 Netfilter입니다. `iptables`로 넣은 규칙은 훅에 걸려 있다가 패킷이 그 자리를 지날 때 불립니다. **이 서버에게 온 패킷은 `INPUT`을 지나고, 컨테이너나 파드로 넘겨 주는 패킷은 `FORWARD`를 지납니다.**
 
-서버에서 프로그램 하나를 9090에, 컨테이너 하나를 8080에 띄우고(`-p 8080:80`) 두 포트를 모두 `INPUT`에서 막아 봤다.
+서버에서 프로그램 하나를 9090에, 컨테이너 하나를 8080에 띄우고(`-p 8080:80`) 두 포트를 모두 `INPUT`에서 막아 봤어요.
 
 ```console title="밖에서 접속하면 9090만 막힌다"
 # iptables -I INPUT -p tcp -m multiport --dports 8080,9090 -j DROP
@@ -47,11 +47,11 @@ tags: ["Linux", "Netfilter", "iptables", "nftables", "conntrack"]
 8080: 시간 초과
 ```
 
-컨테이너로 가는 연결은 `FORWARD`에서 막아야 한다. Docker는 사용자가 규칙을 넣을 체인(규칙 묶음)으로 `DOCKER-USER`를 만들어 두고 `FORWARD`에서 가장 먼저 부른다. 여기에는 포트를 컨테이너 쪽 번호인 80으로 적었다. 패킷이 `FORWARD`에 오기 전에 [목적지가 컨테이너의 주소와 포트로 바뀌기](/51) 때문이다. 8080으로 적었을 때는 그대로 접속됐다.
+컨테이너로 가는 연결은 `FORWARD`에서 막아야 합니다. Docker는 사용자가 규칙을 넣을 체인(규칙 묶음)으로 `DOCKER-USER`를 만들어 두고 `FORWARD`에서 가장 먼저 불러요. 여기에는 포트를 컨테이너 쪽 번호인 80으로 적었습니다. 패킷이 `FORWARD`에 오기 전에 [목적지가 컨테이너의 주소와 포트로 바뀌기](/51) 때문입니다. 8080으로 적었을 때는 그대로 접속됐어요. 다만 이 규칙은 80번으로 듣는 다른 컨테이너도 함께 막습니다. 8080으로 연 것만 막으려면 `--dport 80` 대신 [바뀌기 전의 포트를 보는](https://docs.docker.com/engine/network/firewall-iptables/) `-m conntrack --ctorigdst <호스트 IP> --ctorigdstport 8080 --ctdir ORIGINAL`을 적어요. 호스트 주소가 여럿이면 주소마다 한 줄씩 넣습니다. 컨테이너 둘을 8080과 8090으로 열고 재니 8080만 막혔습니다.
 
-IPv4 패킷이 거치는 훅은 모두 다섯 개다. 어느 것을 지나는지 세려고, 네트워크 둘을 [잇는 라우터](/45) R과 양쪽의 A, B를 만들었다. A는 `192.0.2.1`, B는 `198.51.100.7`이고 `192.0.2.254`는 R의 주소다.
+IPv4 패킷이 거치는 훅은 모두 다섯 개입니다. 어느 것을 지나는지 세려고, 네트워크 둘을 [잇는 라우터](/45) R과 양쪽의 A, B를 만들었습니다. A는 `192.0.2.1`, B는 `198.51.100.7`이고 `192.0.2.254`는 R의 주소예요.
 
-다섯 훅에 세기만 하는 규칙을 넣고, ping 하나가 오가는 동안 늘어난 수를 요청과 응답으로 나눠 적었다. `hits`가 뒤에 적은 명령을 돌리고 그 수를 찍는 함수다.
+다섯 훅에 세기만 하는 규칙을 넣고, ping 하나가 오가는 동안 늘어난 수를 요청과 응답으로 나눠 적었습니다. `hits`가 뒤에 적은 명령을 돌리고 그 수를 찍는 함수입니다.
 
 <Lab title="지나가는 ping에서는 INPUT과 OUTPUT이 0이다">
 <Shot src="/img/50/s2.webp" w={1720} h={1145} phone={{ src: '/img/50/s2-phone.webp', w: 1170, h: 1602 }} name="s2" alt="A에서 B로 갈 때 PREROUTING, FORWARD, POSTROUTING이 요청과 응답 모두 1. A에서 R로 갈 때 요청은 PREROUTING과 INPUT, 응답은 OUTPUT과 POSTROUTING이 1. R에서 B로 갈 때 요청은 OUTPUT과 POSTROUTING, 응답은 PREROUTING과 INPUT이 1" />
@@ -86,9 +86,9 @@ IPv4 패킷이 거치는 훅은 모두 다섯 개다. 어느 것을 지나는지
 </svg>
 </Figure>
 
-패킷이 가는 길은 세 가지다. R을 지나가거나, R에게 오거나, R이 보낸다. `INPUT`은 R에게 온 패킷만 지난다. 컨테이너로 가는 패킷도 규칙을 통과한 것이 아니라 규칙이 있는 자리에 들르지 않았다. 지나가는 패킷을 막으려면 `FORWARD`에 규칙을 넣어야 한다.
+패킷이 가는 길은 세 가지입니다. R을 지나가거나, R에게 오거나, R이 보냅니다. `INPUT`은 R에게 온 패킷만 지납니다. 처음에 본 컨테이너도 패킷이 규칙을 통과한 것이 아니라 규칙이 있는 자리에 들르지 않은 것입니다. 지나가는 패킷을 막으려면 `FORWARD`에 규칙을 넣어야 합니다.
 
-<Quiz id="hooks" variants={[{"q":"그림 2에서 A가 R에게 보낸 ping의 응답은 R의 어느 훅을 차례로 지날까?","a":"OUTPUT과 POSTROUTING","no":["PREROUTING과 INPUT","FORWARD와 POSTROUTING"],"why":"응답은 R이 새로 만들어 보내는 패킷이다. R에게 들어오는 요청이 PREROUTING과 INPUT을 지난다.","at":"R을 지나가거나, R에게 오거나, R이 보낸다"},{"q":"R을 거쳐 B로 가는 ping 요청만 막고 싶다. R의 어느 체인에 규칙을 넣어야 할까?","a":"FORWARD","no":["INPUT","OUTPUT"],"why":"B로 가는 요청은 R의 것이 아니라서 INPUT에 들르지 않는다. OUTPUT은 R이 직접 만든 패킷만 지난다.","at":"지나가는 패킷을 막으려면"}]} />
+<Quiz id="hooks" variants={[{"q":"그림 2에서 A가 R에게 보낸 ping의 응답은 R의 어느 훅을 차례로 지날까요?","a":"OUTPUT과 POSTROUTING","no":["PREROUTING과 INPUT","FORWARD와 POSTROUTING"],"why":"응답은 R이 새로 만들어 보내는 패킷입니다. R에게 들어오는 요청이 PREROUTING과 INPUT을 지납니다.","at":"R을 지나가거나, R에게 오거나, R이 보냅니다"},{"q":"R을 거쳐 B로 가는 ping 요청만 막고 싶습니다. R의 어느 체인에 규칙을 넣어야 할까요?","a":"FORWARD","no":["INPUT","OUTPUT"],"why":"B로 가는 요청은 R의 것이 아니라서 INPUT에 들르지 않습니다. OUTPUT은 R이 직접 만든 패킷만 지납니다.","at":"지나가는 패킷을 막으려면"}]} />
 
 ## 어느 훅으로 갈지는 라우팅 결정이 정한다
 
@@ -117,15 +117,15 @@ IPv4 패킷이 거치는 훅은 모두 다섯 개다. 어느 것을 지나는지
 </svg>
 </Figure>
 
-`PREROUTING`을 지난 패킷은 라우팅 결정을 거친다. 커널은 여기서 목적지가 이 노드의 주소인지 본다. 맞으면 `INPUT`으로, 아니면 `FORWARD`로 보낸다. 들어온 장치나 보낸 사람이 같아도 목적지에 따라 갈린다.
+`PREROUTING`을 지난 패킷은 라우팅 결정을 거칩니다. 커널은 여기서 목적지가 이 노드의 주소인지 봅니다. 맞으면 `INPUT`으로, 아니면 `FORWARD`로 보냅니다. 들어온 장치나 보낸 사람이 같아도 목적지에 따라 갈립니다.
 
-A가 보내는 ping은 그대로 두고 R의 `lo`에 B의 주소를 하나 더 붙여 봤다. `ip route get`은 그 패킷에 대해 커널이 고르는 길을 보여 준다.
+A가 보내는 ping은 그대로 두고 R의 `lo`에 B의 주소를 하나 더 붙여 봤어요. `ip route get`은 그 패킷에 대해 커널이 고르는 길을 보여 줍니다.
 
 <Lab title="주소를 붙이자 결정이 local로 바뀌고 INPUT이 1이 됐다">
 <Shot src="/img/50/s3.webp" w={1720} h={1055} phone={{ src: '/img/50/s3-phone.webp', w: 1170, h: 1602 }} name="s3" alt="처음에는 ip route get이 dev to-b이고 FORWARD가 요청과 응답 1씩이다. R의 lo에 198.51.100.7을 붙이자 결정이 local, dev lo로 바뀌고 요청은 INPUT, 응답은 OUTPUT을 지난다" />
 </Lab>
 
-두 번째 ping에 답한 것은 B가 아니라 R이다. 규칙을 하나도 바꾸지 않았는데 지나는 훅이 달라졌다.
+두 번째 ping에 답한 것은 B가 아니라 R입니다. 규칙을 하나도 바꾸지 않았는데 지나는 훅이 달라졌어요.
 
 ### 라우팅에서 버려지면 뒤쪽 훅은 모른다
 
@@ -175,17 +175,17 @@ A가 보내는 ping은 그대로 두고 R의 `lo`에 B의 주소를 하나 더 �
 </svg>
 </Figure>
 
-보낼 길이 없으면 패킷은 라우팅 결정에서 끝난다. 이 패킷은 `FORWARD`나 `OUTPUT`에 넣은 규칙의 카운터를 올리지 않는다.
+보낼 길이 없으면 패킷은 라우팅 결정에서 끝납니다. 이 패킷은 `FORWARD`나 `OUTPUT`에 넣은 규칙의 카운터를 올리지 않아요.
 
 <Lab title="세 번 모두 ping은 FORWARD와 OUTPUT에서 0이다">
 <Shot src="/img/50/s4.webp" w={1720} h={1251} phone={{ src: '/img/50/s4-phone.webp', w: 1170, h: 1752 }} name="s4" alt="R이 경로 없는 203.0.113.9로 보내면 Network is unreachable이고 다섯 훅이 모두 0. A가 같은 주소로 보내면 PREROUTING만 1. ip_forward를 0으로 바꾸고 A에서 B로 보내도 PREROUTING만 1" />
 </Lab>
 
-R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 때문에, 경로가 없으면 다섯 훅이 모두 0이다. 넘겨 줄 패킷의 TTL이 1이어도 `FORWARD` 앞에서 버려진다. 커널이 `FORWARD`를 부르기 전에 TTL부터 보기 때문이다.
+R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 때문에, 경로가 없으면 다섯 훅이 모두 0입니다. 넘겨 줄 패킷의 TTL이 1이어도 `FORWARD` 앞에서 버려집니다. 커널이 `FORWARD`를 부르기 전에 TTL부터 보기 때문이에요.
 
-화면은 ping의 요청과 응답만 센 값이다. 넘겨 줄 패킷이 경로가 없거나 TTL이 다해서 버려지면 R은 보낸 쪽에 알리는 ICMP 오류를 새로 만든다. 이 오류는 R이 보내는 패킷이라 `OUTPUT`을 지난다.
+화면은 ping의 요청과 응답만 센 값입니다. 넘겨 줄 패킷이 경로가 없거나 TTL이 다해서 버려지면 R은 보낸 쪽에 알리는 ICMP 오류를 새로 만들어요. 이 오류는 R이 보내는 패킷이라 `OUTPUT`을 지납니다.
 
-<Quiz id="route" variants={[{"q":"R의 lo에 B의 주소를 붙인 뒤 A가 그 주소로 ping을 보냈다. 누가 답할까?","a":"주소를 붙인 R","no":["원래 주인인 B","R과 B 둘 다"],"why":"목적지가 R의 주소가 됐으니 패킷은 INPUT으로 가고 B에게는 넘어가지 않는다.","at":"두 번째 ping에 답한 것은"},{"q":"ip_forward가 0인 라우터의 FORWARD에 막는 규칙이 있다. 지나가려던 패킷이 버려졌을 때 이 규칙의 카운터는 어떻게 될까?","a":"늘지 않는다","no":["1 늘어난다","2 늘어난다"],"why":"패킷은 라우팅 결정에서 버려져 FORWARD까지 오지 않았다. 통하지 않는다고 규칙이 막은 것은 아니다.","at":"넣은 규칙의 카운터를 올리지 않는다"},{"q":"경로가 없는 주소로 R이 직접 ping을 보냈더니 다섯 훅의 카운터가 모두 0이었다. OUTPUT까지 0인 까닭은 무엇일까?","a":"경로를 찾은 다음에 OUTPUT을 불러서","no":["OUTPUT은 경로가 없으면 불려도 세지 않아서","R이 보낸 패킷은 FORWARD에서 세어서"],"why":"커널은 보낼 경로를 먼저 찾는다. 경로가 없으면 패킷을 내보내는 단계에 들어가지 않는다.","at":"경로를 먼저 찾고 나서"}]} />
+<Quiz id="route" variants={[{"q":"R의 lo에 B의 주소를 붙인 뒤 A가 그 주소로 ping을 보냈습니다. 누가 답할까요?","a":"주소를 붙인 R","no":["원래 주인인 B","R과 B 둘 다"],"why":"목적지가 R의 주소가 됐으니 패킷은 INPUT으로 가고 B에게는 넘어가지 않습니다.","at":"두 번째 ping에 답한 것은"},{"q":"ip_forward가 0인 라우터의 FORWARD에 막는 규칙이 있습니다. 지나가려던 패킷이 버려졌을 때 이 규칙의 카운터는 어떻게 될까요?","a":"늘지 않는다","no":["1 늘어난다","2 늘어난다"],"why":"패킷은 라우팅 결정에서 버려져 FORWARD까지 오지 않았습니다. 통하지 않는다고 규칙이 막은 것은 아닙니다.","at":"넣은 규칙의 카운터를 올리지 않아요"},{"q":"경로가 없는 주소로 R이 직접 ping을 보냈더니 다섯 훅의 카운터가 모두 0이었습니다. OUTPUT까지 0인 까닭은 무엇일까요?","a":"경로를 찾은 다음에 OUTPUT을 불러서","no":["OUTPUT은 경로가 없으면 불려도 세지 않아서","R이 보낸 패킷은 FORWARD에서 세어서"],"why":"커널은 보낼 경로를 먼저 찾습니다. 경로가 없으면 패킷을 내보내는 단계에 들어가지 않습니다.","at":"경로를 먼저 찾고 나서"}]} />
 
 ## 한 훅에서는 우선순위가 작은 것부터 불린다
 
@@ -228,15 +228,15 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-`iptables`의 규칙은 용도에 따라 테이블로 나뉜다. 막고 통과시키는 `filter`, 주소를 바꾸는 `nat`, 패킷의 값을 고치는 `mangle`, 가장 먼저 불리는 `raw`다(`filter` 뒤에 오는 `security`도 있지만 이 글에서는 쓰지 않는다). 훅 하나에 여러 테이블이 걸려 있으면 저마다 가진 우선순위 값이 작은 것부터 불린다.
+`iptables`의 규칙은 용도에 따라 테이블로 나뉩니다. 막고 통과시키는 `filter`, 주소를 바꾸는 `nat`, 패킷의 값을 고치는 `mangle`, 가장 먼저 불리는 `raw`입니다(`filter` 뒤에 오는 `security`도 있지만 이 글에서는 쓰지 않습니다). 훅 하나에 여러 테이블이 걸려 있으면 저마다 가진 우선순위 값이 작은 것부터 불립니다.
 
-`nft list hooks`는 훅에 걸린 함수와 그 값을 보여 준다. `trace`는 `TRACE` 규칙으로 표시한 패킷이 지나간 체인을 차례로 찍는 함수다. 체인은 한 테이블이 한 훅에 걸어 둔 규칙 목록이다.
+`nft list hooks`는 훅에 걸린 함수와 그 값을 보여 줍니다. `trace`는 `TRACE` 규칙으로 표시한 패킷이 지나간 체인을 차례로 찍는 함수예요. 체인은 한 테이블이 한 훅에 걸어 둔 규칙 목록입니다.
 
 <Lab title="INPUT에서는 mangle, filter, nat 차례로 불렸다">
 <Shot src="/img/50/s6.webp" w={1720} h={1078} phone={{ src: '/img/50/s6-phone.webp', w: 1170, h: 1572 }} name="s6" alt="input 훅에 -150 mangle INPUT, 0 filter INPUT, +100 nf_nat_ipv4_local_in이 있고 postrouting 훅에 -150 mangle, +100 nf_nat_ipv4_out이 있다. A에서 R로 보낸 ping의 추적은 PREROUTING의 raw, mangle, nat 다음 INPUT의 mangle, filter, nat 순서다" />
 </Lab>
 
-추적의 칸은 체인, 테이블, TTL, 나갈 장치, 결과다. 목록에서 `nf_nat_`으로 시작하는 줄이 `nat` 테이블을 부르는 자리다. `apparmor`는 iptables와 상관없는 보안 모듈의 함수다. `nf_confirm`은 연결 추적(conntrack)의 함수로, 첫 줄에서 `-m conntrack` 규칙을 넣자 나타났다. 이런 규칙이 하나도 없으면 이 실습에서는 `nat` 줄이 추적에 나오지 않았다.
+추적의 칸은 체인, 테이블, TTL, 나갈 장치, 결과입니다. 목록에서 `nf_nat_`으로 시작하는 줄이 `nat` 테이블을 부르는 자리입니다. `apparmor`는 iptables와 상관없는 보안 모듈의 함수예요. `nf_confirm`은 연결 추적(conntrack)의 함수로, 첫 줄에서 `-m conntrack` 규칙을 넣자 나타났습니다. 이런 규칙이 하나도 없으면 이 실습에서는 `nat` 줄이 추적에 나오지 않았어요.
 
 ### nat은 연결의 첫 패킷만 본다
 
@@ -268,17 +268,17 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-`nat` 테이블은 연결의 첫 패킷에서만 불린다. 어느 연결의 패킷인지는 conntrack이 가려 준다. `ping -c 2`로 같은 연결의 요청 두 개를 보내고 추적했다.
+`nat` 테이블은 연결의 첫 패킷에서만 불립니다. 어느 연결의 패킷인지는 conntrack이 가려 줍니다. `ping -c 2`로 같은 연결의 요청 두 개를 보내고 추적했어요.
 
 <Lab title="두 번째 요청에는 nat 줄이 없다">
 <Shot src="/img/50/s5.webp" w={1720} h={822} phone={{ src: '/img/50/s5-phone.webp', w: 1170, h: 1332 }} name="s5" alt="첫 요청은 PREROUTING의 raw, mangle, nat, FORWARD의 mangle, filter, POSTROUTING의 mangle, nat을 지난다. 두 번째 요청에는 nat 두 줄이 없고 FORWARD의 filter에서 ESTABLISHED 규칙이 ACCEPT한다" />
 </Lab>
 
-`FORWARD`에 넣은 `ESTABLISHED,RELATED` 규칙은 이미 오간 적이 있는 연결을 통과시킨다. 그래서 두 번째 요청은 정책까지 가지 않고 이 규칙에서 `ACCEPT`됐다. `TTL`은 `PREROUTING`에서 64, `FORWARD`에서 63이다. 커널은 넘겨 주기로 정한 뒤 TTL을 줄이고 나서 `FORWARD`를 부른다.
+`FORWARD`에 넣은 `ESTABLISHED,RELATED` 규칙은 이미 오간 적이 있는 연결을 통과시킵니다. 그래서 두 번째 요청은 정책까지 가지 않고 이 규칙에서 `ACCEPT`됐어요. `TTL`은 `PREROUTING`에서 64, `FORWARD`에서 63입니다. 커널은 넘겨 주기로 정한 뒤 TTL을 줄이고 나서 `FORWARD`를 부릅니다.
 
-`nat` 규칙의 카운터가 패킷 수보다 훨씬 적어도 이상한 것이 아니다. 새 연결의 수에 가깝다.
+`nat` 규칙의 카운터가 패킷 수보다 훨씬 적어도 이상한 것이 아닙니다. 새 연결의 수에 가까워요.
 
-`PREROUTING`의 `nat`은 라우팅 결정보다 앞이라, 여기서 목적지를 R에서 B로 바꾼 패킷은 `FORWARD`를 지난다. `OUTPUT`의 `nat`은 경로를 찾은 뒤에 불리지만, 여기서 목적지를 바꾸면 커널이 경로를 다시 찾는다.
+`PREROUTING`의 `nat`은 라우팅 결정보다 앞이라, 여기서 목적지를 R에서 B로 바꾼 패킷은 `FORWARD`를 지납니다. `OUTPUT`의 `nat`은 경로를 찾은 뒤에 불리지만, 여기서 목적지를 바꾸면 커널이 경로를 다시 찾아요.
 
 ### ACCEPT는 다음 테이블로 넘긴다
 
@@ -295,9 +295,9 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-`mangle`에서 `ACCEPT`한 패킷도 `filter`를 다시 지난다. `FORWARD` 훅의 두 테이블에 규칙을 하나씩 넣어 보니, `mangle`이 `ACCEPT`해도 `filter`의 `DROP`에 버려졌다. 반대로 `mangle`에서 `DROP`하자 추적이 거기서 끝났고 `filter`는 불리지 않았다. 통과하려면 지나는 테이블이 모두 `ACCEPT`해야 하고, 막는 데는 `DROP` 하나면 된다.
+`mangle`에서 `ACCEPT`한 패킷도 `filter`를 다시 지납니다. `FORWARD` 훅의 두 테이블에 규칙을 하나씩 넣어 보니, `mangle`이 `ACCEPT`해도 `filter`의 `DROP`에 버려졌어요. 반대로 `mangle`에서 `DROP`하자 추적이 거기서 끝났고 `filter`는 불리지 않았습니다. 통과하려면 지나는 테이블이 모두 `ACCEPT`해야 하고, 막는 데는 `DROP` 하나면 됩니다.
 
-<Quiz id="order" variants={[{"q":"INPUT 훅에 mangle, filter, nat 체인이 하나씩 있다. 새 연결의 첫 패킷은 어떤 차례로 지날까?","a":"mangle → filter → nat","no":["nat → mangle → filter","mangle → nat → filter"],"why":"INPUT의 nat은 우선순위가 100으로 filter의 0보다 크다. PREROUTING에서는 −100이라 filter보다 앞선 값이다.","at":"우선순위 값이 작은 것부터 불린다"},{"q":"nat 테이블의 규칙 하나에 걸리는 연결 하나로 요청 4개와 응답 4개가 오갔다. 이 규칙의 카운터는 얼마나 늘까?","a":"1","no":["4","8"],"why":"nat은 연결의 첫 패킷에서만 불린다. 나머지 요청과 응답은 이 체인을 건너뛴다.","at":"연결의 첫 패킷에서만 불린다"},{"q":"mangle의 FORWARD에 어떤 패킷을 ACCEPT하는 규칙이 있다. 이 패킷이 나중에 버려질 수도 있을까?","a":"filter에서 버려질 수 있다","no":["ACCEPT됐으니 끝까지 통과한다","mangle로 되돌아가야 버려진다"],"why":"ACCEPT는 그 테이블의 체인만 끝낸다. 다음 테이블이 DROP하면 버려진다.","at":"지나는 테이블이 모두"}]} />
+<Quiz id="order" variants={[{"q":"INPUT 훅에 mangle, filter, nat 체인이 하나씩 있습니다. 새 연결의 첫 패킷은 어떤 차례로 지날까요?","a":"mangle → filter → nat","no":["nat → mangle → filter","mangle → nat → filter"],"why":"INPUT의 nat은 우선순위가 100으로 filter의 0보다 큽니다. PREROUTING에서는 −100이라 filter보다 앞선 값입니다.","at":"우선순위 값이 작은 것부터 불립니다"},{"q":"nat 테이블의 규칙 하나에 걸리는 연결 하나로 요청 4개와 응답 4개가 오갔습니다. 이 규칙의 카운터는 얼마나 늘까요?","a":"1","no":["4","8"],"why":"nat은 연결의 첫 패킷에서만 불립니다. 나머지 요청과 응답은 이 체인을 건너뜁니다.","at":"연결의 첫 패킷에서만 불립니다"},{"q":"mangle의 FORWARD에 어떤 패킷을 ACCEPT하는 규칙이 있습니다. 이 패킷이 나중에 버려질 수도 있을까요?","a":"filter에서 버려질 수 있다","no":["ACCEPT됐으니 끝까지 통과한다","mangle로 되돌아가야 버려진다"],"why":"ACCEPT는 그 테이블의 체인만 끝냅니다. 다음 테이블이 DROP하면 버려집니다.","at":"지나는 테이블이 모두"}]} />
 
 ## 체인은 위에서부터 읽고, 남으면 정책이 정한다
 
@@ -320,15 +320,15 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-체인의 규칙은 위에서부터 하나씩 읽는다. 패킷이 조건에 맞으면 `-j` 뒤에 적힌 일을 한다. `ACCEPT`와 `DROP`은 그 자리에서 결론을 낸다. 체인 이름이 적혀 있으면 그 체인으로 건너가 읽는다. 이렇게 직접 만든 체인을 사용자 체인이라고 한다.
+체인의 규칙은 위에서부터 하나씩 읽습니다. 패킷이 조건에 맞으면 `-j` 뒤에 적힌 일을 합니다. `ACCEPT`와 `DROP`은 그 자리에서 결론을 냅니다. 체인 이름이 적혀 있으면 그 체인으로 건너가 읽습니다. 이렇게 직접 만든 체인을 사용자 체인이라고 해요.
 
-사용자 체인에서 결론이 나지 않거나 `RETURN`을 만나면, 부른 규칙의 다음 줄로 돌아온다. `FORWARD`처럼 훅에 걸린 체인을 끝까지 읽어도 결론이 없으면 체인의 정책(`-P`)을 따른다.
+사용자 체인에서 결론이 나지 않거나 `RETURN`을 만나면, 부른 규칙의 다음 줄로 돌아옵니다. `FORWARD`처럼 훅에 걸린 체인을 끝까지 읽어도 결론이 없으면 체인의 정책(`-P`)을 따릅니다.
 
 <Lab title="같은 RETURN인데 다음 줄이 있고 없고에 따라 결과가 갈렸다">
 <Shot src="/img/50/s7.webp" w={1720} h={1158} phone={{ src: '/img/50/s7-phone.webp', w: 1170, h: 1812 }} name="s7" alt="FORWARD 정책을 DROP으로 두고 jd-to-b로 보내면 RETURN 뒤 정책 DROP으로 0 received. FORWARD에 icmp ACCEPT를 덧붙이자 RETURN 뒤 rule ACCEPT가 되어 1 received" />
 </Lab>
 
-첫 번째 ping은 `jd-to-b`에서 돌아왔을 때 `FORWARD`에 남은 규칙이 없어서 정책 `DROP`에 버려졌다. 규칙 한 줄을 뒤에 더하자 같은 자리로 돌아온 패킷이 통과했다.
+첫 번째 ping은 `jd-to-b`에서 돌아왔을 때 `FORWARD`에 남은 규칙이 없어서 정책 `DROP`에 버려졌습니다. 규칙 한 줄을 뒤에 더하자 같은 자리로 돌아온 패킷이 통과했어요.
 
 ## iptables 명령 두 개는 서로의 규칙을 보여 주지 않는다
 
@@ -351,17 +351,17 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-`iptables`라는 이름의 명령은 두 종류다. 하나는 규칙을 커널의 nf_tables에 넣고, 다른 하나(`iptables-legacy`)는 예전부터 쓰던 ip_tables에 넣는다. `iptables -V`에 `(nf_tables)`나 `(legacy)`가 찍힌다. 이 VM의 `iptables`는 앞의 것이다. R의 `INPUT`에 legacy로 `DROP`을, `iptables`로 `ACCEPT`를 넣었다.
+`iptables`라는 이름의 명령은 두 종류입니다. 하나는 규칙을 커널의 nf_tables에 넣고, 다른 하나(`iptables-legacy`)는 예전부터 쓰던 ip_tables에 넣습니다. `iptables -V`에 `(nf_tables)`나 `(legacy)`가 찍힙니다. 이 VM의 `iptables`는 앞의 거예요. R의 `INPUT`에 legacy로 `DROP`을, `iptables`로 `ACCEPT`를 넣었어요.
 
 <Lab title="보이는 규칙은 ACCEPT뿐인데 응답이 없다">
 <Shot src="/img/50/s8.webp" w={1720} h={1029} phone={{ src: '/img/50/s8-phone.webp', w: 1170, h: 1512 }} name="s8" alt="iptables-legacy로 icmp DROP을 넣은 뒤 0 received, iptables로 ACCEPT를 넣어도 0 received. iptables -S에는 경고와 ACCEPT만, nft list ruleset의 DROP은 0줄, iptables-legacy -S에는 DROP이 나온다. input 훅에는 우선순위 0에 filter INPUT과 ipt_do_table이 함께 있다" />
 </Lab>
 
-두 규칙이 든 체인은 같은 훅에 같은 우선순위로 걸려 있다. 먼저 불린 쪽이 `ACCEPT`하면 다른 쪽도 불리므로, 둘 가운데 하나라도 `DROP`하면 패킷은 버려진다. `iptables -S`는 legacy 규칙을 보여 주지 않고 `iptables-legacy tables present`라는 경고만 남긴다. `nft list ruleset`에는 그 경고도 없었다.
+두 규칙이 든 체인은 같은 훅에 같은 우선순위로 걸려 있습니다. 먼저 불린 쪽이 `ACCEPT`하면 다른 쪽도 불리므로, 둘 가운데 하나라도 `DROP`하면 패킷은 버려집니다. `iptables -S`는 legacy 규칙을 보여 주지 않고 `iptables-legacy tables present`라는 경고만 남깁니다. `nft list ruleset`에는 그 경고도 없었어요.
 
-이럴 때는 `nft list hooks ip`를 본다(커널 5.14부터). 규칙의 내용은 나오지 않지만, 이 VM(커널 6.8)에서는 legacy의 `filter`가 `ipt_do_table`이라는 줄로 보였다. 이 줄이 있으면 legacy 쪽에도 테이블이 만들어져 있다는 뜻이다. 비어 있을 수도 있다.
+이럴 때는 `nft list hooks ip`를 봅니다(커널 5.14부터). 규칙의 내용은 나오지 않지만, 이 VM(커널 6.8)에서는 legacy의 `filter`가 `ipt_do_table`이라는 줄로 보였습니다. 이 줄이 있으면 legacy 쪽에도 테이블이 만들어져 있다는 뜻입니다. 비어 있을 수도 있어요.
 
-줄의 이름은 테이블과 커널 버전에 따라 다르다. 이 줄이 안 보인다고 legacy 규칙이 없는 것은 아니니, 어느 쪽이든 `iptables-legacy-save`로 확인한다.
+줄의 이름은 테이블과 커널 버전에 따라 달라요. 이 줄이 안 보인다고 legacy 규칙이 없는 것은 아니니, 어느 쪽이든 `iptables-legacy-save`로 확인합니다.
 
 ## 같은 브리지 안에서도 FORWARD에 걸릴 수 있다
 
@@ -384,15 +384,15 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-[브리지](/44)는 MAC 주소를 보고 프레임을 넘긴다. 같은 브리지에 꽂힌 C와 D 사이에서는 라우팅할 일이 없으니 `FORWARD`와도 상관없어 보인다. 그런데 커널 모듈 `br_netfilter`가 올라와 있으면 `net.bridge.bridge-nf-call-iptables`라는 설정이 생기고, 이 값이 1이면 브리지를 지나는 IPv4 패킷도 iptables의 훅을 거친다. 아래에서 `192.0.2.12`는 D이고, `[1:84]`는 규칙에 걸린 패킷 수와 바이트 수다.
+[브리지](/44)는 MAC 주소를 보고 프레임을 넘깁니다. 같은 브리지에 꽂힌 C와 D 사이에서는 라우팅할 일이 없으니 `FORWARD`와도 상관없어 보여요. 그런데 커널 모듈 `br_netfilter`가 올라와 있으면 `net.bridge.bridge-nf-call-iptables`라는 설정이 생기고, 이 값이 1이면 브리지를 지나는 IPv4 패킷도 iptables의 훅을 거칩니다. 아래에서 `192.0.2.12`는 D이고, `[1:84]`는 규칙에 걸린 패킷 수와 바이트 수입니다.
 
 <Lab title="규칙은 그대로인데 설정을 0으로 바꾸자 통했다">
 <Shot src="/img/50/s9.webp" w={1720} h={749} phone={{ src: '/img/50/s9-phone.webp', w: 1170, h: 1602 }} name="s9" alt="bridge-nf-call-iptables가 1일 때 FORWARD의 echo-request DROP에 걸려 0 received, 카운터 1. 값을 0으로 바꾸자 1 received이고 카운터는 1 그대로" />
 </Lab>
 
-커널의 기본값은 1이다. 모듈이 올라오는 것만으로 켜지고, 노드에 따라 부팅 설정에서 다시 정하기도 한다. 파드를 브리지에 꽂는 네트워크에서는 같은 노드의 파드끼리 주고받는 패킷이 규칙을 지나는지가 이 값에 달려 있다.
+커널의 기본값은 1입니다. 모듈이 올라오는 것만으로 켜지고, 노드에 따라 부팅 설정에서 다시 정하기도 해요. 파드를 브리지에 꽂는 네트워크에서는 같은 노드의 파드끼리 주고받는 패킷이 규칙을 지나는지가 이 값에 달려 있습니다.
 
-<Quiz id="tools" variants={[{"q":"FORWARD의 정책은 DROP이고 규칙은 `-j web` 한 줄뿐이다. web 체인의 어느 규칙에도 맞지 않은 패킷은 어떻게 될까?","a":"FORWARD의 정책에 따라 버려진다","no":["web 체인의 정책에 따라 통과한다","web 체인을 처음부터 다시 읽는다"],"why":"web을 다 읽으면 FORWARD의 다음 줄로 돌아온다. 남은 줄이 없으니 정책 DROP이 정한다.","at":"끝까지 읽어도 결론이 없으면"},{"q":"그림 8에서 jd-to-b의 RETURN을 만난 패킷은 다음에 무엇을 읽을까?","a":"FORWARD의 셋째 규칙","no":["FORWARD의 첫째 규칙","FORWARD의 정책"],"why":"RETURN은 부른 규칙의 바로 다음 줄로 돌려보낸다. 정책은 남은 규칙을 다 읽은 뒤의 일이다.","at":"부른 규칙의 다음 줄로 돌아온다"},{"q":"커널 6.8인 노드에서 ping이 막히는데 `iptables -S`에는 막는 규칙이 없다. 이 `iptables`는 nf_tables 쪽이고, `nft list hooks ip`의 input에 `ipt_do_table`이 보인다. 다음에 무엇을 볼까?","a":"`iptables-legacy-save`","no":["`nft list ruleset`","`iptables -t nat -S`"],"why":"6.8에서 ipt_do_table은 legacy의 filter를 부르는 함수다. nft와 iptables(nf_tables)는 그 규칙을 보여 주지 않는다.","at":"테이블이 만들어져 있다는 뜻이다"},{"q":"같은 브리지에 꽂힌 두 네임스페이스 사이의 ping이 FORWARD의 DROP에 걸렸다. 어떤 설정이 1이어서일까?","a":"`net.bridge.bridge-nf-call-iptables`","no":["`net.bridge.bridge-nf-call-arptables`","`net.ipv4.ip_forward`"],"why":"이 값이 1이면 브리지를 지나는 IPv4 패킷도 iptables 훅을 거친다. ip_forward는 라우팅해서 넘길 때 쓰는 설정이다.","at":"브리지를 지나는 IPv4 패킷도"}]} />
+<Quiz id="tools" variants={[{"q":"FORWARD의 정책은 DROP이고 규칙은 `-j web` 한 줄뿐입니다. web 체인의 어느 규칙에도 맞지 않은 패킷은 어떻게 될까요?","a":"FORWARD의 정책에 따라 버려진다","no":["web 체인의 정책에 따라 통과한다","web 체인을 처음부터 다시 읽는다"],"why":"web을 다 읽으면 FORWARD의 다음 줄로 돌아옵니다. 남은 줄이 없으니 정책 DROP이 정합니다.","at":"끝까지 읽어도 결론이 없으면"},{"q":"그림 8에서 jd-to-b의 RETURN을 만난 패킷은 다음에 무엇을 읽을까요?","a":"FORWARD의 셋째 규칙","no":["FORWARD의 첫째 규칙","FORWARD의 정책"],"why":"RETURN은 부른 규칙의 바로 다음 줄로 돌려보냅니다. 정책은 남은 규칙을 다 읽은 뒤의 일입니다.","at":"부른 규칙의 다음 줄로 돌아옵니다"},{"q":"커널 6.8인 노드에서 ping이 막히는데 `iptables -S`에는 막는 규칙이 없습니다. 이 `iptables`는 nf_tables 쪽이고, `nft list hooks ip`의 input에 `ipt_do_table`이 보입니다. 다음에 무엇을 볼까요?","a":"`iptables-legacy-save`","no":["`nft list ruleset`","`iptables -t nat -S`"],"why":"6.8에서 ipt_do_table은 legacy의 filter를 부르는 함수입니다. nft와 iptables(nf_tables)는 그 규칙을 보여 주지 않습니다.","at":"테이블이 만들어져 있다는 뜻입니다"},{"q":"같은 브리지에 꽂힌 두 네임스페이스 사이의 ping이 FORWARD의 DROP에 걸렸습니다. 어떤 설정이 1이어서일까요?","a":"`net.bridge.bridge-nf-call-iptables`","no":["`net.bridge.bridge-nf-call-arptables`","`net.ipv4.ip_forward`"],"why":"이 값이 1이면 브리지를 지나는 IPv4 패킷도 iptables 훅을 거칩니다. ip_forward는 라우팅해서 넘길 때 쓰는 설정입니다.","at":"브리지를 지나는 IPv4 패킷도"}]} />
 
 ## 쿠버네티스 노드에서는 체인 이름이 주인을 알려 준다
 
@@ -413,7 +413,7 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-쿠버네티스 노드의 `iptables-save`는 수백 줄이 되기도 한다. 처음부터 읽지 않고 두 가지를 먼저 찾는다. 훅에 걸린 체인(`INPUT`, `FORWARD` 등)에서 어디로 건너가는지, 그리고 그 체인의 이름이 무엇으로 시작하는지다.
+쿠버네티스 노드의 `iptables-save`는 수백 줄이 되기도 합니다. 처음부터 읽지 않고 두 가지를 먼저 찾아요. 훅에 걸린 체인(`INPUT`, `FORWARD` 등)에서 어디로 건너가는지, 그리고 그 체인의 이름이 무엇으로 시작하는지입니다.
 
 | 이름 앞머리 | 적은 프로그램 |
 | --- | --- |
@@ -421,9 +421,9 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 | `cali-` | [Calico의 Felix](/49) |
 | `FLANNEL-` | [flanneld](/48) |
 
-그림은 Canal(Calico와 flannel을 함께 쓰는 구성)을 올린 노드의 `FORWARD`다. Felix의 `cali-FORWARD`가 맨 위에 있어서 이 체인이 가장 먼저 읽힌다. 맨 아래 두 줄은 체인 이름이 없지만 규칙의 주석이 `cali:`로 시작한다. `KUBE-IPTABLES-HINT`는 규칙이 없는 빈 체인이다. 노드가 두 `iptables` 가운데 어느 쪽을 쓰는지 다른 프로그램이 알아보도록 kubelet이 만들어 둔다.
+그림은 Canal(Calico와 flannel을 함께 쓰는 구성)을 올린 노드의 `FORWARD`입니다. Felix의 `cali-FORWARD`가 맨 위에 있어서 이 체인이 가장 먼저 읽힙니다. 맨 아래 두 줄은 체인 이름이 없지만 규칙의 주석이 `cali:`로 시작합니다. `KUBE-IPTABLES-HINT`는 규칙이 없는 빈 체인입니다. 노드가 두 `iptables` 가운데 어느 쪽을 쓰는지 다른 프로그램이 알아보도록 kubelet이 만들어 둬요.
 
-`PREROUTING`의 `raw` 테이블에서도 Felix의 `cali-PREROUTING`이 맨 위에 있다. 추적에 쓰는 `TRACE` 규칙을 `-A`로 맨 뒤에 넣으면, 그 체인이 먼저 버린 패킷은 추적에 한 줄도 남지 않는다. 그래서 노드에서는 `-I`로 맨 앞에 넣고 바로 보낸다. 몇 초 뒤에는 Felix가 자기 규칙을 다시 맨 앞에 놓았다.
+`PREROUTING`의 `raw` 테이블에서도 Felix의 `cali-PREROUTING`이 맨 위에 있습니다. 추적에 쓰는 `TRACE` 규칙을 `-A`로 맨 뒤에 넣으면, 그 체인이 먼저 버린 패킷은 추적에 한 줄도 남지 않습니다. 그래서 노드에서는 `-I`로 맨 앞에 넣고 바로 보내야 합니다. 몇 초 뒤에는 Felix가 자기 규칙을 다시 맨 앞에 놓았어요.
 
 ### 파드가 보낸 패킷도 두 훅으로 갈린다
 
@@ -452,17 +452,17 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-파드 `a`와 `b`는 같은 노드에 있다. `a`에서 `b`로 ping 20개, 이어서 `a`에서 노드의 IP로 20개를 보내고 그동안 규칙마다 늘어난 패킷 수를 셌다. 노드의 규칙은 읽기만 했다. `cali+`는 이름이 `cali`로 시작하는 장치, 곧 파드마다 하나씩 있는 노드 쪽 끝이다. `-g`도 `-j`처럼 다른 체인으로 건너가는데, `RETURN`을 만나면 이 체인을 `-j`로 부른 쪽으로 돌아간다.
+파드 `a`와 `b`는 같은 노드에 있습니다. `a`에서 `b`로 ping 20개, 이어서 `a`에서 노드의 IP로 20개를 보내고 그동안 규칙마다 늘어난 패킷 수를 셌습니다. 노드의 규칙은 읽기만 했어요. `cali+`는 이름이 `cali`로 시작하는 장치, 곧 파드마다 하나씩 있는 노드 쪽 끝이에요. `-g`도 `-j`처럼 다른 체인으로 건너가는데, `RETURN`을 만나면 이 체인을 `-j`로 부른 쪽으로 돌아갑니다.
 
 <Lab title="b로 보내면 FORWARD가, 노드로 보내면 INPUT 쪽이 늘었다">
 <Shot src="/img/50/s12.webp" w={1720} h={842} phone={{ src: '/img/50/s12-phone.webp', w: 1170, h: 1782 }} name="s12" alt="a에서 b로 ping 20개를 보내면 FORWARD의 cali-FORWARD와 cali-from-wl-dispatch가 40, cali-to-wl-dispatch가 1, INPUT 쪽은 0. a에서 노드 IP로 보내면 FORWARD 쪽이 모두 0이고 cali-INPUT과 cali-wl-to-host가 20" />
 </Lab>
 
-노드가 보기에 파드 `b`의 IP는 자기 주소가 아니다. 그래서 파드 사이의 패킷은 `FORWARD`를 지나고, 노드의 `INPUT`에 넣은 규칙은 만나지 않는다. 처음에 본 컨테이너와 같다. 반면 `hostNetwork: true`인 파드는 노드의 IP를 그대로 쓰므로 그 파드로 들어오는 패킷은 `INPUT`을 지난다.
+노드가 보기에 파드 `b`의 IP는 자기 주소가 아닙니다. 그래서 파드 사이의 패킷은 `FORWARD`를 지나고, 노드의 `INPUT`에 넣은 규칙은 만나지 않습니다. 처음에 본 컨테이너와 같아요. 반면 `hostNetwork: true`인 파드는 노드의 IP를 그대로 쓰므로 그 파드로 들어오는 패킷은 `INPUT`을 지납니다.
 
-`cali-from-wl-dispatch`(`wl`은 workload)는 파드가 보낸 패킷을 검사하는 체인이다. `FORWARD`와 `INPUT` 양쪽에서 불러서, 파드가 다른 파드로 보내든 노드로 보내든 같은 규칙을 적용한다. `b`로 보냈을 때는 `b`가 돌려준 응답도 `FORWARD`를 지나 40이 됐다. `cali-to-wl-dispatch`가 1에 그친 것은 나머지를 앞 체인의 `ESTABLISHED` 규칙이 먼저 통과시켰기 때문이다.
+`cali-from-wl-dispatch`(`wl`은 workload)는 파드가 보낸 패킷을 검사하는 체인입니다. `FORWARD`와 `INPUT` 양쪽에서 불러서, 파드가 다른 파드로 보내든 노드로 보내든 같은 규칙을 적용합니다. `b`로 보냈을 때는 `b`가 돌려준 응답도 `FORWARD`를 지나 40이 됐습니다. `cali-to-wl-dispatch`가 1에 그친 것은 나머지를 앞 체인의 `ESTABLISHED` 규칙이 먼저 통과시켰기 때문이에요.
 
-<Quiz id="node" variants={[{"q":"파드가 인터넷으로 보내는 패킷을 노드의 OUTPUT에 넣은 규칙으로 막으려 한다. hostNetwork가 아닌 파드라면 어떻게 될까?","a":"FORWARD를 지나므로 막지 못한다","no":["노드에서 나가는 것이므로 막힌다","INPUT을 지나므로 막지 못한다"],"why":"노드가 보기에 이 패킷은 다른 곳에서 와서 다른 곳으로 가는 패킷이다. OUTPUT은 노드 자신의 프로세스가 보낸 것만 지난다.","at":"IP는 자기 주소가 아니다"},{"q":"노드 한 대의 INPUT에 목적지 포트가 8080인 패킷을 막는 규칙을 넣었다. 이 노드의 INPUT에서 걸리는 것은 무엇일까?","a":"이 노드의 hostNetwork 파드 8080으로 오는 연결","no":["이 노드에 있는 일반 파드의 IP와 8080으로 오는 연결","이 노드의 hostNetwork 파드가 다른 노드의 8080으로 맺는 연결"],"why":"hostNetwork 파드는 노드의 IP를 써서 그 파드로 오는 패킷은 목적지가 노드 자신이다. 일반 파드로 가는 패킷은 FORWARD를, hostNetwork 파드가 내보내는 패킷은 OUTPUT을 지난다.","at":"노드의 IP를 그대로 쓰므로"}]} />
+<Quiz id="node" variants={[{"q":"파드가 인터넷으로 보내는 패킷을 노드의 OUTPUT에 넣은 규칙으로 막으려 합니다. hostNetwork가 아닌 파드라면 어떻게 될까요?","a":"FORWARD를 지나므로 막지 못한다","no":["노드에서 나가는 것이므로 막힌다","INPUT을 지나므로 막지 못한다"],"why":"노드가 보기에 이 패킷은 다른 곳에서 와서 다른 곳으로 가는 패킷입니다. OUTPUT은 노드 자신의 프로세스가 보낸 것만 지납니다.","at":"IP는 자기 주소가 아닙니다"},{"q":"노드 한 대의 INPUT에 목적지 포트가 8080인 패킷을 막는 규칙을 넣었습니다. 이 노드의 INPUT에서 걸리는 것은 무엇일까요?","a":"이 노드의 hostNetwork 파드 8080으로 오는 연결","no":["이 노드에 있는 일반 파드의 IP와 8080으로 오는 연결","이 노드의 hostNetwork 파드가 다른 노드의 8080으로 맺는 연결"],"why":"hostNetwork 파드는 노드의 IP를 써서 그 파드로 오는 패킷은 목적지가 노드 자신입니다. 일반 파드로 가는 패킷은 FORWARD를, hostNetwork 파드가 내보내는 패킷은 OUTPUT을 지납니다.","at":"노드의 IP를 그대로 쓰므로"}]} />
 
 ## 끊긴 자리는 마지막으로 지난 체인에서 찾는다
 
@@ -488,7 +488,7 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-규칙이 의심스러우면 먼저 카운터를 본다. `iptables-save -c`를 두 번 찍고 그 사이에 패킷을 보내서, 의심하는 규칙의 값이 늘었는지 확인한다. 노드에서는 다른 통신도 함께 세어지니 몇 번 되풀이해 본다. 늘지 않았다면 패킷이 그 규칙에 걸리지 않은 것이다. 훅을 지나지 않았거나, 앞의 규칙이 먼저 결론을 냈거나, 조건이 맞지 않았다. 셋 가운데 훅부터 확인한다.
+규칙이 의심스러우면 먼저 카운터를 봅니다. `iptables-save -c`를 두 번 찍고 그 사이에 패킷을 보내서, 의심하는 규칙의 값이 늘었는지 확인합니다. 노드에서는 다른 통신도 함께 세어지니 몇 번 되풀이해 봐요. 늘지 않았다면 패킷이 그 규칙에 걸리지 않은 것입니다. 훅을 지나지 않았거나, 앞의 규칙이 먼저 결론을 냈거나, 조건이 맞지 않았습니다. 셋 가운데 훅부터 확인해요.
 
 <Figure caption="맨 아래까지 내려온 패킷만 카운터를 올린다">
 <svg width="640" height="366" style="height:366px" role="img" aria-label="패킷이 훅을 지나고, 앞의 규칙에서 결론이 나지 않았고, 조건이 맞아야 카운터가 1 늘어난다. B로 가는 ping은 INPUT의 DROP 규칙을 지나지 않았고, 첫 요청 뒤의 패킷은 cali-to-wl-dispatch 앞에서 통과했고, ping의 응답은 echo-request 규칙과 조건이 맞지 않았다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -510,15 +510,15 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 </svg>
 </Figure>
 
-어디까지 왔는지는 추적으로 본다. 정상일 때와 세 가지로 고장 냈을 때의 마지막 줄만 뽑았다.
+어디까지 왔는지는 추적으로 봅니다. 정상일 때와 세 가지로 고장 냈을 때의 마지막 줄만 뽑았어요.
 
 <Lab title="고장 난 자리에 따라 마지막 줄이 다르다">
 <Shot src="/img/50/s10.webp" w={1720} h={789} phone={{ src: '/img/50/s10-phone.webp', w: 1170, h: 1122 }} name="s10" alt="정상일 때 마지막 줄은 POSTROUTING mangle. FORWARD 정책이 DROP이면 FORWARD filter policy DROP, ip_forward가 0이면 PREROUTING mangle에서 끝나고, B가 스스로 버리면 정상과 같은 POSTROUTING" />
 </Lab>
 
-`FORWARD`에서 버린 것은 `DROP`이라고 찍힌다. `ip_forward`를 껐을 때는 `PREROUTING`의 `ACCEPT`가 마지막이고 버렸다는 말이 없다. 라우팅 결정은 iptables의 규칙이 아니라서 추적에 나오지 않는다. 마지막 줄이 `POSTROUTING`이면 R은 요청을 내보냈다. 그다음은 받는 쪽에서 본다.
+`FORWARD`에서 버린 것은 `DROP`이라고 찍힙니다. `ip_forward`를 껐을 때는 `PREROUTING`의 `ACCEPT`가 마지막이고 버렸다는 말이 없습니다. 라우팅 결정은 iptables의 규칙이 아니라서 추적에 나오지 않습니다. 마지막 줄이 `POSTROUTING`이면 R은 요청을 내보냈습니다. 그다음은 받는 쪽에서 봐요.
 
-이 추적은 요청만 따라간다. 응답도 R의 `FORWARD`를 지나는데, 여기서 응답만 버리게 해 보니 요청의 마지막 줄은 정상일 때와 같았다. 받는 쪽에 문제가 없으면 응답도 추적한다.
+이 추적은 요청만 따라갑니다. 응답도 R의 `FORWARD`를 지나는데, 여기서 응답만 버리게 해 보니 요청의 마지막 줄은 정상일 때와 같았어요. 받는 쪽에 문제가 없으면 응답도 추적해요.
 
 | 마지막 줄 | 볼 것 |
 | --- | --- |
@@ -528,13 +528,13 @@ R이 직접 보낼 때는 경로를 먼저 찾고 나서 `OUTPUT`을 부르기 �
 | `INPUT`의 `ACCEPT` | 받는 프로그램 |
 | `POSTROUTING` | 다음 홉, 받는 쪽 `INPUT` |
 
-경로는 들어온 장치까지 넣어 `ip route get <목적지> from <출발지> iif <장치>`로 묻는다. 정상이면 나갈 장치가 나온다. `ip_forward`가 꺼져 있으면 `No route to host`, 경로가 없으면 `Network is unreachable`, [`rp_filter`](/45)에 걸리면 `Invalid cross-device link`가 나왔다. `rp_filter`는 출발지로 돌아가는 경로가 맞지 않는 패킷을 버리는 검사다.
+경로는 들어온 장치까지 넣어 `ip route get <목적지> from <출발지> iif <장치>`로 묻습니다. 정상이면 나갈 장치가 나와요. `ip_forward`가 꺼져 있으면 `No route to host`, 경로가 없으면 `Network is unreachable`, [`rp_filter`](/45)에 걸리면 `Invalid cross-device link`가 나왔습니다. `rp_filter`는 출발지로 돌아가는 경로가 맞지 않는 패킷을 버리는 검사입니다.
 
-추적하려면 `raw` 테이블에 `TRACE` 규칙을 잠시 넣어야 한다. 바쁜 노드에서는 출발지와 목적지까지 적어 좁히고, 본 뒤에는 지운다.
+추적하려면 `raw` 테이블에 `TRACE` 규칙을 잠시 넣어야 합니다. 바쁜 노드에서는 출발지와 목적지까지 적어 좁히고, 본 뒤에는 지워요.
 
 ## 실습에서 쓴 명령
 
-`iproute2`, `iptables`(1.8 이상, `iptables-legacy` 포함), `nftables`, `ping`이 있는 리눅스에서 root로 돌린다. 파일은 한 폴더에 둔다. 규칙은 새로 만든 네임스페이스에만 들어간다. 다만 `iptables-legacy`와 `bridge.sh`는 커널 모듈을 올린다. `br_netfilter`가 없던 컴퓨터에서는 다른 브리지의 패킷까지 iptables를 거치기 시작하니, 실습용 VM에서 돌린다.
+`iproute2`, `iptables`(1.8 이상, `iptables-legacy` 포함), `nftables`, `ping`이 있는 리눅스에서 root로 돌립니다. 파일은 한 폴더에 둬요. 규칙은 새로 만든 네임스페이스에만 들어갑니다. 다만 `iptables-legacy`와 `bridge.sh`는 커널 모듈을 올립니다. `br_netfilter`가 없던 컴퓨터에서는 다른 브리지의 패킷까지 iptables를 거치기 시작하니, 실습용 VM에서 돌려요.
 
 ```bash title="up.sh — bash up.sh 로 처음 상태를 만든다"
 # A - R - B 를 네임스페이스로 만든다. R이 라우터다. 이미 있으면 지우고 새로 만든다
@@ -610,7 +610,7 @@ trace() {
 hooks() { R nft list hooks ip | sed -n "/hook $1 /,/}/p" | sed -E 's/([ +-])0+([0-9])/\1\2/; s/^\t+//; /}/d'; }
 ```
 
-화면마다 `up.sh`로 새로 시작했다. `hits`를 쓰는 화면은 먼저 `counters`를, `trace`를 쓰는 화면은 먼저 `chains`를 돌린다. 응답을 추적하려면 `TRACE` 규칙의 `echo-request`를 `echo-reply`로 바꾼다.
+화면마다 `up.sh`로 새로 시작했습니다. `hits`를 쓰는 화면은 먼저 `counters`를, `trace`를 쓰는 화면은 먼저 `chains`를 돌립니다. 응답을 추적하려면 `TRACE` 규칙의 `echo-request`를 `echo-reply`로 바꿔요.
 
 ```bash title="bridge.sh — C, D와 브리지를 만든다"
 # C와 D를 브리지 br0에 꽂는다. 둘은 같은 네트워크다
@@ -664,36 +664,36 @@ grew() {
 PICK=' -A (FORWARD -j cali|cali-FORWARD -[io] |cali-to-wl-dispatch -o '"$(dev_of b)"'|cali-INPUT -i |cali-wl-to-host -j cali)'
 ```
 
-노드 화면에는 `docker`, `kind`, `kubectl`이 더 필요하다. 다 쓰면 `for n in a r b c d br; do ip netns del jd-$n; done`과 `kind delete cluster --name jd-n`으로 지운다.
+노드 화면에는 `docker`, `kind`, `kubectl`이 더 필요합니다. 다 쓰면 `for n in a r b c d br; do ip netns del jd-$n; done`과 `kind delete cluster --name jd-n`으로 지웁니다.
 
 ## 실습 환경과 한계
 
-- Ubuntu 24.04 VM · 커널 6.8.0-147 · arm64 · iptables 1.8.10(nf_tables) · nftables 1.0.9 · kind 개발판(v0.34.0-alpha) · Kubernetes v1.38.0 · Calico v3.33.1의 Canal 매니페스트. 노드 안의 iptables는 1.8.11이다.
-- IPv4와 ping만 봤다. 받는 쪽에서는 이 훅들보다 앞에서 패킷을 다루는 자리(XDP, tc)가 더 있고, 거기서 버려진 패킷은 `PREROUTING`에도 오지 않는다.
-- `nat` 줄은 `-m conntrack`을 쓰는 규칙이 있을 때 나타났다. 그런 규칙이 하나도 없는 R에서는 빈 `nat` 체인이 추적에 나오지 않았다. 그 훅에 체인이 없는 테이블도 추적에 줄을 남기지 않는다. `iptables-save`는 없는 기본 체인도 찍으므로, 걸린 체인은 `nft list hooks ip`로 본다.
-- `nft list hooks ip`에서 legacy 테이블의 이름은 이 VM에서 `raw`와 `filter`가 `ipt_do_table`, `mangle`이 `iptable_mangle_hook`이었다. `nat`은 nf_tables 쪽과 똑같이 `nf_nat_ipv4_`로 시작해서 구분되지 않았다. 커널 5.14와 5.15에서는 `filter`도 `iptable_filter_hook`인데, 이것은 재지 않고 소스로만 확인했다.
-- 우선순위가 같은 두 체인 가운데 이 VM에서는 나중에 걸린 쪽이 먼저 불렸다. v6.8의 `core.c`가 새 훅을 우선순위가 같은 훅 앞에 넣기 때문이다. nft(8)에는 이 경우의 차례가 적혀 있지 않으니 기대지는 않는다.
-- 실습 VM에는 `br_netfilter`와 legacy용 모듈이 이미 올라와 있었다. 모듈이 없는 상태는 재지 않았다.
-- 노드 화면은 다른 통신이 끼지 않은 때의 값이다. 다시 쟀을 때는 ping 20개에 `FORWARD`가 56\~69, `INPUT` 쪽이 0\~20 늘었다. `INPUT` 쪽에 낀 것은 같은 노드의 CoreDNS가 kubelet의 상태 확인에 돌려준 응답이었고, `FORWARD`가 66일 때 더 낀 26개는 calico-kube-controllers가 주고받은 패킷이었다.
-- 노드의 kube-proxy는 iptables 모드다. nftables 모드나 eBPF로 패킷을 다루는 네트워크에서는 `iptables-save`에 나오지 않는 규칙이 많다.
+- Ubuntu 24.04 VM · 커널 6.8.0-147 · arm64 · iptables 1.8.10(nf_tables) · nftables 1.0.9 · kind 개발판(v0.34.0-alpha) · Kubernetes v1.38.0 · Calico v3.33.1의 Canal 매니페스트. 노드 안의 iptables는 1.8.11입니다.
+- IPv4와 ping만 봤습니다. 받는 쪽에서는 이 훅들보다 앞에서 패킷을 다루는 자리(XDP, tc)가 더 있고, 거기서 버려진 패킷은 `PREROUTING`에도 오지 않습니다.
+- `nat` 줄은 `-m conntrack`을 쓰는 규칙이 있을 때 나타났습니다. 그런 규칙이 하나도 없는 R에서는 빈 `nat` 체인이 추적에 나오지 않았습니다. 그 훅에 체인이 없는 테이블도 추적에 줄을 남기지 않습니다. `iptables-save`는 없는 기본 체인도 찍으므로, 걸린 체인은 `nft list hooks ip`로 봅니다.
+- `nft list hooks ip`에서 legacy 테이블의 이름은 이 VM에서 `raw`와 `filter`가 `ipt_do_table`, `mangle`이 `iptable_mangle_hook`이었습니다. `nat`은 nf_tables 쪽과 똑같이 `nf_nat_ipv4_`로 시작해서 구분되지 않았습니다. 커널 5.14와 5.15에서는 `filter`도 `iptable_filter_hook`인데, 이것은 재지 않고 소스로만 확인했습니다.
+- 우선순위가 같은 두 체인 가운데 이 VM에서는 나중에 걸린 쪽이 먼저 불렸습니다. v6.8의 `core.c`가 새 훅을 우선순위가 같은 훅 앞에 넣기 때문입니다. nft(8)에는 이 경우의 차례가 적혀 있지 않으니 기대지 않는 편이 좋습니다.
+- 실습 VM에는 `br_netfilter`와 legacy용 모듈이 이미 올라와 있었습니다. 모듈이 없는 상태는 재지 않았습니다.
+- 노드 화면은 다른 통신이 끼지 않은 때의 값입니다. 다시 쟀을 때는 ping 20개에 `FORWARD`가 56\~69, `INPUT` 쪽이 0\~20 늘었습니다. `INPUT` 쪽에 낀 것은 같은 노드의 CoreDNS가 kubelet의 상태 확인에 돌려준 응답이었고, `FORWARD`가 66일 때 더 낀 26개는 calico-kube-controllers가 주고받은 패킷이었습니다.
+- 노드의 kube-proxy는 iptables 모드입니다. nftables 모드나 eBPF로 패킷을 다루는 네트워크에서는 `iptables-save`에 나오지 않는 규칙이 많습니다.
 
 ## 정리
 
-규칙은 패킷이 지나는 훅에서만 불린다. **이 서버에게 온 패킷은 `INPUT`을 지나고, 컨테이너나 파드로 넘겨 주는 패킷은 `FORWARD`를 지난다.** 어느 쪽인지는 `PREROUTING`을 지난 뒤의 목적지로 정해진다.
+규칙은 패킷이 지나는 훅에서만 불립니다. **이 서버에게 온 패킷은 `INPUT`을 지나고, 컨테이너나 파드로 넘겨 주는 패킷은 `FORWARD`를 지납니다.** 어느 쪽인지는 `PREROUTING`을 지난 뒤의 목적지로 정해집니다.
 
-규칙이 안 들으면 이 순서로 본다.
+규칙이 안 들으면 이 순서로 봅니다.
 
-1. 막으려는 패킷이 어느 훅을 지나는지 따지고, 규칙이 그 훅에 있는지 본다.
-2. 패킷을 보내면서 규칙의 카운터가 느는지 본다.
-3. 늘지 않으면 추적을 켜고 마지막 줄에서 패킷이 간 길을 확인한다.
-4. 규칙이 보이지 않는데 막히면 다른 쪽 `iptables`에도 물어본다.
+1. 막으려는 패킷이 어느 훅을 지나는지 따지고, 규칙이 그 훅에 있는지 봅니다.
+2. 패킷을 보내면서 규칙의 카운터가 느는지 봅니다.
+3. 늘지 않으면 추적을 켜고 마지막 줄에서 패킷이 간 길을 확인합니다.
+4. 규칙이 보이지 않는데 막히면 다른 쪽 `iptables`에도 물어봅니다.
 
 ## 참고 자료
 
 - [iptables(8)](https://man7.org/linux/man-pages/man8/iptables.8.html) (테이블, 체인, 정책, `RETURN`)
 - [iptables-extensions(8)](https://man7.org/linux/man-pages/man8/iptables-extensions.8.html) (`TRACE`, `conntrack`)
 - [nft(8)](https://www.netfilter.org/projects/nftables/manpage.html) (`accept`와 `drop`의 범위, 우선순위 이름, `list hooks`)
-- [nfnetlink_hook.c, Linux v5.14](https://github.com/torvalds/linux/blob/v5.14/net/netfilter/nfnetlink_hook.c) (훅 목록을 보여 주는 커널 쪽 코드. v5.13에는 없다)
+- [nfnetlink_hook.c, Linux v5.14](https://github.com/torvalds/linux/blob/v5.14/net/netfilter/nfnetlink_hook.c) (훅 목록을 보여 주는 커널 쪽 코드. v5.13에는 없습니다)
 - [netfilter_ipv4.h, Linux v6.8](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/netfilter_ipv4.h) (훅 우선순위 값)
 - [ip_input.c](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_input.c), [ip_forward.c](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_forward.c), [ip_output.c](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/ip_output.c), Linux v6.8 (훅과 라우팅의 차례, TTL)
 - [core.c](https://github.com/torvalds/linux/blob/v6.8/net/netfilter/core.c), [nf_nat_proto.c](https://github.com/torvalds/linux/blob/v6.8/net/netfilter/nf_nat_proto.c), Linux v6.8 (우선순위가 같은 훅의 자리, `OUTPUT`에서 바꾼 뒤 경로 다시 찾기)
