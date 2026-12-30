@@ -243,11 +243,11 @@ P(correct)    1% → loss 4.605
 
 At 90% the loss is 0.105; at 1% it's 4.605. The lower the probability on the right answer, the more steeply the loss climbs.
 
-The model traces the error backward (backpropagation) and nudges the weights. Think of the knobs on a DJ mixer: the settings decide the sound, and every miss means turning the knobs a little. The knobs are the parameters, and each knob's value is a weight. The 7B or 70B in a model's name means 7 billion or 70 billion knobs.
+Next, the model traces the error backward (backpropagation) and nudges the weights. Weights are the numbers the model multiplies by when it computes each token's score. Those numbers decide the scores, so every miss shifts them a little in the direction that raises the right token's score. The numbers set by training are collectively called parameters. The 7B or 70B in a model's name means 7 billion or 70 billion parameters.
 
 <Lab title="Eight updates took the right answer from 0.36 to 0.83">
 
-Instead of real weights, let's turn the five logits directly like knobs. With softmax plus cross-entropy, the gradient is simply (predicted probabilities − one-hot answer).
+Instead of real weights, let's adjust the five logits directly. With softmax plus cross-entropy, the gradient is simply (predicted probabilities − one-hot answer). One-hot means a list with 1 in the answer's slot and 0 everywhere else.
 
 ```go title="llm/train/main.go · full program"
 package main
@@ -303,7 +303,7 @@ The probability of "clear" rose from 0.361 to 0.831. With a learning rate of 0.5
 
 </Lab>
 
-Running this over hundreds of billions of tokens and more, with enormous amounts of GPU time and power, is pre-training, and the result is a base model. The weights only change during training like this; inference never touches a single knob.
+Running this over hundreds of billions of tokens and more, with enormous amounts of GPU time and power, is pre-training, and the result is a base model. The weights only change during training like this; during inference, not one of them moves.
 
 ### Post-training
 
@@ -317,7 +317,7 @@ A base model can continue text naturally, but it doesn't behave appropriately fo
 
 Fine-tuning itself comes in two kinds. You can retrain all the weights, or leave them untouched and train only a small set of added parameters (adapter methods such as LoRA). The second is far cheaper and widely used. Keep in mind that even a few hundred thousand fine-tuning examples are tiny next to pre-training. It's a tool for adjusting behavior and format more than for loading in large amounts of knowledge.
 
-Few organizations can pre-train from scratch, so why are there so many models? Because post-training is a matter of recipe. Which data you mix, in what order and proportion, becomes the model's personality, which is also why each model's strengths on benchmarks are so uneven.
+Few organizations can pre-train from scratch, so why are there so many models? Because different post-training produces a different model. Which data you mix, in what order and proportion, becomes the model's personality, which is also why each model's strengths on benchmarks are so uneven.
 
 <Quiz id="train" variants={[
   {
