@@ -240,7 +240,7 @@ runc is called twice. `runc create` prepares a waiting process (`runc init`) wit
 </svg>
 </Figure>
 
-When runc exits, the shim adopts the orphaned container process, because it registered itself as a child subreaper (a process that adopts orphans among its descendants) at startup. It then holds the container's I/O and passes its exit code to containerd. Because the container is not a child of containerd, it survives a containerd restart. containerd's docs even recommend `KillMode=process` so systemd kills only containerd.[^restart]
+When runc exits, the shim adopts the orphaned container process, because it registered itself as a child subreaper (a process that adopts orphans among its descendants) at startup. It then holds the container's I/O and passes its exit code to containerd. Because the container is not a child of containerd, it survives a containerd restart. containerd's docs even recommend `KillMode=process` so systemd kills only containerd.[^restart] Where containerd runs as a systemd service, `systemctl show containerd -p KillMode` prints the current value.
 
 <Quiz id="runc" variants={[
   {
