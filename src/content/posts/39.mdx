@@ -8,26 +8,26 @@ tags: ["OCI image", "digest", "image index", "containerd", "multi-stage build"]
 ---
 
 <Lead>
-[지난 편](/38)에서 컨테이너를 만드는 쪽을 봤으니, 이번에는 그 재료인 이미지를 열어 봤다. 실습 노드에서 `crictl images --digests`를 치면 nginx:1.27-alpine 한 줄에 DIGEST `65645c7bb6a06`과 IMAGE ID `6769dc3a703c7`이 따로 찍힌다. 둘 다 sha256 해시인데 값이 다르다. 이미지는 파일 한 덩어리가 아니라 index, manifest, config, 레이어가 서로의 digest를 적어 이어진 묶음이고, DIGEST는 태그가 가리키는 맨 위 파일의 해시, IMAGE ID는 config의 해시였다.
+[지난 편](/38)에서 컨테이너를 만드는 쪽을 봤으니, 이번에는 그 재료인 이미지를 열어 봤습니다. 실습 노드에서 `crictl images --digests`를 치면 nginx:1.27-alpine 한 줄에 DIGEST `65645c7bb6a06`과 IMAGE ID `6769dc3a703c7`이 따로 찍힙니다. 둘 다 sha256 해시인데 값이 달라요. 이미지는 파일 한 덩어리가 아니라 index, manifest, config, 레이어가 서로의 digest를 적어 이어진 묶음이고, DIGEST는 태그가 가리키는 맨 위 파일의 해시, IMAGE ID는 config의 해시였습니다.
 </Lead>
 
 <Note title="누구를 위한 글인가">
-`image: nginx:1.27-alpine`을 써 본 적은 있지만 그 이름 뒤에 무엇이 오는지는 본 적이 없는 사람을 기준으로 썼다. 레이어가 어떻게 겹쳐 컨테이너의 `/`가 되는지는 [overlayfs 편](/37)에, containerd가 그 일을 맡는 자리는 [CRI · containerd · runc 편](/38)에 있다. 여기서는 레이어가 노드에 오기 전, 레지스트리에 있는 모양부터 본다.
+`image: nginx:1.27-alpine`을 써 본 적은 있지만 그 이름 뒤에 무엇이 오는지는 본 적이 없는 사람을 기준으로 썼습니다. 레이어가 어떻게 겹쳐 컨테이너의 `/`가 되는지는 [overlayfs 편](/37)에, containerd가 그 일을 맡는 자리는 [CRI · containerd · runc 편](/38)에 있습니다. 여기서는 레이어가 노드에 오기 전, 레지스트리에 있는 모양부터 봐요.
 </Note>
 
 <Quiz id="pre" pre variants={[
   {
-    q: '노드에 nginx:1.27-alpine(레이어 8장, 압축 약 21MB)이 이미 있다. 같은 레이어 8장 위에 한 장을 더 얹은 nginx:1.27.5-alpine-otel(압축 약 34MB)을 이 노드에서 처음 받으면, 네트워크로 받는 양은 어느 쪽에 가까울까?',
+    q: '노드에 nginx:1.27-alpine(레이어 8장, 압축 약 21MB)이 이미 있습니다. 같은 레이어 8장 위에 한 장을 더 얹은 nginx:1.27.5-alpine-otel(압축 약 34MB)을 이 노드에서 처음 받으면, 네트워크로 받는 양은 어느 쪽에 가까울까요?',
     a: '약 13 MB — 위의 한 장과 JSON 세 장',
     no: ['약 34 MB — 레이어 9장을 모두 받는다', '약 21 MB — 아래 8장을 처음부터 새로 받는다', '0 B — 같은 nginx 저장소라 다 있다'],
-    why: '노드는 레이어를 digest로 알아본다. 아래 8장은 digest가 같아 content store에 있는 것을 그대로 썼고, 새로 받은 것은 위의 레이어 한 장(13,299,789바이트)과 index · manifest · config뿐이었다.',
-    at: '새로 받은 것은 레이어 하나와 JSON 파일 세 장이었다',
+    why: '노드는 레이어를 digest로 알아봅니다. 아래 8장은 digest가 같아 content store에 있는 것을 그대로 썼고, 새로 받은 것은 위의 레이어 한 장(13,299,789바이트)과 index · manifest · config뿐이었습니다.',
+    at: '새로 받은 것은 레이어 하나와 JSON 파일 세 장이었어요',
   },
 ]} />
 
 ## 이미지는 파일 세 종류로 되어 있다
 
-레지스트리에 올라간 이미지는 파일 하나가 아니다. OCI(Open Container Initiative) 이미지 규격은 이미지를 세 종류의 파일로 나눈다. nginx:1.27-alpine을 따라가 보면 태그 하나 뒤에 파일 열한 장이 있다.
+레지스트리에 올라간 이미지는 파일 하나가 아닙니다. OCI(Open Container Initiative) 이미지 규격은 이미지를 세 종류의 파일로 나눕니다. nginx:1.27-alpine을 따라가 보면 태그 하나 뒤에 파일 열한 장이 있어요.
 
 <Figure cover caption="태그는 index 한 장을 가리키고, 그 아래는 위 파일이 아래 파일의 digest를 적어 이어진다">
 <svg width="640" height="560" style="height:560px" role="img" aria-label="nginx:1.27-alpine 태그는 image index를 가리키고, index는 플랫폼별 manifest를, linux/amd64 manifest(2495바이트)는 config(10785바이트)와 레이어 8장을 digest로 가리킨다. 레이어 0이 base이고 가장 큰 레이어는 15.5MB다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -51,13 +51,13 @@ tags: ["OCI image", "digest", "image index", "containerd", "multi-stage build"]
 </svg>
 </Figure>
 
-- **manifest**는 이 이미지가 어떤 config와 어떤 레이어로 이뤄졌는지 적은 JSON 목록이다.
-- **config**는 실행할 명령(Entrypoint, Cmd), 환경 변수, 그리고 레이어를 푼 내용의 해시(diff_ids)를 적은 JSON이다.
-- **layer**는 파일시스템에서 바뀐 부분을 묶은 tar이고, 보통 gzip으로 압축돼 있다. manifest의 layers 배열에서 0번이 base이고, 그 위로 차례로 쌓는다.
+- **manifest**는 이 이미지가 어떤 config와 어떤 레이어로 이뤄졌는지 적은 JSON 목록입니다.
+- **config**는 실행할 명령(Entrypoint, Cmd), 환경 변수, 그리고 레이어를 푼 내용의 해시(diff_ids)를 적은 JSON입니다.
+- **layer**는 파일시스템에서 바뀐 부분을 묶은 tar이고, 보통 gzip으로 압축돼 있습니다. manifest의 layers 배열에서 0번이 base이고, 그 위로 차례로 쌓아요.
 
-여기에 여러 CPU 아키텍처를 지원하는 이미지는 image index가 하나 더 붙는다. 플랫폼마다 manifest가 따로 있고, index는 그 manifest들의 목록이다.
+여기에 여러 CPU 아키텍처를 지원하는 이미지는 image index가 하나 더 붙습니다. 플랫폼마다 manifest가 따로 있고, index는 그 manifest들의 목록이에요.
 
-파일끼리는 이름 대신 서술자(descriptor)로 서로를 가리킨다. 서술자는 mediaType, digest, size 세 칸짜리 JSON이고, manifest의 config 칸이 그 모양이다.
+파일끼리는 이름 대신 서술자(descriptor)로 서로를 가리킵니다. 서술자는 mediaType, digest, size 세 칸짜리 JSON이고, manifest의 config 칸이 그 모양입니다.
 
 ```json title="linux/amd64 manifest의 config 칸"
 "config": {
@@ -67,7 +67,7 @@ tags: ["OCI image", "digest", "image index", "containerd", "multi-stage build"]
 }
 ```
 
-size는 받기 전에 얼마를 받을지 알려 주고, 받은 길이가 다르면 그 내용을 믿지 않게 한다. [지난 편](/38)에서 본 containerd의 content store는 이 파일들을 digest를 이름 삼아 받은 그대로 보관한다.
+size는 받기 전에 얼마를 받을지 알려 주고, 받은 길이가 다르면 그 내용을 믿지 않게 합니다. [지난 편](/38)에서 본 containerd의 content store는 이 파일들을 digest를 이름 삼아 받은 그대로 보관해요.
 
 ## digest는 내용의 sha256이다
 
@@ -90,32 +90,32 @@ size는 받기 전에 얼마를 받을지 알려 주고, 받은 길이가 다르
 </svg>
 </Figure>
 
-digest는 `sha256:`으로 시작하는 64자리 해시다. 사람이 파일 이름을 붙이지 않고, 내용을 sha256으로 해시한 값을 그대로 이름으로 쓴다. 그래서 내용이 같으면 어느 레지스트리, 어느 노드에서든 이름이 같고, 받은 쪽은 해시를 다시 계산해 이름과 같은지로 내용이 온전한지 확인한다.
+digest는 `sha256:`으로 시작하는 64자리 해시입니다. 사람이 파일 이름을 붙이지 않고, 내용을 sha256으로 해시한 값을 그대로 이름으로 씁니다. 그래서 내용이 같으면 어느 레지스트리, 어느 노드에서든 이름이 같고, 받은 쪽은 해시를 다시 계산해 이름과 같은지로 내용이 온전한지 확인해요.
 
-이 이름 짓기가 위로 이어진다. manifest는 레이어의 digest를 적고, index는 manifest의 digest를 적는다. 그래서 레이어 한 바이트를 고치면 위 그림처럼 manifest와 index digest까지 바뀐다.
+이 이름 짓기가 위로 이어집니다. manifest는 레이어의 digest를 적고, index는 manifest의 digest를 적어요. 그래서 레이어 한 바이트를 고치면 위 그림처럼 manifest와 index digest까지 바뀝니다.
 
-index digest 하나만 고정하면 그 아래 manifest, config, 레이어가 모두 고정되는 까닭이 여기에 있다. config도 레이어를 푼 해시(diff_ids)를 적고 있어서 레이어가 바뀌면 함께 바뀐다. 반대로 레이어 0은 위 층을 적지 않으니 레이어 7을 고쳐도 그대로다.
+index digest 하나만 고정하면 그 아래 manifest, config, 레이어가 모두 고정되는 까닭이 여기에 있습니다. config도 레이어를 푼 해시(diff_ids)를 적고 있어서 레이어가 바뀌면 함께 바뀝니다. 반대로 레이어 0은 위 층을 적지 않으니 레이어 7을 고쳐도 그대로예요.
 
 <Quiz id="struct" variants={[
   {
-    q: 'nginx:1.27-alpine으로 컨테이너를 띄울 때 실행할 명령(Entrypoint · Cmd)은 그림 1의 어느 파일에 적혀 있을까?',
+    q: 'nginx:1.27-alpine으로 컨테이너를 띄울 때 실행할 명령(Entrypoint · Cmd)은 그림 1의 어느 파일에 적혀 있을까요?',
     a: 'config — 10,785바이트 JSON',
     no: ['manifest — 2,495바이트 JSON', 'image index — 플랫폼 목록 JSON', '레이어 7 — 15.5MB 크기의 tar'],
-    why: '실행 설정은 config에 있다. manifest는 config와 레이어가 무엇인지 digest로 가리키는 목록일 뿐이라 명령을 담지 않는다.',
+    why: '실행 설정은 config에 있습니다. manifest는 config와 레이어가 무엇인지 digest로 가리키는 목록일 뿐이라 명령을 담지 않습니다.',
     at: '실행할 명령(Entrypoint, Cmd), 환경 변수',
   },
   {
-    q: '그림 2처럼 레이어 7에 든 파일 내용 한 바이트를 고쳐 같은 태그로 다시 올렸다. 다음 가운데 digest가 그대로인 파일은?',
+    q: '그림 2처럼 레이어 7에 든 파일 내용 한 바이트를 고쳐 같은 태그로 다시 올렸습니다. 다음 가운데 digest가 그대로인 파일은?',
     a: '레이어 0 — 위 층의 digest를 적지 않는다',
     no: ['manifest — 레이어 목록의 순서만 담아 둔다', 'index — 플랫폼 이름과 크기만 담아 두었다', 'config — 실행 설정만 담아 두었다'],
-    why: '위 파일이 아래 파일의 digest를 적으니 레이어 7이 바뀌면 manifest와 index가 바뀌고, diff_ids를 적은 config도 바뀐다. 레이어 0은 누구의 digest도 적지 않아 그대로다.',
-    at: '레이어 0은 위 층을 적지 않으니 레이어 7을 고쳐도 그대로다',
+    why: '위 파일이 아래 파일의 digest를 적으니 레이어 7이 바뀌면 manifest와 index가 바뀌고, diff_ids를 적은 config도 바뀝니다. 레이어 0은 누구의 digest도 적지 않아 그대로입니다.',
+    at: '레이어 0은 위 층을 적지 않으니 레이어 7을 고쳐도 그대로예요',
   },
 ]} />
 
 ## 태그는 digest에 붙인 이름표다
 
-태그(`1.27-alpine`)는 레지스트리가 저장소 안에서 digest 하나에 붙여 두는 이름이다. 같은 digest에 태그 여럿이 붙을 수 있고, 새 이미지를 push하면 태그만 새 digest로 옮겨 간다. Docker Hub에 HEAD 요청을 보내 nginx 태그 셋을 확인했다.
+태그(`1.27-alpine`)는 레지스트리가 저장소 안에서 digest 하나에 붙여 두는 이름입니다. 같은 digest에 태그 여럿이 붙을 수 있고, 새 이미지를 push하면 태그만 새 digest로 옮겨 갑니다. Docker Hub에 HEAD 요청을 보내 nginx 태그 셋을 확인했어요.
 
 <Figure caption="1.27-alpine과 1.27.5-alpine은 같은 digest이고, alpine 태그는 지금 다른 digest를 가리킨다">
 <svg width="640" height="310" style="height:310px" role="img" aria-label="태그 1.27-alpine과 1.27.5-alpine은 같은 digest 65645c7bb6a0(2025-04-16 빌드)을 가리키고, alpine 태그는 지금 25a0ee122bb0을 가리킨다. 새 이미지를 push하면 alpine은 다음 digest로 옮겨 간다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -133,9 +133,9 @@ index digest 하나만 고정하면 그 아래 manifest, config, 레이어가 �
 </svg>
 </Figure>
 
-alpine 태그는 nginx가 새 버전을 낼 때마다 옮겨 가니, 오늘 받은 alpine과 석 달 뒤에 받은 alpine은 다른 이미지일 수 있다. 쿠버네티스 문서도 태그는 다른 이미지로 옮겨질 수 있고 digest는 고정이라고 적는다[^img]. 이미지를 `nginx@sha256:65645c…`처럼 digest로 적으면 그 걱정이 없다. 태그와 digest를 함께 적으면 받을 때는 digest만 쓴다. 실습 노드에서 없는 태그를 digest 앞에 붙여 받아 봐도 그대로 받아졌다.
+alpine 태그는 nginx가 새 버전을 낼 때마다 옮겨 가니, 오늘 받은 alpine과 석 달 뒤에 받은 alpine은 다른 이미지일 수 있습니다. 쿠버네티스 문서도 태그는 다른 이미지로 옮겨질 수 있고 digest는 고정이라고 적습니다[^img]. 이미지를 `nginx@sha256:65645c…`처럼 digest로 적으면 그 걱정이 없습니다. 태그와 digest를 함께 적으면 받을 때는 digest만 써요. 실습 노드에서 없는 태그를 digest 앞에 붙여 받아 봐도 그대로 받아졌습니다. 떠 있는 파드가 어느 이미지를 쓰는지는 `kubectl get pod <이름> -o jsonpath='{.status.containerStatuses[*].imageID}'`로 봐요. `저장소@sha256:…` 꼴로 digest가 나옵니다.
 
-태그가 가리키는 맨 위 파일은 index였다. index 안에서 노드는 무엇을 고를까?
+태그가 가리키는 맨 위 파일은 index였어요. index 안에서 노드는 무엇을 고를까요?
 
 <Figure caption="index의 16항목 가운데 linux/amd64 노드가 따라가는 것은 amd64 manifest 하나다">
 <svg width="640" height="400" style="height:400px" role="img" aria-label="nginx:1.27-alpine의 image index에는 플랫폼 8개(arm64/v8, arm/v6, arm/v7, 386, ppc64le, riscv64, s390x, amd64)와 빌드 증명 unknown/unknown 8개가 있다. linux/amd64 노드는 amd64 항목만 골라 manifest 62223d644fa2를 받는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -157,34 +157,34 @@ alpine 태그는 nginx가 새 버전을 낼 때마다 옮겨 가니, 오늘 받�
 </svg>
 </Figure>
 
-16항목 가운데 8개는 플랫폼별 manifest이고, 나머지 8개는 os와 architecture가 unknown인 증명(attestation) manifest로 이미지를 어떻게 빌드했는지를 담는다. containerd는 노드의 플랫폼에 맞는 항목 하나만 따라가니, arm64 노드와 amd64 노드는 같은 태그로 서로 다른 manifest를 받는다. 노드에 이미지가 있을 때 pull을 할지 말지(imagePullPolicy)는 [ErrImagePull 편](/31)에서 다뤘다.
+16항목 가운데 8개는 플랫폼별 manifest이고, 나머지 8개는 os와 architecture가 unknown인 증명(attestation) manifest로 이미지를 어떻게 빌드했는지를 담습니다. containerd는 노드의 플랫폼에 맞는 항목 하나만 따라가니, arm64 노드와 amd64 노드는 같은 태그로 서로 다른 manifest를 받습니다. 노드에 이미지가 있을 때 pull을 할지 말지(imagePullPolicy)는 [ErrImagePull 편](/31)에서 다뤘어요.
 
 <Lab title="태그를 digest로 바꾸고, 받은 파일의 해시를 다시 계산했다">
 <Shot src="/img/39/registry.webp" w={1720} h={1354} phone={{ src: '/img/39/registry-phone.webp', w: 1170, h: 2622 }} name="lab-node:/tmp/jd-k14" alt="HEAD 요청 결과 nginx 1.27-alpine과 1.27.5-alpine의 docker-content-digest는 둘 다 sha256:65645c7bb6a0661892a8로 시작하고, alpine은 sha256:25a0ee122bb000ec1286으로 시작한다. content-type은 셋 다 application/vnd.oci.image.index.v1이다. 1.27-alpine index를 받아 sha256sum한 값의 앞 12자리는 65645c7bb6a0이다. plat.py는 linux/amd64 62223d644fa2 2495, arm/v6, arm/v7, arm64/v8, 386, ppc64le, riscv64, s390x와 unknown/unknown × 8 (attestation)을 찍었다. config blob sha256:6769dc3a…를 받아 sha256sum한 앞 12자리도 6769dc3a703c다. no-such-tag를 digest 앞에 붙인 crictl pull은 Image is up to date for sha256:6769dc3a7을 찍었다" />
 
-`docker-content-digest`가 레지스트리가 알려 준 digest다. index를 받아 `sha256sum`한 값이 태그가 가리킨 digest와 같았고, config blob도 해시가 이름과 같았다. 마지막 줄은 없는 태그(`no-such-tag`)를 붙였는데도 digest로 받아져 `Image is up to date`가 나왔다.
+`docker-content-digest`가 레지스트리가 알려 준 digest입니다. index를 받아 `sha256sum`한 값이 태그가 가리킨 digest와 같았고, config blob도 해시가 이름과 같았습니다. 마지막 줄에서는 없는 태그(`no-such-tag`)를 붙였는데도 digest로 받아져 `Image is up to date`가 나왔어요.
 </Lab>
 
 <Quiz id="tag" variants={[
   {
-    q: 'Deployment에 image를 nginx:1.27-alpine@sha256:65645c…처럼 태그와 digest를 함께 적었다. 그 뒤 레지스트리에서 1.27-alpine 태그가 다른 이미지로 옮겨 가면, 새로 뜨는 파드가 받는 이미지는?',
+    q: 'Deployment에 image를 nginx:1.27-alpine@sha256:65645c…처럼 태그와 digest를 함께 적었습니다. 그 뒤 레지스트리에서 1.27-alpine 태그가 다른 이미지로 옮겨 가면, 새로 뜨는 파드가 받는 이미지는?',
     a: '예전 이미지 — 받을 때 digest만 쓴다',
     no: ['새 이미지 — 받을 때 태그를 먼저 쓴다', '받기 실패 — 태그와 digest가 어긋난다', '노드마다 다르다 — 캐시에 있는 쪽을 쓴다'],
-    why: '태그와 digest를 함께 적으면 pull에는 digest만 쓰인다. 실습에서도 없는 태그를 붙였지만 digest로 받아졌다.',
-    at: '태그와 digest를 함께 적으면 받을 때는 digest만 쓴다',
+    why: '태그와 digest를 함께 적으면 pull에는 digest만 쓰입니다. 실습에서도 없는 태그를 붙였지만 digest로 받아졌습니다.',
+    at: '태그와 digest를 함께 적으면 받을 때는 digest만 써요',
   },
   {
-    q: '그림 4의 index를 linux/arm64 노드가 같은 태그로 받으면 어떤 manifest를 따라갈까?',
+    q: '그림 4의 index를 linux/arm64 노드가 같은 태그로 받으면 어떤 manifest를 따라갈까요?',
     a: 'arm64/v8 항목 — 노드 플랫폼에 맞춘다',
     no: ['amd64 항목 — 가장 흔한 플랫폼을 쓴다', '16항목 전부 — 받은 뒤 노드가 고른다', 'unknown 항목 — 플랫폼이 없어 어디서나 돈다'],
-    why: 'containerd는 index에서 노드의 os/architecture와 맞는 항목 하나만 따라간다. unknown/unknown은 실행할 이미지가 아니라 빌드 증명이다.',
-    at: '같은 태그로 서로 다른 manifest를 받는다',
+    why: 'containerd는 index에서 노드의 os/architecture와 맞는 항목 하나만 따라갑니다. unknown/unknown은 실행할 이미지가 아니라 빌드 증명입니다.',
+    at: '같은 태그로 서로 다른 manifest를 받습니다',
   },
 ]} />
 
 ## 레이어 하나에 해시가 셋 붙는다
 
-노드에 받아 둔 nginx:1.27-alpine을 containerd에서 직접 열어 봤다. 리드의 DIGEST(`65645c…`)는 태그가 가리킨 index의 digest였고, IMAGE ID(`6769dc…`)는 config의 digest였다. 레이어 쪽에는 해시가 셋 붙는다.
+노드에 받아 둔 nginx:1.27-alpine을 containerd에서 직접 열어 봤습니다. 리드의 DIGEST(`65645c…`)는 태그가 가리킨 index의 digest였고, IMAGE ID(`6769dc…`)는 config의 digest였습니다. 레이어 쪽에는 해시가 셋 붙어요.
 
 <Figure caption="받은 gzip의 digest, 푼 tar의 diff_id, 아래 층까지 이어 계산한 chainID가 각각 다른 곳에 적힌다">
 <svg width="640" height="486" style="height:486px" role="img" aria-label="nginx:1.27-alpine 레이어 1. 받은 gzip blob은 1791436바이트, digest 61ca4f733c80이고 manifest.layers에 적힌다. gunzip한 tar는 4511232바이트, diff_id d71eae0084c1이고 config.diff_ids에 적힌다. 아래 층 chainID 08000c18d16d와 공백과 diff_id를 이어 sha256하면 chainID 7e255aea49cf가 되고, containerd는 이것을 snapshot 이름으로 쓴다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -200,11 +200,11 @@ alpine 태그는 nginx가 새 버전을 낼 때마다 옮겨 가니, 오늘 받�
 </svg>
 </Figure>
 
-- **digest**는 manifest의 layers에 적힌, 레지스트리에서 받는 gzip 파일의 해시다. 받을 때 내용을 확인하는 데 쓴다.
-- **diff_id**는 config의 `rootfs.diff_ids`에 적힌, 압축을 푼 tar의 해시다. 같은 tar를 다른 방법으로 압축하면 digest는 달라져도 diff_id는 같다.
-- **chainID**는 아래 층 chainID와 이 층 diff_id를 공백으로 이어 sha256한 값이고, 맨 아래 층은 diff_id와 같다. 이 층까지 쌓은 파일시스템 전체의 이름이다.
+- **digest**는 manifest의 layers에 적힌, 레지스트리에서 받는 gzip 파일의 해시입니다. 받을 때 내용을 확인하는 데 써요.
+- **diff_id**는 config의 `rootfs.diff_ids`에 적힌, 압축을 푼 tar의 해시입니다. 같은 tar를 다른 방법으로 압축하면 digest는 달라져도 diff_id는 같습니다.
+- **chainID**는 아래 층 chainID와 이 층 diff_id를 공백으로 이어 sha256한 값이고, 맨 아래 층은 diff_id와 같습니다. 이 층까지 쌓은 파일시스템 전체의 이름입니다.
 
-왜 chainID까지 필요할까? 같은 tar라도 아래에 무엇이 깔렸느냐에 따라 쌓인 결과가 달라서다. containerd는 레이어를 풀어 둔 snapshot에 chainID를 이름으로 붙이고, [overlayfs 편](/37)에서 본 lowerdir 한 칸이 이 snapshot 하나다. 그래서 아래 층이 같은 이미지끼리는 snapshot을 함께 쓴다.
+왜 chainID까지 필요할까요? 같은 tar라도 아래에 무엇이 깔렸느냐에 따라 쌓인 결과가 달라서입니다. containerd는 레이어를 풀어 둔 snapshot에 chainID를 이름으로 붙이고, [overlayfs 편](/37)에서 본 lowerdir 한 칸이 이 snapshot 하나입니다. 그래서 아래 층이 같은 이미지끼리는 snapshot을 함께 써요.
 
 <Figure caption="아래 8층의 chainID가 같아, otel 이미지는 위의 한 장만 받아 풀었다">
 <svg width="640" height="492" style="height:492px" role="img" aria-label="nginx:1.27-alpine은 레이어 0부터 7까지 chainID 08000c, 7e255a, 737f98, 4033c2, eb85f3, 8f43be, 018d9d, 61b1a4인 snapshot 8장을 쓴다. 새로 받은 nginx:1.27.5-alpine-otel도 같은 snapshot 8장을 그대로 쓰고, 위에 얹는 레이어 8(chainID d02279, 13.3MB) 하나만 받는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -231,12 +231,12 @@ alpine 태그는 nginx가 새 버전을 낼 때마다 옮겨 가니, 오늘 받�
 <Lab title="해시 셋을 직접 계산하고, 비슷한 이미지를 처음 받아 봤다">
 <Shot src="/img/39/hashes.webp" w={1720} h={1467} phone={{ src: '/img/39/hashes-phone.webp', w: 1170, h: 2352 }} name="lab-node:/tmp/jd-k14" alt="crictl images에서 nginx 1.27-alpine의 DIGEST는 65645c7bb6a06, IMAGE_ID는 6769dc3a703c7이다. hashes.py는 manifest 62223d64, config 6769dc3a를 찾고, 레이어 0부터 7까지 blob과 diff_id 옆에 모두 체크 표시가 붙고 chainID 08000c18, 7e255aea, 737f9853, 4033c2b5, eb85f39a, 8f43be8a, 018d9d54, 61b1a486의 snapshot이 모두 yes다. nginx:1.27.5-alpine-otel pull은 index ed26fd278bb0, manifest 28201c157e6d, layer ba223a5251f2, config 91271e296630만 done이고 layer 8 x exists, elapsed 3.7 s total 11.0 M, done 449.4ms였다. 두 이미지의 hashes.py 출력 diff는 manifest 줄(28201c15, config 91271e29)과 새 줄 8 ba223a52 eeae8aa2 d02279ce yes뿐이다" />
 
-`hashes.py`는 content store에서 blob을 꺼내 sha256과 gunzip 뒤의 sha256을 계산하고(✓가 맞았다는 표시), chainID를 이어 계산해 snapshot 목록에서 찾는다. 8층 모두 세 해시가 맞았다. otel 이미지를 처음 받을 때는 index, manifest, config와 레이어 한 장만 `done`이고 나머지 레이어 8장은 `exists`였다. 새로 받은 것은 레이어 하나와 JSON 파일 세 장이었다. 그 레이어는 manifest에 13,299,789바이트로 적혀 있었는데, ctr이 진행 화면에 찍은 `total: 11.0 M`과는 맞지 않았다. ctr 소스에도 이 계산이 맞지 않는다는 주석이 있다[^ctrd]. 두 이미지의 `hashes.py` 출력을 `diff`로 견주면 manifest 줄과 새 레이어 8 한 줄만 달랐다. 레이어 0~7의 chainID도 nginx:1.27-alpine과 같았다.
+`hashes.py`는 content store에서 blob을 꺼내 sha256과 gunzip 뒤의 sha256을 계산하고(✓가 맞았다는 표시), chainID를 이어 계산해 snapshot 목록에서 찾습니다. 8층 모두 세 해시가 맞았습니다. otel 이미지를 처음 받을 때는 index, manifest, config와 레이어 한 장만 `done`이고 나머지 레이어 8장은 `exists`였습니다. 새로 받은 것은 레이어 하나와 JSON 파일 세 장이었어요. 그 레이어는 manifest에 13,299,789바이트로 적혀 있었는데, ctr이 진행 화면에 찍은 `total: 11.0 M`과는 맞지 않았습니다. ctr 소스에도 이 계산이 맞지 않는다는 주석이 있습니다[^ctrd]. 두 이미지의 `hashes.py` 출력을 `diff`로 견주니 manifest 줄과 새 레이어 8 한 줄만 달랐어요. 레이어 0~7의 chainID도 nginx:1.27-alpine과 같았습니다.
 </Lab>
 
 ### pull 한 번이 받는 순서
 
-containerd가 pull 한 번에 하는 일을 순서대로 놓으면 이렇다.
+containerd가 pull 한 번에 하는 일을 순서대로 놓으면 이래요.
 
 <Figure caption="1~2는 작은 JSON이고, 큰 바이트는 content store에 없는 blob에서만 오간다">
 <svg width="640" height="412" style="height:412px" role="img" aria-label="nginx:1.27.5-alpine-otel을 처음 받을 때: 1 HEAD로 태그를 index digest ed26fd278bb0으로 바꾸고, 2 GET으로 amd64 manifest 28201c157e6d를 받는다. 3 manifest가 가리키는 config와 레이어 9장을 함께 받는데, 8장은 content store에 있어 건너뛰고 config와 레이어 1장만 받는다. 4 chainID가 있는 snapshot 8장은 그대로 쓰고 1장만 푼다. 받기 3.7초, 풀기 0.45초" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -257,28 +257,28 @@ containerd가 pull 한 번에 하는 일을 순서대로 놓으면 이렇다.
 </svg>
 </Figure>
 
-레지스트리 API(OCI distribution 규격)는 manifest를 태그나 digest로, blob은 digest로만 받게 되어 있다[^dist]. containerd v1.7.3은 태그를 HEAD 요청으로 먼저 digest로 바꾸고, config와 레이어는 manifest의 자식으로 한꺼번에 받는다[^ctrd]. 그래서 출력에서 레이어가 config보다 먼저 찍히기도 했다. 이렇게 풀린 snapshot 위에 쓰기 층을 얹어 컨테이너의 rootfs를 만드는 단계는 [지난 편](/38)에서 봤다.
+레지스트리 API(OCI distribution 규격)는 manifest를 태그나 digest로, blob은 digest로만 받게 되어 있습니다[^dist]. containerd v1.7.3은 태그를 HEAD 요청으로 먼저 digest로 바꾸고, config와 레이어는 manifest의 자식으로 한꺼번에 받습니다[^ctrd]. 그래서 출력에서 레이어가 config보다 먼저 찍히기도 했습니다. 이렇게 풀린 snapshot 위에 쓰기 층을 얹어 컨테이너의 rootfs를 만드는 단계는 [지난 편](/38)에서 봤어요.
 
 <Quiz id="hash" variants={[
   {
-    q: '그림 5의 레이어 1과 똑같은 tar를 압축 수준만 바꿔 다시 gzip해 올렸다. 세 해시 가운데 값이 바뀌는 것은?',
+    q: '그림 5의 레이어 1과 똑같은 tar를 압축 수준만 바꿔 다시 gzip해 올렸습니다. 세 해시 가운데 값이 바뀌는 것은?',
     a: 'blob digest — 압축된 바이트의 해시라서',
     no: ['diff_id — 압축 방식도 config에 적혀서', 'chainID — 쌓인 결과의 이름이 바뀌어서', '셋 다 — 한 파일에서 나온 해시라서'],
-    why: 'digest는 받는 gzip 바이트의 해시라 압축을 바꾸면 달라진다. diff_id는 풀린 tar의 해시라 그대로이고, diff_id로 계산하는 chainID도 그대로다.',
-    at: '같은 tar를 다른 방법으로 압축하면 digest는 달라져도 diff_id는 같다',
+    why: 'digest는 받는 gzip 바이트의 해시라 압축을 바꾸면 달라집니다. diff_id는 풀린 tar의 해시라 그대로이고, diff_id로 계산하는 chainID도 그대로입니다.',
+    at: '같은 tar를 다른 방법으로 압축하면 digest는 달라져도 diff_id는 같습니다',
   },
   {
-    q: '그림 6에서 nginx:1.27-alpine이 있는 노드가, 같은 8장 위에 한 장을 얹은 otel 이미지를 처음 받을 때, snapshot을 새로 푼 레이어는 몇 장일까?',
+    q: '그림 6에서 nginx:1.27-alpine이 있는 노드가, 같은 8장 위에 한 장을 얹은 otel 이미지를 처음 받을 때, snapshot을 새로 푼 레이어는 몇 장일까요?',
     a: '1장 — 레이어 8만 chainID가 없었다',
     no: ['9장 — snapshot은 이미지마다 따로 둔다', '8장 — 아래 8층을 otel용으로 다시 푼다', '0장 — 같은 저장소라 이미 다 있었다'],
-    why: 'snapshot 이름은 chainID라 아래 8층은 nginx:1.27-alpine이 쓰던 snapshot을 그대로 썼다. 위에 더한 레이어 8만 새 chainID라 새로 풀었다.',
-    at: '레이어 0~7의 chainID도 nginx:1.27-alpine과 같았다',
+    why: 'snapshot 이름은 chainID라 아래 8층은 nginx:1.27-alpine이 쓰던 snapshot을 그대로 썼습니다. 위에 더한 레이어 8만 새 chainID라 새로 풀었습니다.',
+    at: '레이어 0~7의 chainID도 nginx:1.27-alpine과 같았습니다',
   },
 ]} />
 
 ## Containerfile 한 줄이 레이어 한 장이 된다
 
-이미지를 만들 때도 같은 규칙이 돈다. Containerfile(Dockerfile)의 `RUN`, `COPY` 같은 줄은 각각 레이어 한 장이 된다. 빌드 도구는 줄마다 앞 층, 그 줄의 명령, `COPY`로 넣는 파일 내용이 지난번과 같으면 지난번 레이어를 그대로 쓴다(빌드 캐시). Docker 문서는 한 층이 바뀌면 그 뒤에 오는 층은 모두 다시 만들어야 한다고 적는다[^cache]. Go 서버 하나를 두 방식으로 빌드하고, main.go 한 줄만 바꿔 다시 빌드했다.
+이미지를 만들 때도 같은 규칙이 돕니다. Containerfile(Dockerfile)의 `RUN`, `COPY` 같은 줄은 각각 레이어 한 장이 됩니다. 빌드 도구는 줄마다 앞 층, 그 줄의 명령, `COPY`로 넣는 파일 내용이 지난번과 같으면 지난번 레이어를 그대로 씁니다(빌드 캐시). Docker 문서는 한 층이 바뀌면 그 뒤에 오는 층은 모두 다시 만들어야 한다고 적습니다[^cache]. Go 서버 하나를 두 방식으로 빌드하고, main.go 한 줄만 바꿔 다시 빌드했어요.
 
 ```dockerfile title="/tmp/jd-k14/app/Containerfile.multi"
 FROM docker.io/library/golang:1.26 AS build
@@ -293,7 +293,7 @@ COPY --from=build /server /server
 ENTRYPOINT ["/server"]
 ```
 
-한 단계 빌드(`Containerfile.single`)는 같은 golang 이미지에서 `COPY . .`를 먼저 하고 `go mod download`, `go build`를 이어 돌린 뒤 그 이미지를 그대로 내보낸다.
+한 단계 빌드(`Containerfile.single`)는 같은 golang 이미지에서 `COPY . .`를 먼저 하고 `go mod download`, `go build`를 이어 돌린 뒤 그 이미지를 그대로 내보내요.
 
 <Figure caption="COPY . .가 먼저면 소스가 바뀔 때 의존성 받기까지 다시 돌고, go.mod를 먼저 넣으면 거기까지 캐시를 쓴다">
 <svg width="640" height="488" style="height:488px" role="img" aria-label="main.go 한 줄을 바꾸고 다시 빌드했다. COPY . .가 먼저인 한 단계 빌드는 WORKDIR만 캐시를 쓰고 COPY . ., go mod download, go build를 다시 만들었다. go.mod를 먼저 복사한 멀티스테이지 빌드는 WORKDIR, COPY go.mod, go mod download까지 캐시를 쓰고 COPY . .와 go build만 다시 만들었다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -317,9 +317,9 @@ ENTRYPOINT ["/server"]
 </svg>
 </Figure>
 
-위쪽은 `COPY . .`가 먼저라 main.go가 바뀌는 순간 그 줄부터 아래가 모두 다시 돌았다. 아래쪽은 go.mod만 먼저 넣고 의존성을 받아서 소스가 바뀌어도 `go mod download`까지 캐시를 썼다. 이 예제는 의존성이 없어 다시 돈 `go mod download`도 금방 끝났지만, 의존성이 많은 서비스라면 빌드할 때마다 그만큼을 다시 받는다.
+위쪽은 `COPY . .`가 먼저라 main.go가 바뀌는 순간 그 줄부터 아래가 모두 다시 돌았습니다. 아래쪽은 go.mod만 먼저 넣고 의존성을 받아서 소스가 바뀌어도 `go mod download`까지 캐시를 썼습니다. 이 예제는 의존성이 없어 다시 돈 `go mod download`도 금방 끝났지만, 의존성이 많은 서비스라면 빌드할 때마다 그만큼을 다시 받아요.
 
-크기는 더 크게 갈렸다.
+크기는 더 크게 갈렸습니다.
 
 <Figure caption="한 단계 빌드는 golang 층 901MB를 그대로 싣고, 멀티스테이지는 /server 한 장만 옮긴다">
 <svg width="640" height="340" style="height:340px" role="img" aria-label="한 단계 빌드 이미지 996MB는 golang:1.26 층 901MB(Go 컴파일러, 셸, apt 도구) 위에 go build 층 94.8MB(빌드 캐시 87M 포함)가 얹힌 것이다. 멀티스테이지는 빈 이미지 scratch 위에 COPY --from=build로 /server 8.0MB 하나만 옮겨 8.37MB다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -335,28 +335,28 @@ ENTRYPOINT ["/server"]
 </svg>
 </Figure>
 
-한 단계 빌드는 컴파일에 쓴 golang 이미지 901MB와 빌드 캐시를 최종 이미지에 그대로 실었다. 멀티스테이지 빌드는 `FROM`을 두 번 쓰고, 두 번째 단계에서 첫 단계의 결과물만 `COPY --from=build`로 가져온다. 최종 이미지는 scratch(빈 이미지) 위에 /server 한 장이라 8.37MB였다. 셸도 패키지 관리자도 없으니 노드가 받을 양과 컨테이너 안에서 쓸 수 있는 도구가 함께 줄어든다. 빌드 중에 넣었다가 지운 비밀값이 아래 레이어에 남는 문제는 [overlayfs 편](/37)에서 직접 꺼내 봤다.
+한 단계 빌드는 컴파일에 쓴 golang 이미지 901MB와 빌드 캐시를 최종 이미지에 그대로 실었습니다. 멀티스테이지 빌드는 `FROM`을 두 번 쓰고, 두 번째 단계에서 첫 단계의 결과물만 `COPY --from=build`로 가져옵니다. 최종 이미지는 scratch(빈 이미지) 위에 /server 한 장이라 8.37MB였습니다. 셸도 패키지 관리자도 없으니 노드가 받을 양과 컨테이너 안에서 쓸 수 있는 도구가 함께 줄어들어요. 빌드 중에 넣었다가 지운 비밀값이 아래 레이어에 남는 문제는 [overlayfs 편](/37)에서 직접 꺼내 봤습니다.
 
 <Lab title="main.go 한 줄을 바꾸고 두 방식으로 다시 빌드했다">
 <Shot src="/img/39/build.webp" w={1720} h={1208} phone={{ src: '/img/39/build-phone.webp', w: 1170, h: 2112 }} name="lab-node:/tmp/jd-k14" alt="podman images는 localhost/jd-k14/app multi 8.37 MB, single 996 MB다. sed로 main.go의 hello v2를 hello v3으로 바꾼 뒤, 한 단계 빌드는 STEP 2/6 WORKDIR 뒤에만 Using cache가 있고 COPY . ., RUN go mod download, RUN go build가 다시 돌았다. 멀티스테이지는 WORKDIR, COPY go.mod ./, RUN go mod download 뒤에 Using cache가 있고 COPY . .와 go build만 다시 돌았다" />
 
-화면은 두 이미지를 한 번씩 빌드해 둔 뒤, main.go의 문구를 `hello v2`에서 `hello v3`으로 바꾸고 다시 빌드한 기록이다. 한 단계 빌드는 `WORKDIR` 하나만, 멀티스테이지는 `go mod download`까지 `Using cache`였다.
+화면은 두 이미지를 한 번씩 빌드해 둔 뒤, main.go의 문구를 `hello v2`에서 `hello v3`으로 바꾸고 다시 빌드한 기록입니다. 한 단계 빌드는 `WORKDIR` 하나만, 멀티스테이지는 `go mod download`까지 `Using cache`였어요.
 </Lab>
 
 <Quiz id="build" variants={[
   {
-    q: '그림 8 아래쪽처럼 FROM → WORKDIR → COPY go.mod → RUN go mod download → COPY . . → RUN go build 순서인 Containerfile에서, 이번에는 go.mod에 의존성 하나를 더하고 다시 빌드했다. 캐시를 쓰는 줄은 어디까지일까?',
+    q: '그림 8 아래쪽처럼 FROM → WORKDIR → COPY go.mod → RUN go mod download → COPY . . → RUN go build 순서인 Containerfile에서, 이번에는 go.mod에 의존성 하나를 더하고 다시 빌드했습니다. 캐시를 쓰는 줄은 어디까지일까요?',
     a: 'WORKDIR까지 — COPY go.mod부터 다시 돈다',
     no: ['go mod download까지 — 소스만 다시 넣는다', 'COPY go.mod까지 — 내려받기만 다시 돈다', '하나도 없다 — 파일이 바뀌면 처음부터다'],
-    why: '처음 달라진 줄은 바뀐 go.mod를 넣는 COPY go.mod이고, 그 줄부터 뒤는 모두 다시 만든다. 그 앞의 WORKDIR까지는 앞 층과 명령이 같아 캐시를 쓴다.',
+    why: '처음 달라진 줄은 바뀐 go.mod를 넣는 COPY go.mod이고, 그 줄부터 뒤는 모두 다시 만듭니다. 그 앞의 WORKDIR까지는 앞 층과 명령이 같아 캐시를 씁니다.',
     at: '한 층이 바뀌면 그 뒤에 오는 층은 모두 다시 만들어야 한다',
   },
   {
     q: '그림 9에서 한 단계 빌드 이미지가 996MB가 된 가장 큰 까닭은?',
     a: 'golang 층 — Go 컴파일러째 실렸다',
     no: ['빌드 캐시 — go build가 남겨 두었다', '바이너리 — 정적 링크라 덩치가 크다', '소스 COPY — 저장소 전체가 들어갔다'],
-    why: '996MB 가운데 901MB는 FROM golang:1.26의 층이다. 빌드 캐시 87M도 실렸지만 몫이 작고, 멀티스테이지는 golang 층을 최종 이미지에 남기지 않아 8.37MB가 됐다.',
-    at: '컴파일에 쓴 golang 이미지 901MB와 빌드 캐시를 최종 이미지에 그대로 실었다',
+    why: '996MB 가운데 901MB는 FROM golang:1.26의 층입니다. 빌드 캐시 87M도 실렸지만 몫이 작고, 멀티스테이지는 golang 층을 최종 이미지에 남기지 않아 8.37MB가 됐습니다.',
+    at: '컴파일에 쓴 golang 이미지 901MB와 빌드 캐시를 최종 이미지에 그대로 실었습니다',
   },
 ]} />
 
@@ -386,36 +386,36 @@ ENTRYPOINT ["/server"]
 </svg>
 </Figure>
 
-받은 이미지는 노드 디스크에 그대로 남고, 지우는 쪽은 kubelet이다. kubelet은 5분마다 이미지 GC를 돌린다[^gc]. 이미지가 놓인 파일시스템의 사용률이 `imageGCHighThresholdPercent`(기본 85)에 닿으면, 컨테이너가 쓰지 않는 이미지를 마지막으로 쓴 때가 오래된 것부터 지워 `imageGCLowThresholdPercent`(기본 80)까지 내린다. kubelet이 처음 본 지 `imageMinimumGCAge`(기본 2분)가 안 된 이미지는 지우지 않는다. 그래도 남은 자리가 축출 선 밑으로 떨어지면 kubelet은 파드를 내보낸다(Evicted).
+받은 이미지는 노드 디스크에 그대로 남고, 지우는 쪽은 kubelet입니다. kubelet은 5분마다 이미지 GC를 돌립니다[^gc]. 이미지가 놓인 파일시스템의 사용률이 `imageGCHighThresholdPercent`(기본 85)에 닿으면, 컨테이너가 쓰지 않는 이미지를 마지막으로 쓴 때가 오래된 것부터 지워 `imageGCLowThresholdPercent`(기본 80)까지 내립니다. kubelet이 처음 본 지 `imageMinimumGCAge`(기본 2분)가 안 된 이미지는 지우지 않아요. 그래도 남은 자리가 축출 선 밑으로 떨어지면 kubelet은 파드를 내보냅니다(Evicted).
 
-실습 노드의 값을 읽었다.
+실습 노드의 값을 읽었어요.
 
 <Shot src="/img/39/gc.webp" w={1720} h={497} phone={{ src: '/img/39/gc-phone.webp', w: 1170, h: 1122 }} name="lab-node:/tmp/jd-k14" alt="kubelet 프로세스 인자에 eviction-hard=imagefs.available<5%,nodefs.available<5%가 있다. configz는 imageMinimumGCAge 2m0s, imageGCHighThresholdPercent 85, imageGCLowThresholdPercent 80, evictionHard는 imagefs.available 5%와 nodefs.available 5% 둘뿐이다. df는 /var/lib/rancher/rke2/agent/containerd가 있는 /의 사용률을 76%로 찍었다" />
 
-RKE2는 kubelet에 `imagefs.available<5%,nodefs.available<5%`를 넘기고 있었다. 업스트림 기본은 `imagefs.available<15%`라서, 기본값이면 GC를 시작하는 85%와 축출 선이 같은 자리다[^ev].
+RKE2는 kubelet에 `imagefs.available<5%,nodefs.available<5%`를 넘기고 있었습니다. 업스트림 기본은 `imagefs.available<15%`라서, 기본값이면 GC를 시작하는 85%와 축출 선이 같은 자리입니다[^ev].
 
-configz의 `evictionHard`에도 그 두 값만 있었다. 쿠버네티스 문서는 evictionHard에 일부 값만 적으면 나머지는 기본값을 이어받지 않고 0이 된다고 적는다. 그래서 이 노드에서 디스크 쪽 hard 축출 선은 configz에 찍힌 두 값이 전부였다.
+configz의 `evictionHard`에도 그 두 값만 있었습니다. 쿠버네티스 문서는 evictionHard에 일부 값만 적으면 나머지는 기본값을 이어받지 않고 0이 된다고 적습니다. 그래서 이 노드에서 디스크 쪽 hard 축출 선은 configz에 찍힌 두 값이 전부였어요.
 
 <Quiz id="gc" variants={[
   {
-    q: '그림 10의 RKE2 노드(축출 선 95%)에서 이미지 파일시스템 사용률이 88%가 됐고, 안 쓰는 이미지는 넉넉하다. 다음 GC가 돌면 kubelet은 사용률을 어디까지 내릴까?',
+    q: '그림 10의 RKE2 노드(축출 선 95%)에서 이미지 파일시스템 사용률이 88%가 됐고, 안 쓰는 이미지는 넉넉합니다. 다음 GC가 돌면 kubelet은 사용률을 어디까지 내릴까요?',
     a: '80% — 오래 안 쓴 이미지부터',
     no: ['85% — 시작선 바로 밑까지만', '0% — 안 쓰는 이미지를 전부', '그대로 — 파드 축출이 먼저다'],
-    why: '85%에 닿으면 GC가 시작되고 imageGCLowThresholdPercent인 80%까지 지운다. 시작선 바로 밑에서 멈추면 곧 다시 넘으니 낮은 선을 따로 두고, 축출 선(95%)에는 닿지 않았으니 파드 축출은 없다.',
-    at: '(기본 80)까지 내린다',
+    why: '85%에 닿으면 GC가 시작되고 imageGCLowThresholdPercent인 80%까지 지웁니다. 시작선 바로 밑에서 멈추면 곧 다시 넘으니 낮은 선을 따로 두고, 축출 선(95%)에는 닿지 않았으니 파드 축출은 없습니다.',
+    at: '(기본 80)까지 내립니다',
   },
   {
-    q: '그림 10의 RKE2 노드에서 이미지 디스크가 91%에 머물러 있다. 남은 이미지가 모두 도는 컨테이너가 쓰는 것이라면 무엇이 일어날까?',
+    q: '그림 10의 RKE2 노드에서 이미지 디스크가 91%에 머물러 있습니다. 남은 이미지가 모두 도는 컨테이너가 쓰는 것이라면 무엇이 일어날까요?',
     a: 'GC만 돌고 축출은 없다 — 축출 선은 95%다',
     no: ['파드가 축출된다 — GC 시작선 85%를 넘었다', 'GC가 멈춘다 — 낮은 선 80%를 넘은 채라서', 'pull이 막힌다 — 디스크가 90%를 넘어서'],
-    why: 'RKE2는 imagefs.available<5%, 곧 95%에서 축출한다. 91%면 GC는 돌지만 쓰이는 이미지는 지울 수 없어 그대로이고, 축출 선에는 아직 닿지 않았다.',
+    why: 'RKE2는 imagefs.available<5%, 곧 95%에서 축출합니다. 91%면 GC는 돌지만 쓰이는 이미지는 지울 수 없어 그대로이고, 축출 선에는 아직 닿지 않았습니다.',
     at: 'RKE2는 kubelet에',
   },
 ]} />
 
 ## 실습에서 쓴 명령
 
-실습에서 쓴 명령을 무엇을 보는 명령인지와 함께 모았다. `<…>`는 그때그때 바꿔 넣는 값이다. RKE2는 도구를 `/var/lib/rancher/rke2/bin`에 두고 containerd 소켓도 기본 위치와 달라서 환경을 먼저 잡았다(아래 `env.sh`).
+실습에서 쓴 명령을 무엇을 보는 명령인지와 함께 모았습니다. `<…>`는 그때그때 바꿔 넣는 값이에요. RKE2는 도구를 `/var/lib/rancher/rke2/bin`에 두고 containerd 소켓도 기본 위치와 달라서 환경을 먼저 잡았습니다(아래 `env.sh`).
 
 ```bash title="레지스트리에 묻는 명령 (reg.sh, Docker Hub 읽기 전용)"
 ./reg.sh head <저장소> <태그>             # 태그가 가리키는 digest와 mediaType만(HEAD)
@@ -441,7 +441,7 @@ kubectl get --raw /api/v1/nodes/<노드>/proxy/configz | python3 kc.py   # 지�
 
 ## 실습 환경과 한계
 
-실습은 실습 서버(Rocky Linux 8.10, 커널 4.18, x86_64)의 RKE2 v1.28.2 단일 노드에서 했다. containerd는 RKE2에 들어 있는 v1.7.3-k3s1, snapshotter는 overlayfs다. 빌드는 같은 서버의 podman 4.9.4와 노드에 미리 있던 golang:1.26 이미지(go1.26.10)로 했고, 레지스트리 요청은 Docker Hub에 익명으로 보냈다. 글에 나온 digest는 2026-12-17에 받은 값이라, 그 뒤 태그가 옮겨 갔다면 다르게 나온다.
+실습은 실습 서버(Rocky Linux 8.10, 커널 4.18, x86_64)의 RKE2 v1.28.2 단일 노드에서 했습니다. containerd는 RKE2에 들어 있는 v1.7.3-k3s1, snapshotter는 overlayfs입니다. 빌드는 같은 서버의 podman 4.9.4와 노드에 미리 있던 golang:1.26 이미지(go1.26.10)로 했고, 레지스트리 요청은 Docker Hub에 익명으로 보냈습니다. 글에 나온 digest는 2026-12-17에 받은 값이라, 그 뒤 태그가 옮겨 갔다면 다르게 나옵니다.
 
 | 확인한 것 | 알 수 있는 것 | 알 수 없는 것 |
 | --- | --- | --- |
@@ -450,7 +450,7 @@ kubectl get --raw /api/v1/nodes/<노드>/proxy/configz | python3 kc.py   # 지�
 | podman 빌드 두 번 | 캐시가 깨지는 줄, 멀티스테이지 크기 | BuildKit(docker buildx)의 캐시 동작. 같은 규칙이라고 문서에 적혀 있지만 돌려 보지 않았다 |
 | kubelet configz · df | 이 노드의 GC · 축출 값 | 실제 GC와 축출이 일어나는 장면. 공용 노드라 디스크를 채우지 않았다 |
 
-화면에 나온 보조 스크립트는 아래가 전부다.
+화면에 나온 보조 스크립트는 아래가 전부입니다.
 
 ```bash title="/tmp/jd-k14/env.sh · 명령마다 먼저 읽는 환경"
 export PATH=$PATH:/var/lib/rancher/rke2/bin
@@ -550,14 +550,14 @@ for k in ["imageMinimumGCAge", "imageGCHighThresholdPercent", "imageGCLowThresho
 | diff_id | 압축을 푼 tar | config의 `rootfs.diff_ids` |
 | chainID | 그 층까지 쌓은 결과 | containerd snapshot 이름 |
 
-정리하면서 새로 알게 된 건 해시가 이렇게 여러 겹이라는 점이었다. `crictl images`의 두 해시부터 따로 노는 줄 알았는데, 따라가 보니 index와 config의 digest였고 레이어 쪽에도 digest, diff_id, chainID가 각자 맡은 일이 있었다. 다음 편은 이 그림의 맨 위, 컨트롤 플레인이 상태를 적어 두는 etcd로 올라간다.
+정리하면서 새로 알게 된 건 해시가 이렇게 여러 겹이라는 점이었습니다. `crictl images`의 두 해시부터 따로 노는 줄 알았는데, 따라가 보니 index와 config의 digest였고 레이어 쪽에도 digest, diff_id, chainID가 각자 맡은 일이 있었습니다. 다음 편은 이 그림의 맨 위, 컨트롤 플레인이 상태를 적어 두는 etcd로 올라갑니다.
 
-[^img]: [Kubernetes 문서 · Images](https://kubernetes.io/docs/concepts/containers/images/). 태그는 옮겨질 수 있고 digest는 고정이며, 태그와 digest를 함께 쓰면 pull에는 digest만 쓰인다고 적혀 있다.
-[^dist]: OCI Distribution Spec의 Pull 절. manifest는 `/v2/<name>/manifests/<tag 또는 digest>`, blob은 `/v2/<name>/blobs/<digest>`로 받고, HEAD 응답의 `Docker-Content-Digest`에 digest가 담긴다.
-[^ctrd]: containerd v1.7.3 `remotes/docker/resolver.go`(manifest를 HEAD로 먼저 묻는다), `images/image.go`의 `Children`(manifest의 자식은 config와 layers), `cmd/ctr/commands/images/pull.go`(`done:`은 unpack에 걸린 시간이고, `total` 계산에는 "These calculations are actually way off"라는 주석이 붙어 있다).
-[^cache]: [Docker 문서 · Docker build cache](https://docs.docker.com/build/cache/). 실습은 podman(buildah)으로 했고, 같은 순서 규칙으로 캐시가 깨지는 것을 위 화면에서 확인했다.
+[^img]: [Kubernetes 문서 · Images](https://kubernetes.io/docs/concepts/containers/images/). 태그는 옮겨질 수 있고 digest는 고정이며, 태그와 digest를 함께 쓰면 pull에는 digest만 쓰인다고 적혀 있습니다.
+[^dist]: OCI Distribution Spec의 Pull 절. manifest는 `/v2/<name>/manifests/<tag 또는 digest>`, blob은 `/v2/<name>/blobs/<digest>`로 받고, HEAD 응답의 `Docker-Content-Digest`에 digest가 담깁니다.
+[^ctrd]: containerd v1.7.3 `remotes/docker/resolver.go`(manifest를 HEAD로 먼저 묻습니다), `images/image.go`의 `Children`(manifest의 자식은 config와 layers), `cmd/ctr/commands/images/pull.go`(`done:`은 unpack에 걸린 시간이고, `total` 계산에는 "These calculations are actually way off"라는 주석이 붙어 있습니다).
+[^cache]: [Docker 문서 · Docker build cache](https://docs.docker.com/build/cache/). 실습은 podman(buildah)으로 했고, 같은 순서 규칙으로 캐시가 깨지는 것을 위 화면에서 확인했습니다.
 [^gc]: [Kubernetes 문서 · Garbage Collection](https://kubernetes.io/docs/concepts/architecture/garbage-collection/)의 컨테이너 이미지 절. 기본값은 [KubeletConfiguration](https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/) 표.
-[^ev]: [Kubernetes 문서 · Node-pressure Eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/). 리눅스 기본 hard 축출 선은 `memory.available<100Mi`, `nodefs.available<10%`, `imagefs.available<15%` 등이다.
+[^ev]: [Kubernetes 문서 · Node-pressure Eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/). 리눅스 기본 hard 축출 선은 `memory.available<100Mi`, `nodefs.available<10%`, `imagefs.available<15%` 등입니다.
 
 ## 참고 자료
 

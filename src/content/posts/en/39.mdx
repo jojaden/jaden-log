@@ -131,7 +131,7 @@ A tag (`1.27-alpine`) is a name the registry attaches to one digest in a reposit
 </svg>
 </Figure>
 
-The alpine tag moves with every nginx release, so alpine pulled today and three months from now can differ. The Kubernetes docs say the same: tags can move, digests can't[^img]. Writing `nginx@sha256:65645c…` removes that worry. If you write both a tag and a digest, only the digest is used for the pull; on the lab node a nonexistent tag in front of the digest still pulled fine.
+The alpine tag moves with every nginx release, so alpine pulled today and three months from now can differ. The Kubernetes docs say the same: tags can move, digests can't[^img]. Writing `nginx@sha256:65645c…` removes that worry. If you write both a tag and a digest, only the digest is used for the pull; on the lab node a nonexistent tag in front of the digest still pulled fine. To see which image a running pod uses, run `kubectl get pod <name> -o jsonpath='{.status.containerStatuses[*].imageID}'`. It prints the digest as `repository@sha256:…`.
 
 The top file a tag points to turned out to be an index. So what does a node pick inside it?
 
