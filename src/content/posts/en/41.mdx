@@ -230,7 +230,7 @@ When `va` got a /24, a route for the range appeared on its own. The Pod address 
 
 The Pod’s neighbor table maps 169.254.1.1 to `ee:ee:ee:ee:ee:ee`, `REACHABLE`. Yet the host has no 169.254.1.1 address; `grep -c` counted 0. That MAC belongs to the host-side cali device, whose `proxy_arp` is 1.
 
-With proxy ARP, a device answers ARP for an address it doesn’t own, with its own MAC, if the host has a route to that address. Calico uses this to make the node the gateway without putting the address on any device. The node then routes by destination IP, and a Pod on the same node is reached through the `/32` route in Figure 7.
+With proxy ARP, a device answers ARP for an address it doesn’t own, with its own MAC, if the host has a route to that address. 169.254.1.1 matches the node's default route. I built the same setup with namespaces, and without a default route the ARP went unanswered. Calico uses this to make the node the gateway without putting the address on any device. The node then routes by destination IP, and a Pod on the same node is reached through the `/32` route in Figure 7.
 
 <Quiz id="parp" variants={[{"q": "In Figure 8, the Pod asks for the MAC of 169.254.1.1. Who answers?", "a": "The host cali device", "no": ["A router owning that IP"], "why": "The host has no 169.254.1.1 address. The cali device with proxy_arp answers with its own MAC.", "at": "belongs to the host-side cali device"}, {"q": "Pod A in Figure 8 (10.42.0.8/32, default via 169.254.1.1) sends to 10.42.0.3 on the same node. What is the next hop?", "a": "169.254.1.1", "no": ["10.42.0.3"], "why": "With /32 there is no connected route covering 10.42.0.3, so the default route applies. The next hop is the gateway 169.254.1.1.", "at": "creates no connected route"}]} />
 
