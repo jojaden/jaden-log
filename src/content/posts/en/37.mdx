@@ -547,7 +547,7 @@ default.conf was copied up when the nginx image's startup script added an IPv6 l
 </svg>
 </Figure>
 
-However many pods run from the same image, the node keeps one copy of the layers. Logs and caches written inside a container pile up in upper and disappear when the container is deleted.
+However many pods run from the same image, the node keeps one copy of the layers. Logs and caches written inside a container pile up in upper and disappear when the container is deleted. That includes a restart inside the same pod. On kind I killed the container process, kubelet created a new container, and a file I had written to `/tmp` was gone.
 
 <Quiz id="k8s" variants={[
   {
