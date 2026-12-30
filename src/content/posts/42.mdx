@@ -8,14 +8,14 @@ tags: ["lease", "fencing token", "CAS", "동시성", "OpenStack"]
 ---
 
 <Lead>
-QA의 비정상 시험 뒤 OpenStack에 볼륨이 남아 있었다. DB 쓰기에는 lease 소유권(owner·epoch) 조건을 걸어 두었는데, 그 조건은 lease를 잃고 깨어난 Pod가 볼륨을 만드는 것까지 막지는 못한다. 재현해 보니 오히려 그 볼륨의 UUID를 적는 쓰기를 막아서, 롤백이 지울 수 없는 볼륨이 남았다. 외부 호출 바로 앞에서 소유권을 다시 묻게 고쳤고, 그 과정을 재현과 함께 적는다.
+QA의 비정상 시험 뒤 OpenStack에 볼륨이 남아 있었습니다. DB 쓰기에는 lease 소유권(owner·epoch) 조건을 걸어 두었는데, 그 조건은 lease를 잃고 깨어난 Pod가 볼륨을 만드는 것까지 막지는 못합니다. 재현해 보니 오히려 그 볼륨의 UUID를 적는 쓰기를 막아서, 롤백이 지울 수 없는 볼륨이 남았어요. 외부 호출 바로 앞에서 소유권을 다시 묻게 고쳤고, 그 과정을 재현과 함께 적습니다.
 </Lead>
 
-[CAS 글](/3)의 뒷이야기다. 그 뒤 job을 여러 Pod가 lease로 나눠 실행하게 바꾸면서, 같은 job을 두 Pod가 동시에 붙잡는 경우가 생겼다.
+[CAS 글](/3)의 뒷이야기입니다. 그 뒤 job을 여러 Pod가 lease로 나눠 실행하게 바꾸면서, 같은 job을 두 Pod가 동시에 붙잡는 경우가 생겼어요.
 
 ## 증상: 비정상 시험 뒤 볼륨이 남았다
 
-QA가 비정상 시험을 돌린 뒤 OpenStack에 볼륨이 남은 걸 봤다. 그때 로그는 남아 있지 않다. 이 서비스의 롤백은 task 행에 적힌 볼륨만 지우니, 볼륨이 생겼는데 그 UUID가 task 행에 없으면 롤백이 지나가도 남는다.
+QA가 비정상 시험을 돌린 뒤 OpenStack에 볼륨이 남은 걸 봤습니다. 그때 로그는 남아 있지 않아요. 이 서비스의 롤백은 task 행에 적힌 볼륨만 지우니, 볼륨이 생겼는데 그 UUID가 task 행에 없으면 롤백이 지나가도 남습니다.
 
 <Figure caption="롤백은 task 행에 적힌 볼륨만 지운다. 포인터가 없는 vol-a는 롤백이 모른다">
 <svg width="640" height="360" style="height:360px" role="img" aria-label="DB의 task 행에는 vol-b만 적혀 있다. 롤백은 그 행을 읽고 적힌 것만 지운다. OpenStack의 vol-b는 지워지고 포인터가 없는 vol-a는 남는다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -34,11 +34,11 @@ QA가 비정상 시험을 돌린 뒤 OpenStack에 볼륨이 남은 걸 봤다. �
 </svg>
 </Figure>
 
-마감 쪽 CAS에 소유권 조건을 넣을 때, 그 조건으로 막지 못하는 창 하나를 문서에 함께 적어 두었다. lease를 잃은 Pod가 외부 자원을 만드는 창이다.
+마감 쪽 CAS에 소유권 조건을 넣을 때, 그 조건으로 막지 못하는 창 하나를 문서에 함께 적어 두었습니다. lease를 잃은 Pod가 외부 자원을 만드는 창이에요.
 
 ## lease와 epoch로 job을 나눠 가진다
 
-Pod 1\~3개가 job을 나눠 실행한다. 누가 실행할지는 `job_claim` 행 하나가 정하고, 그 권리는 `lease_until`까지만 유효해서 lease라고 부른다.
+Pod 1\~3개가 job을 나눠 실행합니다. 누가 실행할지는 `job_claim` 행 하나가 정하고, 그 권리는 `lease_until`까지만 유효해서 lease라고 부릅니다.
 
 ```sql title="job_claim · claim과 갱신 (줄임)"
 -- claim: lease가 비었거나 끝난 행만 잡고 epoch를 1 올린다
@@ -52,7 +52,7 @@ UPDATE job_claim
  WHERE job_id = 42 AND owner = 'A' AND epoch = 4 AND lease_until > now();
 ```
 
-lease는 30초다. 실행 중인 Pod는 10초마다 갱신하고, 갱신이 0행이면 소유권을 잃은 것으로 보고 실행 ctx를 취소한다. 다른 Pod는 15초마다 폴링하다가 lease가 끝난 행을 주워 간다. 시각 비교는 모두 DB의 `now()`로 해서 Pod마다 시계가 달라도 판정이 갈리지 않는다.
+lease는 30초입니다. 실행 중인 Pod는 10초마다 갱신하고, 갱신이 0행이면 소유권을 잃은 것으로 보고 실행 ctx를 취소합니다. 다른 Pod는 15초마다 폴링하다가 lease가 끝난 행을 주워 갑니다. 시각 비교는 모두 DB의 `now()`로 해서 Pod마다 시계가 달라도 판정이 갈리지 않아요.
 
 <Figure caption="재현 실측: A는 1초부터 32초까지 멈춰 갱신 틱 셋을 놓쳤고, lease가 30초에 끝나자 B가 31초 폴링에서 epoch를 4에서 5로 올려 가져갔다">
 <svg width="640" height="342" style="height:342px" role="img" aria-label="A는 0초에 claim하고 1초부터 32초까지 멈춘다. 10, 20, 30초 갱신 틱을 놓쳐 A의 lease는 30초에 끝난다. B는 1초와 16초 폴링에서는 못 가져가고 31초에 epoch를 4에서 5로 올려 가져간다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -93,11 +93,11 @@ lease는 30초다. 실행 중인 Pod는 10초마다 갱신하고, 갱신이 0행
 </svg>
 </Figure>
 
-A는 소유권을 잃은 걸 다음 갱신 틱에서야 알고 갱신 요청도 5초까지 걸릴 수 있으니, lease를 잃은 뒤 최대 15초 동안은 자기가 소유자인 줄 안다. 그사이 B는 claim하면서 `epoch`를 4에서 5로 올렸다. `epoch`는 claim할 때마다 1씩 오르는 번호이고, Martin Kleppmann이 fencing token이라고 부른 것과 같은 역할을 한다[^fencing].
+A는 소유권을 잃은 걸 다음 갱신 틱에서야 알고 갱신 요청도 5초까지 걸릴 수 있으니, lease를 잃은 뒤 최대 15초 동안은 자기가 소유자인 줄 알아요. 그사이 B는 claim하면서 `epoch`를 4에서 5로 올렸습니다. `epoch`는 claim할 때마다 1씩 오르는 번호이고, Martin Kleppmann이 fencing token이라고 부른 것과 같은 역할을 합니다[^fencing].
 
 ## 앞 글의 CAS는 Pod가 바뀐 걸 몰랐다
 
-[CAS 글](/3)의 마감 문장은 `run_seq`·`state`·`action` 세 조건으로 마감 경합을 막았다. 셋 다 "지금 이 job이 내가 시작한 그 실행인가"를 묻는 조건이다. 그런데 B가 lease를 가져가는 건 새 실행이 아니라 같은 실행을 이어받는 것이라 `run_seq`도 `action`도 그대로다. 세 조건만으로는 A와 B를 가를 수 없었다.
+[CAS 글](/3)의 마감 문장은 `run_seq`·`state`·`action` 세 조건으로 마감 경합을 막았습니다. 셋 다 "지금 이 job이 내가 시작한 그 실행인가"를 묻는 조건이에요. 그런데 B가 lease를 가져가는 건 새 실행이 아니라 같은 실행을 이어받는 것이라 `run_seq`도 `action`도 그대로입니다. 세 조건만으로는 A와 B를 가를 수 없었어요.
 
 <Figure caption="A가 마감할 때 run_seq·state·action은 모두 맞는다. owner·epoch을 더하면 A의 epoch 4가 행의 5와 달라 0행이 된다">
 <svg width="640" height="518" style="height:518px" role="img" aria-label="위: run_seq 3, state running, action start 세 조건이 모두 맞아 A의 마감이 1행으로 job을 취소로 마감한다. 아래: owner와 epoch를 더하면 행은 B와 5라서 0행이 되고 B가 이어서 마감한다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -114,7 +114,7 @@ A는 소유권을 잃은 걸 다음 갱신 틱에서야 알고 갱신 요청도 
 
 <Lab title="CAS만 있으면 lease를 잃은 A가 job을 취소로 마감하고 B의 볼륨 포인터를 덮었다">
 
-실습 서버의 CockroachDB에 `job`, `job_claim`, `volume_task` 세 테이블을 만들고, OpenStack은 Go 안의 흉내로 두었다. 상수는 운영 값 그대로(lease 30초, 갱신 10초, 폴링 15초)다. A는 claim 직후 1초에서 32초까지 멈추게 했다.
+실습 서버의 CockroachDB에 `job`, `job_claim`, `volume_task` 세 테이블을 만들고, OpenStack은 Go 안의 흉내로 두었습니다. 상수는 운영 값 그대로(lease 30초, 갱신 10초, 폴링 15초)입니다. A는 claim 직후 1초에서 32초까지 멈추게 했어요.
 
 ```text frame="terminal" title="실행 결과 · CAS만" {7,11-12,14,17,19-20,22}
 $ go run . cas
@@ -142,11 +142,11 @@ OpenStack       vol-a, vol-b
 A의 외부 호출   1
 ```
 
-32초에 깨어난 A가 `vol-a`를 만들고 task 행을 덮었다. 40초 갱신에서야 소유권을 잃은 걸 알고 마감했는데, 그 마감이 1행으로 이겼다. B는 계속 돌아 42초에 성공으로 마감하려 했지만 0행이었다. job은 취소로 끝났고, 롤백이 아는 볼륨은 `vol-a`뿐이라 B가 만든 `vol-b`가 남는다.
+32초에 깨어난 A가 `vol-a`를 만들고 task 행을 덮었습니다. 40초 갱신에서야 소유권을 잃은 걸 알고 마감했는데, 그 마감이 1행으로 이겼습니다. B는 계속 돌아 42초에 성공으로 마감하려 했지만 0행이었어요. job은 취소로 끝났고, 롤백이 아는 볼륨은 `vol-a`뿐이라 B가 만든 `vol-b`가 남습니다.
 
 </Lab>
 
-그래서 마감과 task 쓰기의 CAS에 소유권 조건을 더했다. 조건은 `job_claim` 행에 내 owner·epoch이 아직 있는지를 같은 문장 안에서 본다.
+그래서 마감과 task 쓰기의 CAS에 소유권 조건을 더했어요. 조건은 `job_claim` 행에 내 owner·epoch이 아직 있는지를 같은 문장 안에서 봅니다.
 
 ```sql title="job 마감 · 소유권 조건을 더한 CAS (줄임)" ins={3-5}
 UPDATE job SET state = 'done', result = 'cancelled'
@@ -156,11 +156,11 @@ UPDATE job SET state = 'done', result = 'cancelled'
                   AND lease_until > now())
 ```
 
-task 쓰기에는 `lease_until > now()`를 넣지 않았다. 아직 아무도 가져가지 않았다면 UUID는 적히는 편이 낫다고 봤다. 사용자 취소처럼 claim 밖에서 하는 마감에는 조건 전체를 걸지 않는다. 걸면 Pod가 죽은 job을 영영 취소할 수 없다.
+task 쓰기에는 `lease_until > now()`를 넣지 않았습니다. 아직 아무도 가져가지 않았다면 UUID는 적히는 편이 낫다고 봤어요. 사용자 취소처럼 claim 밖에서 하는 마감에는 조건 전체를 걸지 않습니다. 걸면 Pod가 죽은 job을 영영 취소할 수 없어요.
 
 ## 깨어난 Pod가 볼륨을 만들었다
 
-조건을 넣은 뒤 같은 장면을 다시 그려 보면 DB는 깨끗하다. A의 task 쓰기와 마감은 둘 다 0행으로 막히고, job은 B의 성공으로 끝난다. 그런데 A가 32초에 보낸 볼륨 생성 요청은 DB를 거치지 않는다.
+조건을 넣은 뒤 같은 장면을 다시 그려 보면 DB는 깨끗합니다. A의 task 쓰기와 마감은 둘 다 0행으로 막히고, job은 B의 성공으로 끝납니다. 그런데 A가 32초에 보낸 볼륨 생성 요청은 DB를 거치지 않아요.
 
 <Figure cover caption="재현 실측: A는 32초에 vol-a를 만들었고, 그 UUID를 적는 task 쓰기는 epoch가 달라 0행으로 막혔다. 40초에 취소될 때까지 A는 OpenStack을 계속 부를 수 있었다">
 <svg width="640" height="400" style="height:400px" role="img" aria-label="B는 31초에 epoch 5로 인수해 vol-b를 만들고 task 행에 1행으로 적는다. 32초에 깨어난 A가 vol-a를 만들지만 task 쓰기는 0행이다. A는 40초에 취소된다. task 행에는 vol-b, 남은 볼륨은 vol-a" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -232,19 +232,19 @@ OpenStack       vol-a, vol-b
 A의 외부 호출   1
 ```
 
-job은 B의 성공으로 끝났고 task 행에는 `vol-b`가 남았다. 대신 A가 만든 `vol-a`는 포인터가 막혀 롤백 목록에 들어가지 못했다.
+job은 B의 성공으로 끝났고 task 행에는 `vol-b`가 남았습니다. 대신 A가 만든 `vol-a`는 포인터가 막혀 롤백 목록에 들어가지 못했어요.
 
 </Lab>
 
-DB 조건은 맞게 동작했는데, 거부된 값이 볼륨을 가리키는 유일한 포인터였다. QA에서 본 볼륨이 이 길로 생긴 건지는 로그가 없어 확인하지 못했지만, 이 구조에서는 lease를 잃은 뒤 최대 15초 동안 같은 일이 일어날 수 있다.
+DB 조건은 맞게 동작했는데, 거부된 값이 볼륨을 가리키는 유일한 포인터였습니다. QA에서 본 볼륨이 이 길로 생긴 건지는 로그가 없어 확인하지 못했지만, 이 구조에서는 lease를 잃은 뒤 최대 15초 동안 같은 일이 일어날 수 있어요.
 
-DB 쪽 조건이 막지 못한 이유는 받는 쪽에 있다. Kleppmann의 글에서 fencing token이 통하는 건 저장소가 토큰을 검사하기 때문이다.
+DB 쪽 조건이 막지 못한 이유는 받는 쪽에 있습니다. Kleppmann의 글에서 fencing token이 통하는 건 저장소가 토큰을 검사하기 때문이에요.
 
 > 이렇게 하려면 저장소가 직접 토큰을 검사하고, 토큰이 뒤로 간 쓰기는 거부해야 한다.
 
-[Martin Kleppmann, "How to do distributed locking"](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) (2016, 내가 옮김)
+[Martin Kleppmann, "How to do distributed locking"](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) (2016, 직접 옮김)
 
-DB 쪽은 이 조건을 채운다. `job_claim`의 epoch를 같은 문장 안에서 보고 옛 번호의 쓰기를 거부한다. OpenStack 볼륨 API는 우리 epoch를 받지 않는다. 요청이 도착하면 누가 보냈든 볼륨을 만든다.
+DB 쪽은 이 조건을 채웁니다. `job_claim`의 epoch를 같은 문장 안에서 보고 옛 번호의 쓰기를 거부합니다. OpenStack 볼륨 API는 우리 epoch를 받지 않습니다. 요청이 도착하면 누가 보냈든 볼륨을 만들어요.
 
 <Figure caption="DB는 쓰기마다 epoch를 검사해 4를 거부한다. OpenStack에는 epoch를 실을 자리가 없어 A의 요청도 받아들인다">
 <svg width="640" height="316" style="height:316px" role="img" aria-label="왼쪽 DB: epoch 4인 A의 task 쓰기를 job_claim 행의 epoch 5와 비교해 0행으로 거부한다. 오른쪽 OpenStack: 볼륨 API에는 epoch를 받을 자리가 없어 A의 볼륨 생성이 그대로 vol-a를 만든다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -267,11 +267,11 @@ DB 쪽은 이 조건을 채운다. `job_claim`의 epoch를 같은 문장 안에�
 </svg>
 </Figure>
 
-받는 쪽이 검사할 수 없으면 보내는 쪽이 보내기 직전에 물어야 한다. 같은 서비스의 다른 작업 흐름 하나는 이미 외부 자원을 건드리기 직전마다 소유권을 묻고 있었다(15곳). OpenStack 간 작업에는 그런 확인이 한 곳도 없었다.
+받는 쪽이 검사할 수 없으면 보내는 쪽이 보내기 직전에 물어야 합니다. 같은 서비스의 다른 작업 흐름 하나는 이미 외부 자원을 건드리기 직전마다 소유권을 묻고 있었습니다(15곳). OpenStack 간 작업에는 그런 확인이 한 곳도 없었어요.
 
 ## 외부 호출 직전에 묻고, 통과하면 lease를 늘린다
 
-`claim.Ensure`는 실행 ctx에 실린 소유권으로 갱신 UPDATE를 한 번 보낸다. 1행이면 아직 내 것이고, 0행이면 `ErrOwnershipLost`다. 회사 코드라 이름을 바꾸고 줄였다.
+`claim.Ensure`는 실행 ctx에 실린 소유권으로 갱신 UPDATE를 한 번 보냅니다. 1행이면 아직 내 것이고, 0행이면 `ErrOwnershipLost`입니다. 회사 코드라 이름을 바꾸고 줄였어요.
 
 ```go title="claim/context.go · Ensure (줄임)" {9,13-15}
 // Ensure 는 외부 자원을 건드리기 직전에 이 실행이 아직 claim 소유자인지 묻는다.
@@ -298,7 +298,7 @@ func Ensure(ctx context.Context, jobID uint64) error {
 }
 ```
 
-묻는 방법을 갱신 UPDATE로 한 데는 까닭이 있다. 통과하는 순간 `lease_until`이 30초 밀리고, 다른 Pod는 lease가 끝난 행만 가져갈 수 있으니 그 30초 동안은 아무도 끼어들 수 없다.
+묻는 방법을 갱신 UPDATE로 한 데는 까닭이 있습니다. 통과하는 순간 `lease_until`이 30초 밀리고, 다른 Pod는 lease가 끝난 행만 가져갈 수 있으니 그 30초 동안은 아무도 끼어들 수 없어요.
 
 <Figure caption="재현 실측: A의 Ensure는 32초에 0행이라 볼륨을 만들지 않았다. B는 42.1초 Ensure에서 lease를 72초로 늘린 뒤 볼륨을 붙였다">
 <svg width="640" height="420" style="height:420px" role="img" aria-label="A는 32초에 깨어나 Ensure가 0행이라 멈춘다. B는 31초 Ensure로 lease를 61초까지, 41초 갱신으로 71초까지, 42.1초 Ensure로 72.0초까지 늘리고 vol-b를 만들고 붙인다. A의 외부 호출은 0번" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -368,11 +368,11 @@ OpenStack       vol-b
 A의 외부 호출   0
 ```
 
-A의 Ensure가 32초에 0행을 받고 멈췄다. A의 외부 호출은 0번이고 남은 볼륨도 없다.
+A의 Ensure가 32초에 0행을 받고 멈췄습니다. A의 외부 호출은 0번이고 남은 볼륨도 없어요.
 
 </Lab>
 
-호출하는 쪽은 이렇게 생겼다. 외부 호출마다 바로 앞에 한 줄씩 들어간다.
+호출하는 쪽은 이렇게 생겼습니다. 외부 호출마다 바로 앞에 한 줄씩 들어가요.
 
 ```go title="strategy_ceph.go · 모의 복구 볼륨 준비 (줄임)" {2-4,10-12}
 	vs.startPhase(PhaseCreateVolumeSnapshot)
@@ -390,7 +390,7 @@ A의 Ensure가 32초에 0행을 받고 멈췄다. A의 외부 호출은 0번이�
 	clone, err := external.Mirror().CreateRBDClone(ctx, …)
 ```
 
-볼륨 하나에 한 번만 물으면 쿼리는 줄지만, 복제 완료를 최대 2시간 기다리는 단계 뒤의 호출이 다시 무방비가 된다. 그래서 호출마다 한 번 묻고, 대기 없이 이어 붙은 호출(지우고 바로 다시 만들기, 이미지 지우고 이름 바꾸기)만 한 번으로 묶었다.
+볼륨 하나에 한 번만 물으면 쿼리는 줄지만, 복제 완료를 최대 2시간 기다리는 단계 뒤의 호출이 다시 무방비가 돼요. 그래서 호출마다 한 번 묻고, 대기 없이 이어 붙은 호출(지우고 바로 다시 만들기, 이미지 지우고 이름 바꾸기)만 한 번으로 묶었습니다.
 
 <Figure caption="볼륨 단위로 한 번 물으면 2시간 대기 뒤의 붙이기가 무방비다. 호출 단위로 물으면 대기 뒤에 다시 묻는다">
 <svg width="640" height="300" style="height:300px" role="img" aria-label="볼륨마다 한 번: 확인, 생성, 최대 2시간 복제 대기, 붙이기. 대기와 붙이기는 확인 없이 지난다. 호출마다 한 번: 확인, 생성, 복제 대기, 확인, 붙이기" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -425,11 +425,11 @@ A의 Ensure가 32초에 0행을 받고 멈췄다. A의 외부 호출은 0번이�
 </svg>
 </Figure>
 
-볼륨 여럿을 errgroup으로 돌리는 곳에서는 소유권 상실을 인증 오류처럼 바로 돌려줘 전체를 접는다. 실패로 기록하면 B가 이어받은 job에 거짓 결과가 남는다. [errgroup 글](/40)에서는 형제를 끊는 게 문제였는데, 여기서는 그게 맞는 동작이다.
+볼륨 여럿을 errgroup으로 돌리는 곳에서는 소유권 상실을 인증 오류처럼 바로 돌려줘 전체를 접습니다. 실패로 기록하면 B가 이어받은 job에 거짓 결과가 남아요. [errgroup 글](/40)에서는 형제를 끊는 게 문제였는데, 여기서는 그게 맞는 동작입니다.
 
 ## 빠뜨린 호출은 시험이 잡는다
 
-외부 호출은 OpenStack 간 작업의 여러 파일에 흩어져 있었다. 일부에만 확인이 들어가면 빠진 곳을 아무도 모르니, 모든 호출을 분류표에 올리고 표에 없는 호출이 생기면 시험이 실패하게 했다.
+외부 호출은 OpenStack 간 작업의 여러 파일에 흩어져 있었어요. 일부에만 확인이 들어가면 빠진 곳을 아무도 모르니, 모든 호출을 분류표에 올리고 표에 없는 호출이 생기면 시험이 실패하게 했습니다.
 
 <Figure caption="시험이 소스에서 external.서비스().메서드 호출을 모아 분류표와 맞춘다. 상태를 바꾸는 28곳에 Ensure를 걸고, 표에 없는 호출은 FAIL이다">
 <svg width="640" height="364" style="height:364px" role="img" aria-label="job 패키지 소스를 go/parser로 읽어 external 서비스 메서드 호출을 모으고 분류표와 맞춘다. 상태 변경 28곳은 바로 앞에 Ensure, 조회 10곳과 사용자 취소 경로 1곳은 걸지 않고, 표에 없는 호출은 시험 FAIL" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -467,7 +467,7 @@ func externalCallName(n ast.Node) (string, bool) {
 
 <Lab title="분류하지 않은 DetachVolume 호출 하나를 넣자 시험이 실패했다">
 
-같은 꼴의 시험을 작은 패키지로 다시 만들었다. 볼륨 준비 함수만 있을 때는 통과했고, 롤백 함수에 분류하지 않은 `DetachVolume` 호출을 하나 넣자 실패했다.
+같은 꼴의 시험을 작은 패키지로 다시 만들었습니다. 볼륨 준비 함수만 있을 때는 통과했고, 롤백 함수에 분류하지 않은 `DetachVolume` 호출을 하나 넣자 실패했어요.
 
 ```text frame="terminal" title="실행 결과 · 분류하지 않은 호출" {3-4}
 $ go test ./job/ -run TestExternalCallsAllClassified
@@ -480,11 +480,11 @@ FAIL	astcheck/job	0.309s
 
 </Lab>
 
-이 시험은 분류만 보고 Ensure의 자리는 보지 않는다. 자리는 리뷰와 인수 재현 시험이 맡는데, 그 시험의 기본 대역은 불리면 패닉하므로 패닉 없이 끝났다는 것 자체가 A의 외부 호출이 없었다는 증거다.
+이 시험은 분류만 보고 Ensure의 자리는 보지 않아요. 자리는 리뷰와 인수 재현 시험이 맡는데, 그 시험의 기본 대역은 불리면 패닉하므로 패닉 없이 끝났다는 것 자체가 A의 외부 호출이 없었다는 증거입니다.
 
 ## 남은 창: 확인한 뒤 30초를 넘게 멈추면
 
-Ensure를 통과한 바로 다음 줄에서 프로세스가 30초 넘게 멈추면, 그 사이 B가 가져가고 A의 호출은 그대로 나간다.
+Ensure를 통과한 바로 다음 줄에서 프로세스가 30초 넘게 멈추면, 그 사이 B가 가져가고 A의 호출은 그대로 나가요.
 
 <Figure caption="계산 예: 확인 뒤 30초 안에 호출하면 B는 끼어들 수 없다. 확인과 호출 사이에 30초를 넘게 멈추면 B가 가져간 뒤 A의 호출이 나간다">
 <svg width="640" height="338" style="height:338px" role="img" aria-label="계산 예. 위: 0초에 확인해 lease가 30초까지 늘고 2초에 호출한다. B는 그동안 가져갈 수 없다. 아래: 확인 뒤 35초까지 멈추면 lease가 30초에 끝나 B가 31초에 가져가고, 35초에 A의 호출이 나간다" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard Variable, sans-serif">
@@ -521,7 +521,7 @@ Ensure를 통과한 바로 다음 줄에서 프로세스가 30초 넘게 멈추�
 </svg>
 </Figure>
 
-리뷰에서도 이 창을 짚었다. 확인을 한 번 더 넣어도 그 확인과 호출 사이에 같은 창이 다시 생겨서, 이 창은 받아들이기로 했다. 닫으려면 OpenStack이 epoch를 검사해야 한다.
+리뷰에서도 이 창을 짚었습니다. 확인을 한 번 더 넣어도 그 확인과 호출 사이에 같은 창이 다시 생겨서, 이 창은 받아들이기로 했어요. 닫으려면 OpenStack이 epoch를 검사해야 합니다.
 
 ## 정리
 
@@ -531,11 +531,11 @@ Ensure를 통과한 바로 다음 줄에서 프로세스가 30초 넘게 멈추�
   { label: '확인을 건 외부 호출', value: '28곳', note: '조회 10곳은 걸지 않음' },
 ]} />
 
-소유권 조건은 그 조건을 검사하는 DB 쓰기만 막았다. 이번에 그 조건이 거부한 값은 외부 자원을 가리키는 유일한 포인터였고, 그래서 볼륨이 남았다. 다음에 lease나 epoch 조건을 DB 쓰기에 넣을 때는 그 쓰기 앞에 외부 호출이 있는지부터 본다. 있다면 그 호출 앞에서도 같은 소유권을 묻는다.
+소유권 조건은 그 조건을 검사하는 DB 쓰기만 막았습니다. 이번에 그 조건이 거부한 값은 외부 자원을 가리키는 유일한 포인터였고, 그래서 볼륨이 남았어요. 다음에 lease나 epoch 조건을 DB 쓰기에 넣을 때는 그 쓰기 앞에 외부 호출이 있는지부터 보겠습니다. 있다면 그 호출 앞에서도 같은 소유권을 묻겠습니다.
 
 ## 실습 환경과 한계
 
-재현은 실습 서버(Rocky Linux 8.10, x86_64)에서 podman으로 띄운 CockroachDB v23.2.9 한 노드에 Go 1.23.11, pgx v5.7.2로 돌렸다. 실행 결과 카드의 `go run .`은 같은 코드를 맥에서 리눅스용으로 빌드해 서버에서 돌린 것이다. 상수는 운영 값 그대로다. A가 멈추는 장면은 갱신 루프와 실행기를 같은 시각까지 막아 흉내 냈고, 깨어난 뒤에는 실행기가 먼저 돌게 했다. 실제 GC 정지라면 깨어난 뒤 어느 쪽이 먼저 도는지는 정해져 있지 않다. OpenStack은 Go 안의 흉내라 실제 볼륨 API를 부르지 않았다. QA에서 남은 볼륨이 이 창에서 생겼는지는 로그가 없어 확인하지 못했다.
+재현은 실습 서버(Rocky Linux 8.10, x86_64)에서 podman으로 띄운 CockroachDB v23.2.9 한 노드에 Go 1.23.11, pgx v5.7.2로 돌렸습니다. 실행 결과 카드의 `go run .`은 같은 코드를 맥에서 리눅스용으로 빌드해 서버에서 돌린 것입니다. 상수는 운영 값 그대로입니다. A가 멈추는 장면은 갱신 루프와 실행기를 같은 시각까지 막아 흉내 냈고, 깨어난 뒤에는 실행기가 먼저 돌게 했습니다. 실제 GC 정지라면 깨어난 뒤 어느 쪽이 먼저 도는지는 정해져 있지 않습니다. OpenStack은 Go 안의 흉내라 실제 볼륨 API를 부르지 않았습니다. QA에서 남은 볼륨이 이 창에서 생겼는지는 로그가 없어 확인하지 못했습니다.
 
 ## 참고 자료
 
@@ -544,4 +544,4 @@ Ensure를 통과한 바로 다음 줄에서 프로세스가 30초 넘게 멈추�
 - [CockroachDB 문서 · Transactions](https://www.cockroachlabs.com/docs/v23.2/transactions)
 - [Go go/ast 패키지](https://pkg.go.dev/go/ast)
 
-[^fencing]: Kleppmann은 락을 내줄 때마다 1씩 오르는 번호를 쓰기에 함께 실어 보내고, 저장소가 더 큰 번호를 이미 봤으면 작은 번호의 쓰기를 거부하게 하는 방식을 fencing이라고 불렀다.
+[^fencing]: Kleppmann은 락을 내줄 때마다 1씩 오르는 번호를 쓰기에 함께 실어 보내고, 저장소가 더 큰 번호를 이미 봤으면 작은 번호의 쓰기를 거부하게 하는 방식을 fencing이라고 불렀습니다.
