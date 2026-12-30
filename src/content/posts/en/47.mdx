@@ -365,11 +365,11 @@ Set the MTU by the book and it can still stall, if a link on the way is narrower
 <Shot src="/img/47/split.webp" w={1720} h={879} phone={{ src: '/img/47/split-phone.webp', w: 1170, h: 1542 }} name="split" alt="big times out at 0 bytes. On eth0 of node 1 there are 5 lines of need to frag mtu 1400 from the router, and 0 lines in Pod 1. The route cache on node 1 has mtu 1350, and the one in Pod 1 has no mtu" />
 </Lab>
 
-A router reports to the source of the packet it dropped. The outer source is node 1. Node 1 noted 1400 on its route to node 2, and 1350, which is 50 less, on its route to Pod 2.
+A router reports to the source of the packet it dropped. The outer source is node 1. Node 1 noted 1400 on its route to node 2, and 1350, which is 50 less, on its route to Pod 2. I counted drops with `nstat -asz IpFragFails` on both. The router dropped 5 packets, and node 1 dropped 10 itself before they left `eth0`.
 
-Yet node 1 never told Pod 1 about 1350. When Linux forwards someone else's packet, it uses the MTU of the device, not the one it learned. To node 1, a packet from Pod 1 is one to forward, and `vx0` says 1450. So it keeps accepting 1450 bytes, wraps them, and drops the result, now 1500 bytes.
+Yet node 1 never told Pod 1 about 1350. The 1350 it recorded is for traffic that programs on node 1 send to Pod 2 themselves. When Linux forwards someone else's packet, it uses the MTU of the device, not the one it learned. To node 1, a packet from Pod 1 is one to forward, and `vx0` says 1450. So it keeps accepting 1450 bytes, wraps them, and drops the result, now 1500 bytes.
 
-With `net.ipv4.ip_forward_use_pmtu` set to 1, node 1 told Pod 1 about 1350, and the 1 MB arrived. The default is 0.
+With `net.ipv4.ip_forward_use_pmtu` set to 1, `need to frag (mtu 1350)` from node 1 showed up in Pod 1's capture, and the 1 MB arrived. The default is 0. The kernel documentation says that an MTU reported by someone else is easy to forge, so by default it isn't trusted when forwarding. I would also fix the Pod MTU rather than turn this on.
 
 ### With outer DF off, the router splits the packet
 
@@ -441,7 +441,7 @@ A default ping is 84 bytes, too small to show this problem. With `-M do`, the se
 -s 1423: ping: local error: message too long, mtu=1450
 ```
 
-`-s 1322` plus 8 bytes of ICMP header and 20 of IP header is 1350, which is the narrow link's 1400 minus 50. With outer DF off, even a 1450-byte ping got through in fragments. If fragments are dropped on the way, replies again stop at 1351.
+`-s 1322` plus 8 bytes of ICMP header and 20 of IP header is 1350, which is the narrow link's 1400 minus 50. With outer DF off, even a 1450-byte ping got through in fragments. If fragments are dropped on the way, replies again stop at 1351. With node 2 set to drop fragments, replies came only up to `-s 1322` and stopped from `-s 1323`.
 
 I lowered the Pods and `vx0` to 1350, and the 1 MB arrived with outer DF still on.
 
@@ -484,7 +484,7 @@ The Kubernetes node on my lab server has a VXLAN device too. The server's cluste
 518: cali...@if3: <...> mtu 1450 ...
 ```
 
-A device whose name starts with `cali` is the node end of a Pod's veth pair. On `flannel.1`, the VNI is 1, and the port is 8472, not 4789. The 1450 is the MTU of `eth0` minus 50. flannel only looks at the device on its own node. If a link between the nodes is below 1500, set `MTU` in its config (v0.21.3 and later). That is the outer packet size, so 1400 gives `flannel.1` 1350. The MTU of the `cali` devices is set separately, by [`veth_mtu`](https://github.com/projectcalico/calico/blob/master/manifests/canal.yaml) in Calico. After a change, check with `ip link` that the two match.
+A device whose name starts with `cali` is the node end of a Pod's veth pair. On `flannel.1`, the VNI is 1, and the port is 8472, not 4789. The 1450 is the MTU of `eth0` minus 50. flannel only looks at the device on its own node. If a link between the nodes is below 1500, set `MTU` in its config (v0.21.3 and later). That is the outer packet size, so 1400 gives `flannel.1` 1350. The MTU of the `cali` devices is set separately, by [`veth_mtu`](https://github.com/projectcalico/calico/blob/master/manifests/canal.yaml) in Calico. An MTU changed there [applies only to new Pods](https://docs.tigera.io/calico/latest/networking/configuring/mtu), so restart the ones already running. After a change, check with `ip link` that the two match.
 
 flannel doesn't set outer DF on this device, and the rest of the output, not shown here, had no `df set`. That makes it "off" in the earlier table. With a narrow link on the way, large transfers finish if the fragments get through and stall if they are dropped.
 
@@ -685,7 +685,7 @@ If ping and small requests work and only large transfers stall, suspect packet s
 
 1. If the Pod MTU is larger than the MTU of the VXLAN device, fix that first. Then, from the Pod, ping with DF on and find the size where replies stop. The largest `-s` that got a reply, plus 28, is the Pod MTU that fits this path.
 2. If that value is below the current Pod MTU, there is a narrow link on the way. On the sending node, `ip -d link show <VXLAN device>` shows outer DF. With `df set` or `df inherit`, packets are dropped whole at the narrow link. With neither, they are split and the fragments are dropped on the way.
-3. Set the Pods and the VXLAN device to the value from step 1. It equals the MTU of the narrowest link minus 50, or minus 70 if the outer header is IPv6. In the flannel config, `MTU` takes the value before subtracting, the MTU of the narrowest link.
+3. Set the Pods and the VXLAN device to the value from step 1. Running Pods get the new value only after a restart. It equals the MTU of the narrowest link minus 50, or minus 70 if the outer header is IPv6. In the flannel config, `MTU` takes the value before subtracting, the MTU of the narrowest link.
 
 ## References
 
