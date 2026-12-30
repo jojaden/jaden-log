@@ -55,7 +55,7 @@ $ docker exec jd-45-app wget -T 3 -q -O /dev/null http://1.1.1.1
 wget: download timed out
 ```
 
-The `301` is the HTTP status that 1.1.1.1 answered with. The container's request got as far as `docker0` but never showed up on `eth0`, the network card facing out. When I set the value back to 1, the container got answers again. Docker turns this on when it starts. If some other configuration later writes 0 over it, this is what you get.
+The `301` is the HTTP status that 1.1.1.1 answered with. With `tcpdump -nni docker0 host 1.1.1.1` running on the server, I could see the container's request. On `eth0`, the network card facing out, the same capture stayed empty. When I set the value back to 1, the container got answers again. This time the request left `eth0` with the server's address as its source, not the container's 172.17.0.2. Nothing on the internet can reply to 172.17.0.2, so Docker swaps in the server's address on the way out (NAT). Docker also turns `ip_forward` on when it starts. If some other configuration later writes 0 over it, this is what you get. To find the file that does it, run `grep -rs ip_forward /etc/sysctl.conf /etc/sysctl.d /run/sysctl.d /usr/lib/sysctl.d` and change the value to 1. A value set only with `sysctl -w` is gone after a reboot.
 
 Packets travel the same way whether there's one server or several. **Each machine on the way passes the packet on by the most specific route in its own table. The reply finds its way from scratch too.** What decides whether you need a router at all?
 
@@ -218,7 +218,7 @@ Now I recreate the container failure from the start of this post on R1. I left t
 <Shot src="/img/45/off.webp" w={1720} h={663} phone={{ src: '/img/45/off-phone.webp', w: 1170, h: 1362 }} name="off" alt="After ip_forward is set to 0 the ping shows 100% loss. The to-a capture has one request line, the to-r2 capture is empty, and IpInAddrErrors is 1" />
 </Lab>
 
-The capture on `to-a`, the device facing A, has only the request. R1 sent no error back to A, and `IpInAddrErrors` went up by 1. R1 still answered when A pinged 192.0.2.254, because `ip_forward` only decides whether R1 forwards packets meant for others. So if you can ping the gateway but nothing beyond it, check this value.
+The capture on `to-a`, the device facing A, has only the request. R1 sent no error back to A, and `IpInAddrErrors` went up by 1. R1 still answered when I ran `ping -c 1 192.0.2.254` from A, because `ip_forward` only decides whether R1 forwards packets meant for others. So if you can ping the gateway but nothing beyond it, check this value.
 
 ## The request arrived, but the reply never made it back
 
@@ -608,11 +608,11 @@ kind delete cluster --name jd-k
 
 To find where a packet stopped, narrow it down in this order.
 
-1. **Capture at the destination.** Find out first whether the request arrived. If you can't get into the destination, check whether the request left through the server's outward network card.
+1. **Capture at the destination.** Find out first whether the request arrived. Leave `tcpdump -nni <device> icmp` running there and send a ping. If you can't get into the destination, check whether the request left through the server's outward network card.
 2. **If it didn't, check the way there.** On each router along the path, run `ip route get <destination>` and look at `ip_forward`. For a packet from a container, the first router is the server itself.
 3. **If it did, check the way back.** Run `ip route get <sender address>` on the destination and on each router. With `rp_filter` on, a missing route back makes the router drop the request itself.
 
-If the routes and `ip_forward` are all fine and it still fails, a firewall rule or NAT, which rewrites addresses, may be in the way. This post doesn't cover either.
+If the routes and `ip_forward` are all fine and it still fails, a firewall rule or NAT, which rewrites addresses, may be in the way. This post doesn't go into either one.
 
 ## References
 
