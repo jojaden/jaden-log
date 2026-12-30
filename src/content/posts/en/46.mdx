@@ -360,9 +360,9 @@ To produce this, I moved just the `bandwidth` executable away and started a Pod.
 <Shot src="/img/46/leak.webp" w={1720} h={905} phone={{ src: '/img/46/leak-phone.webp', w: 1170, h: 1392 }} name="leak" alt="ADD for calico, host-local, and portmap repeats. Plugins on the list left 0 DEL records. The containerd log says delete failed because bandwidth was not found. All five address files belong to sandboxes that are gone" />
 </Lab>
 
-`calico` calls `host-local`, which records an address, and then `ADD` fails at `bandwidth`. containerd calls `DEL` to undo the work, but `DEL` starts at `bandwidth` too, so it fails on its first step and stops. `calico`, which would return the address, is never called. There are 0 `DEL` records on the screen because none of the plugins that keep records was ever called. Only containerd's log mentions the failure. `gone` means the sandbox named in the file is not on containerd's list. Each attempt filled one more slot, and all five were full within five seconds.
+`calico` calls `host-local`, which records an address, and then `ADD` fails at `bandwidth`. containerd calls `DEL` to undo the work, but `DEL` starts at `bandwidth` too, so it fails on its first step and stops. `calico`, which would return the address, is never called. There are 0 `DEL` records on the screen because none of the plugins that keep records was ever called. Only containerd's log mentions the failure. On the node, `journalctl -u containerd | grep "failed (delete)"` finds it. `gone` means the sandbox named in the file is not on containerd's list. Each attempt filled one more slot, and all five were full within five seconds.
 
-The first five events say `failed to find plugin "bandwidth"`, and later ones say only that there are no addresses. Read only the last line and you miss the cause. Look at the **first failure** instead.
+In `kubectl describe pod jd-one`, the first five events, about a second apart, say `failed to find plugin "bandwidth"`, and later ones say only that there are no addresses. Read only the last line and you miss the cause. Look at the **first failure** instead. If the first failure is already gone from the events, check whether the IDs in the address files appear in `crictl pods --no-trunc` on the node. If they all do, the node really is short of addresses. If some don't, those addresses leaked this way, and the cause is in the containerd log above.
 
 ### An address with no owner doesn't come back
 
@@ -389,9 +389,9 @@ The first five events say `failed to find plugin "bandwidth"`, and later ones sa
 </svg>
 </Figure>
 
-Putting `bandwidth` back and restarting containerd didn't empty the slots. In a separate run, neither did deleting the stuck Pod. The failed sandboxes were already off containerd's list, so nothing called `DEL` again. Since 2.0.0, containerd drops a sandbox whose network setup failed, even if cleanup fails.
+Putting `bandwidth` back and restarting containerd didn't empty the slots. In a separate run, I deleted the stuck Pod and read the files again, and all five were still there. The failed sandboxes were already off containerd's list, so nothing called `DEL` again. Since 2.0.0, containerd drops a sandbox whose network setup failed, even if cleanup fails.
 
-To recover, compare the ID in each address file with `crictl pods` and delete only the files with no match. A Pod that gets an address after the list is read could lose it, so keep new Pods off the node with `kubectl cordon <node>`, and run this only when no Pod there is still retrying. Here no slot was left, so no Pod could have taken one in between, and I ran it without the cordon.
+To recover, compare the ID in each address file with `crictl pods` and delete only the files with no match. A Pod that gets an address after the list is read could lose it, so keep new Pods off the node with `kubectl cordon <node>`, and run this only when no Pod there is still retrying. Here I met neither condition: I didn't cordon the node, and `jd-one` was still retrying. That was safe only because all five slots were full. A new address had to come from a slot the script had just freed, and the script never goes back to a slot it has passed.
 
 ```bash title="reclaim.sh — run as root on the node, when no Pod can take an address"
 #!/bin/bash
